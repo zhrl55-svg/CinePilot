@@ -11,6 +11,8 @@ jobs:
       - run: pip install -r backend/requirements-dev.txt
       - name: Static & lint check
         run: cd backend && ruff check app tests
+      - name: Alembic migration smoke (clean database)
+        run: cd backend && DATABASE_URL=sqlite:////tmp/cinepilot-ci.db alembic upgrade head
       - name: Unit & integration tests (includes Alembic migrations & backup drill)
         run: cd backend && pytest -q
   frontend:

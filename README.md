@@ -52,13 +52,13 @@ docker compose up --build
 后端（激活虚拟环境后）：
 ```bash
 cd cinepilot/backend
-pytest -q
+pytest -q          # 28 passed（含 LLM/幂等/20镜头E2E/迁移/备份演练）
 ```
 前端测试、类型检查与构建：
 ```bash
 cd cinepilot/frontend
 npm ci
-npm test          # Vitest 组件/单元测试
+npm test          # Vitest 组件/单元测试（6 passed）
 npm run build     # tsc -b && vite build
 ```
 后端静态检查与依赖安全扫描：
@@ -141,3 +141,7 @@ cd backend
 - `docs/trial/FEEDBACK_FORM.md`：可复制的反馈问卷模板（含流程完成度表、产品关键问题、Bug 复现模板与 NPS 评分）。
 - `.github/ISSUE_TEMPLATE/bug_report.md` 与 `model_capability_report.md`：GitHub Issue 反馈模板（模型纠错强制要求官方链接与原文摘录）。
 - 应用内反馈入口：右上角「💬 反馈」弹窗（接口 `POST/GET /api/v1/feedback`）或「下载反馈汇总 (.md)」（`GET /api/v1/feedback/export`）。数据仅保存在本机数据库，不会自动外传。
+
+## 开源许可证
+
+本项目采用 [MIT License](LICENSE) 开源。
