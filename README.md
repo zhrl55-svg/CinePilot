@@ -142,6 +142,47 @@ cd backend
 - `.github/ISSUE_TEMPLATE/bug_report.md` 与 `model_capability_report.md`：GitHub Issue 反馈模板（模型纠错强制要求官方链接与原文摘录）。
 - 应用内反馈入口：右上角「💬 反馈」弹窗（接口 `POST/GET /api/v1/feedback`）或「下载反馈汇总 (.md)」（`GET /api/v1/feedback/export`）。数据仅保存在本机数据库，不会自动外传。
 
+
+## 在 tela 中使用 CinePilot（本地 MiniMax-H3 直连 · F013）
+
+除 ComfyUI 外，CinePilot 现在可以直接对接 **[sfumato-ai/tela](https://github.com/sfumato-ai/tela)** 的本地 HTTP 服务（`tela serve`，OpenAI 风格异步视频接口），用 **MiniMax-H3 INT4 + AnyFlow 2.0 4 步蒸馏 LoRA** 生成带音频的视频，并自动下载回 CinePilot 关联到镜头。
+
+### 前置条件（本机已就绪）
+- 已安装 tela 0.5.26（`%LOCALAPPDATA%\tela\bin\tela.exe` 或 PATH 中的 `tela`）。
+- 已准备 MiniMax-H3 INT4 权重（`D://tela//models`，或设置 `TELA_MODELS_DIR`）：
+  - `diffusion_models/minimax-h3-fl2va-int4.safetensors`（文生视频 T2VA）
+  - `diffusion_models/minimax-h3-ref2va-int4.safetensors`（参考图生视频 Ref2VA）
+  - `text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors`、`vae/minimax_h3_video_vae_int8_convrot.safetensors`、`vae/minimax_h3_audio_vae_fp32.safetensors`
+  - `loras/anyflow2_h3_t2va_33b_4step_bf16.safetensors`、`loras/anyflow2_h3_ref2va_33b_4step_bf16.safetensors`
+- API key：自动读取 `D://tela//serve//api.key` 或 `backend/data/tela_api.key`；都没有时首次后台启动会自动生成（也可用 `TELA_API_KEY` / `TELA_API_KEY_FILE` 指定）。
+
+### 使用步骤（前端「🎞️ 本地 tela H3」页）
+1. **服务状态**：默认 `http://127.0.0.1:8765`。没启动时点击 **「▶ 后台启动 tela serve（无窗口）」**——CinePilot 会在后台以隐藏窗口启动 `tela serve --start-free ...`（不占显存，权重在第一个任务到来时才懒加载，闲置 15 分钟自动卸载）。只有显示「CinePilot 后台进程」时才出现停止按钮，**绝不会杀掉外部自行启动的 tela 服务**。
+2. **选择镜头与模式**：
+   - **文生视频 T2VA**：`minimax-h3-fl2va-int4.safetensors` + AnyFlow2 T2VA LoRA；
+   - **参考图生视频 Ref2VA**：`minimax-h3-ref2va-int4.safetensors` + AnyFlow2 Ref2VA LoRA，在「参考图路径」里填本机图片（每行一张，png/jpg/jpeg/webp，最多 3 张，自动追加 `:0.92mp`）。
+   - 提示词默认取镜头动作描述，可手动修改；勾选「用 MiniMax-H3 官方六段式模板编译」（默认开）时后端会把镜头描述、角色卡、场景卡、景别/机位/运镜/导演备注拼成 `subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music` 六段式提示词。
+3. **参数默认值**：尺寸按项目画幅（16:9→1312x736，9:16→736x1312，1:1→1024x1024，均满足 H3 的 32 倍数要求）；帧数按镜头时长 24fps、`17k+5` 网格换算（3s→73 帧、5s→124 帧），**低于 73 帧自动提升到 73 帧**（本机实测 5/22 帧会在 mp4 封装阶段报 ffmpeg broken pipe）；音频默认 `generate`（32kHz 立体声），可改 `none` 静音。
+4. **运行前预检（不占 GPU）**：检查服务是否在线就绪、目标底模是否在 `/v1/models` 中、参考图文件是否存在、尺寸/帧数/种子/提示词是否合法。
+5. **提交生成**：弹窗确认占用本机 GPU（3 秒 0.92MP 约 110~150 秒）后提交。若服务未启动且 `TELA_AUTO_START=true`，会自动在后台拉起再提交。
+6. **进度与产物**：页面每 4 秒轮询 `GET /v1/videos/{id}` 显示进度百分比；完成后自动下载 mp4 到 `backend/data/tela_outputs/<项目ID>/<任务ID>/`，记录里可直接播放（`GET /api/v1/tela/jobs/{id}/files/{文件名}`），并清理 tela 远端任务记录。
+
+### 接口清单（Base URL `/api/v1`）
+- `GET /tela/status?tela_base_url=`：在线状态、GPU、显存、权重是否已加载、队列、可用底模、本机路径诊断
+- `POST /tela/server/start` / `POST /tela/server/stop` / `GET /tela/server/logs`：后台启动（无窗口、`--start-free`、`--ram-budget 4gb`）/ 停止托管进程 / 查看日志
+- `POST /tela/preflight`：`{shot_id, overrides}` → 检查项列表、编译后的完整提示词、请求预览（绝不提交）
+- `POST /tela/jobs`：`{shot_id, overrides, confirm_local_gpu: true}` → 201 任务记录（`confirm_local_gpu` 缺失返回 400）
+- `GET /tela/jobs?project_id=&shot_id=`、`GET /tela/jobs/{id}`、`POST /tela/jobs/{id}/cancel`、`GET /tela/jobs/{id}/files/{filename}`
+
+`overrides` 可传：`mode`（t2va/ref2va）、`prompt`（字面文本，覆盖镜头描述）、`use_h3_template`（false 关闭六段式模板）、`refs`（路径列表）、`size`、`frames`、`seed`、`audio`（generate/none）。
+
+### 本机实测与边界
+- RTX 3060 12GB（sm_86）/ 31.8GB 内存：T2VA 3 秒 736x1312 约 105~145 秒（DiT 81~95s、VAE 解码 15~17s），峰值显存约 10.8GiB；Ref2VA 约 130~150 秒。
+- `tela serve` 在本机必须 `--ram-budget 4gb`（12gb、8gb、6gb 在主机内存紧张时都会在解码阶段报 `host RAM headroom` 不足；实测 4gb 成功），并带 `--start-free` 懒加载与 `--idle-unload-seconds 900`。
+- tela 不支持中断正在执行的 GPU 渲染：「取消跟踪」只停止 CinePilot 侧跟踪并尽力删除远端任务记录；要立刻释放显存可停止服务或调用 tela 的 `POST /free`。
+- 模型注册表新增 `minimax_tela/minimax-h3-tela`（`support_level=local_generation`，附本机实测证据）；`first_frame`/`last_frame` 尚未在本机验证，保持 `null`。
+- 离线 UI 验证可用 `python scripts/mock_tela_server.py --port 18765 --api-key test-key` 启动模拟 tela 服务。
+
 ## 开源许可证
 
 本项目采用 [MIT License](LICENSE) 开源。

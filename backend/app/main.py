@@ -9,9 +9,11 @@ from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
+from app.api.tela_routes import router as tela_router
 from app.db.base import SessionLocal
 from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
+from app.services.tela import ensure_tela_model_seeds
 from app.settings import settings
 
 
@@ -21,6 +23,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         with SessionLocal() as db:
             ensure_seed_models(db)
             ensure_local_model_seeds(db)
+            ensure_tela_model_seeds(db)
     except (OperationalError, ProgrammingError):
         # Database not yet migrated (alembic upgrade head still pending): skip seed without blocking startup.
         pass
@@ -40,3 +43,4 @@ register_error_handlers(app)
 app.include_router(router)
 app.include_router(extra_router)
 app.include_router(comfy_router)
+app.include_router(tela_router)

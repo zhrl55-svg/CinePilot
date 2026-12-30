@@ -8,6 +8,7 @@ from app.db.base import Base, get_db
 from app.main import app
 from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
+from app.services.tela import ensure_tela_model_seeds
 
 
 @pytest.fixture()
@@ -26,6 +27,7 @@ def db_session_factory(tmp_path):
     with factory() as s:
         ensure_seed_models(s)
         ensure_local_model_seeds(s)
+        ensure_tela_model_seeds(s)
     yield factory
     engine.dispose()
 

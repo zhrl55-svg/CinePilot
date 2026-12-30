@@ -1,0 +1,924 @@
+"""Local tela (sfumato-ai/tela) MiniMax-H3 orchestration service.
+
+Mirrors the ComfyUI integration (F012) for the tela HTTP service:
+- status / on-demand headless background start & stop (only PIDs spawned by this backend)
+- shot -> MiniMax-H3 request building (T2VA text-to-video or Ref2VA reference-to-video)
+- preflight validation before spending GPU time
+- async job tracking: POST /v1/videos -> poll -> download mp4 into data/tela_outputs/<project>/<job>/
+"""
+from __future__ import annotations
+
+import os
+import random
+import re
+import secrets
+import shutil
+import subprocess
+import threading
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.adapters.tela import TelaClient, TelaError
+from app.api.errors import ApiError
+from app.db.models import Character, ModelCapabilityEvidence, ModelVersion, Project, Scene, Shot, TelaJob
+from app.settings import redact_secret, settings, tela_api_key_value
+
+# Verified on RTX 3060 12GB (sm_86) with tela 0.5.26 + MiniMax-H3 INT4 + AnyFlow2 4-step LoRA (2026-12-21/30).
+T2V_MODEL = "minimax-h3-fl2va-int4.safetensors"
+REF_MODEL = "minimax-h3-ref2va-int4.safetensors"
+T2V_LORA = "anyflow2_h3_t2va_33b_4step_bf16.safetensors"
+REF_LORA = "anyflow2_h3_ref2va_33b_4step_bf16.safetensors"
+T2V_PRESET = "anyflow2-t2va"
+
+# 16:9 / 9:16 / 1:1 canvases as multiples of 32 (tela H3 requirement), ~0.95 MP like the tested 736x1312.
+ASPECT_SIZES = {"16:9": "1312x736", "9:16": "736x1312", "1:1": "1024x1024"}
+# H3 frame grid is 17k+5 at 24 fps. Measured on this machine: 5 and 22 frames fail at mp4 muxing
+# ("ffmpeg ... broken pipe"); 73 frames (3.04 s) works. Enforce >= 73.
+MIN_FRAMES = 73
+MAX_FRAMES = 651
+REF_SIZE_SUFFIX = ":0.92mp"
+
+_LOCK = threading.Lock()
+_MANAGED: dict[int, dict] = {}
+_LOG_HANDLES: dict[int, object] = {}
+
+
+def _out_root() -> Path:
+    return Path(settings.tela_output_dir or "data/tela_outputs")
+
+
+def _backend_data_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "data"
+
+
+def get_client(base_url: str | None = None, timeout_s: float | None = None) -> TelaClient:
+    return TelaClient(
+        base_url or settings.tela_base_url or "http://127.0.0.1:8765",
+        timeout_s=timeout_s or settings.tela_timeout_s,
+    )
+
+
+# --- local installation / launch plan ---------------------------------------
+
+
+def find_tela_exe() -> Path | None:
+    if settings.tela_exe_path:
+        p = Path(settings.tela_exe_path).expanduser()
+        return p if p.is_file() else None
+    names = ["tela.exe", "tela"] if os.name == "nt" else ["tela"]
+    candidates: list[Path] = []
+    w = shutil.which("tela")
+    if w:
+        candidates.append(Path(w))
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        for n in names:
+            candidates.append(Path(local) / "tela" / "bin" / n)
+    for n in names:
+        candidates += [Path.home() / "AppData/Local/tela/bin" / n, Path("D:/tela") / n, Path("D:/tela/bin") / n]
+    for c in candidates:
+        if c.is_file():
+            return c.resolve()
+    return None
+
+
+def resolve_models_dir() -> Path:
+    raw = settings.tela_models_dir or os.environ.get("TELA_MODELS") or "D:/tela/models"
+    return Path(raw).expanduser()
+
+
+def resolve_cache_dir() -> Path:
+    raw = settings.tela_cache_dir or os.environ.get("TELA_CACHE")
+    if raw:
+        return Path(raw).expanduser()
+    m = resolve_models_dir()
+    return (m.parent / "cache") if m.name == "models" else _backend_data_dir() / "tela_cache"
+
+
+def resolve_api_key_source() -> tuple[str, str]:
+    """Return ("inline"|"file", value) for `tela serve --api-key` / `--api-key-file`."""
+    if settings.tela_api_key:
+        return "inline", settings.tela_api_key.strip()
+    candidates: list[Path] = []
+    if settings.tela_api_key_file:
+        candidates.append(Path(settings.tela_api_key_file).expanduser())
+    candidates.append(_backend_data_dir() / "tela_api.key")
+    candidates.append(Path("D:/tela/serve/api.key"))
+    for p in candidates:
+        try:
+            if p.is_file():
+                v = p.read_text(encoding="utf-8").strip()
+                if v:
+                    return "file", str(p.resolve())
+        except OSError:
+            continue
+    # Generate a fresh key file so the local API is never left unauthenticated.
+    p = _backend_data_dir() / "tela_api.key"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(secrets.token_hex(24), encoding="utf-8")
+    return "file", str(p.resolve())
+
+
+def build_launch_plan(base_url: str | None = None, extra_args: list[str] | None = None) -> dict:
+    exe = find_tela_exe()
+    if not exe:
+        raise ApiError(404, "TELA_NOT_INSTALLED", "未找到 tela 可执行文件（tela.exe）。请安装 sfumato-ai/tela 或在 .env 设置 TELA_EXE_PATH。")
+    models_dir = resolve_models_dir()
+    if not models_dir.is_dir():
+        raise ApiError(422, "TELA_MODELS_MISSING", f"tela 模型目录不存在：{models_dir}。请设置 TELA_MODELS_DIR 或先下载 MiniMax-H3 INT4 权重。")
+    url = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 8765
+
+    key_mode, key_value = resolve_api_key_source()
+    out_root = _out_root().resolve()
+    work_dir = out_root.parent / "tela_work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = resolve_cache_dir()
+
+    cmd = [
+        str(exe), "serve",
+        "--listen", f"{host}:{port}",
+        "--allow-local-paths" if settings.tela_allow_local_paths else "--allow-local-paths=off",
+        "--work-dir", str(work_dir),
+        "--idle-unload-seconds", str(int(settings.tela_idle_unload_seconds)),
+        "--max-body-mb", "512",
+        "--ram-budget", settings.tela_ram_budget,
+        "--start-free",
+        "--preset", T2V_PRESET,
+        "--checkpoint", T2V_MODEL,
+        "--lora", "none",
+        "--lora", f"{T2V_LORA}:1.0:branch",
+        "--spark", "on",
+    ]
+    if key_mode == "file":
+        cmd += ["--api-key-file", key_value]
+    else:
+        cmd += ["--api-key", key_value]
+    if settings.tela_serve_extra_args:
+        import shlex
+        cmd += shlex.split(settings.tela_serve_extra_args, posix=False)
+    if extra_args:
+        cmd += list(extra_args)
+
+    env = dict(os.environ)
+    env["TELA_MODELS"] = str(models_dir)
+    env["TELA_CACHE"] = str(cache_dir)
+    env["TELA_SPILL_DIR"] = str(cache_dir / "spill")
+    env["TELA_OUTPUT_DIR"] = str(out_root)
+
+    return {
+        "exe": str(exe),
+        "models_dir": str(models_dir),
+        "base_url": f"http://{host}:{port}" if parsed.scheme != "https" else url,
+        "host": host, "port": port,
+        "command": cmd,
+        "env": env,
+        "cwd": str(Path.cwd()),
+        "work_dir": str(work_dir),
+        "log_dir": str(out_root.parent / "logs"),
+    }
+
+
+def _is_pid_alive(pid: int) -> bool:
+    try:
+        import psutil  # type: ignore
+        return psutil.pid_exists(pid)
+    except ImportError:
+        if os.name == "nt":
+            r = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=5)
+            return str(pid) in r.stdout
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+
+def managed_status(base_url: str | None = None) -> dict:
+    alive_items = []
+    with _LOCK:
+        for pid in list(_MANAGED.keys()):
+            meta = _MANAGED[pid]
+            proc: subprocess.Popen | None = meta.get("process")
+            running = proc.poll() is None if proc is not None else _is_pid_alive(pid)
+            if not running:
+                h = _LOG_HANDLES.pop(pid, None)
+                if h is not None:
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+                _MANAGED.pop(pid, None)
+                continue
+            alive_items.append({k: v for k, v in meta.items() if k != "process"})
+    target_url = (base_url or "").rstrip("/")
+    matched = None
+    if target_url:
+        matched = next((m for m in alive_items if m["base_url"].rstrip("/") == target_url), None)
+    elif alive_items:
+        matched = alive_items[0]
+    return {"managed_running": matched is not None, "managed_process": matched, "managed_processes": alive_items}
+
+
+def _log_file_for(port: int) -> tuple[Path, object]:
+    log_dir = _out_root().resolve().parent / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    p = (log_dir / f"tela-serve-{port}-{ts}.log").resolve()
+    return p, open(p, "a", encoding="utf-8", buffering=1)
+
+
+def tail_log(log_path: str, max_lines: int = 40) -> list[str]:
+    p = Path(log_path)
+    if not p.is_file():
+        return []
+    try:
+        return p.read_text(encoding="utf-8", errors="replace").splitlines()[-max_lines:]
+    except Exception:
+        return []
+
+
+def get_status(base_url: str | None = None) -> dict:
+    url = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    ms = managed_status(url)
+    mp = ms.get("managed_process")
+    src = "cinepilot_managed" if mp else "external"
+    exe = find_tela_exe()
+    paths = {
+        "tela_exe": str(exe) if exe else None,
+        "tela_exe_found": exe is not None,
+        "models_dir": str(resolve_models_dir()),
+        "models_dir_found": resolve_models_dir().is_dir(),
+        "api_key_configured": bool(tela_api_key_value()),
+    }
+    client = TelaClient(url, timeout_s=4.0)
+    try:
+        h = client.health(timeout_s=4.0)
+        models: list[str] = []
+        try:
+            models = [str(m.get("id")) for m in client.models() if isinstance(m, dict)]
+        except Exception:
+            pass
+        return {
+            "online": True, "ready": bool(h.get("ready")), "base_url": client.base_url,
+            "source": src if mp else "external",
+            "managed_pid": mp["pid"] if mp else None,
+            "version": h.get("version"),
+            "gpu": h.get("gpu"),
+            "vram_loaded": h.get("vram_loaded"),
+            "vram_free_mb": h.get("vram_free_mb"),
+            "vram_total_mb": h.get("vram_total_mb"),
+            "jobs_in_progress": h.get("jobs_in_progress", 0),
+            "jobs_queued": h.get("jobs_queued", 0),
+            "renders": h.get("renders", 0),
+            "idle_unload_seconds": h.get("idle_unload_seconds"),
+            "models": models,
+            "paths": paths,
+            "message": (
+                f"已连接到由 CinePilot 拉起的后台 tela serve（PID {mp['pid']}）" if mp else "已连接到外部已运行的 tela serve"
+            ) + ("；权重已卸载，将在下一个任务时懒加载" if not h.get("vram_loaded") else "；权重已加载"),
+        }
+    except Exception as exc:
+        return {
+            "online": False, "ready": False, "base_url": client.base_url, "source": "offline",
+            "managed_pid": None, "models": [], "paths": paths,
+            "message": f"未连接到 tela 服务（{client.base_url}）。可点击「后台启动 tela serve（无窗口）」按需拉起；提交任务时也会自动启动。",
+            "error_detail": redact_secret(str(exc)[:200]),
+        }
+    finally:
+        client.close()
+
+
+def _wait_until_ready(pid: int, base_url: str, timeout_s: float | None = None) -> dict:
+    deadline = time.monotonic() + (timeout_s or settings.tela_start_timeout_s or 90.0)
+    with _LOCK:
+        meta = _MANAGED.get(pid, {})
+        log_path = meta.get("log_path", "")
+    client = TelaClient(base_url, timeout_s=2.0)
+    try:
+        while time.monotonic() < deadline:
+            with _LOCK:
+                proc: subprocess.Popen | None = _MANAGED.get(pid, {}).get("process")
+            if proc is not None and proc.poll() is not None:
+                return {
+                    "started": False, "online": False, "managed": False, "pid": pid, "log_path": log_path,
+                    "log_tail": tail_log(log_path, 40),
+                    "message": f"tela serve 后台进程已提前退出（退出码 {proc.returncode}）。请查看启动日志定位原因。",
+                }
+            try:
+                h = client.health(timeout_s=2.0)
+                if h.get("ready"):
+                    return {
+                        "started": True, "already_running": False, "online": True, "managed": True,
+                        "source": "cinepilot_managed", "pid": pid, "base_url": base_url, "log_path": log_path,
+                        "log_tail": tail_log(log_path, 15),
+                        "message": f"CinePilot 已在后台无界面启动 tela serve（PID {pid}，{base_url}）。权重将在第一个任务到来时懒加载。",
+                    }
+            except Exception:
+                pass
+            time.sleep(0.5)
+    finally:
+        client.close()
+    return {
+        "started": True, "online": False, "managed": True, "pid": pid, "base_url": base_url, "log_path": log_path,
+        "log_tail": tail_log(log_path, 40),
+        "message": f"已后台拉起 tela serve（PID {pid}），但在 {int(timeout_s or settings.tela_start_timeout_s)} 秒内尚未就绪，请稍后刷新状态。",
+    }
+
+
+def start_background(base_url: str | None = None, extra_args: list[str] | None = None, timeout_s: float | None = None) -> dict:
+    target = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    # Reuse an already-running service (external or managed) instead of spawning a duplicate.
+    probe = TelaClient(target, timeout_s=3.0)
+    try:
+        h = probe.health(timeout_s=3.0)
+        if h.get("ready"):
+            ms = managed_status(target)
+            mp = ms.get("managed_process")
+            return {
+                "started": False, "already_running": True, "managed": bool(mp), "source": "cinepilot_managed" if mp else "external",
+                "online": True, "base_url": target, "pid": mp["pid"] if mp else None,
+                "message": "tela serve 已在运行，直接复用。" if mp else f"{target} 已有外部运行的 tela 服务，直接复用（不会登记为 CinePilot 托管进程）。",
+            }
+    except Exception:
+        pass
+    finally:
+        probe.close()
+
+    with _LOCK:
+        for pid, meta in list(_MANAGED.items()):
+            if meta["base_url"].rstrip("/") == target and meta["process"].poll() is None:
+                existing_pid = pid
+                break
+        else:
+            existing_pid = None
+    if existing_pid is not None:
+        return _wait_until_ready(existing_pid, target, timeout_s=timeout_s)
+
+    plan = build_launch_plan(base_url=target, extra_args=extra_args)
+    Path(plan["log_dir"]).mkdir(parents=True, exist_ok=True)
+    log_path, fh = _log_file_for(plan["port"])
+    fh.write(f"=== CinePilot tela serve launch at {datetime.now(UTC).isoformat()} ===\n")
+    fh.write("CMD: " + " ".join(f'"{c}"' if " " in c else c for c in plan["command"]) + "\n\n")
+    fh.flush()
+
+    creationflags = 0
+    startupinfo = None
+    if os.name == "nt":
+        creationflags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
+        startupinfo = subprocess.STARTUPINFO()  # type: ignore[attr-defined]
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW  # type: ignore[attr-defined]
+    try:
+        proc = subprocess.Popen(
+            plan["command"], cwd=plan["cwd"], env=plan["env"], stdin=subprocess.DEVNULL,
+            stdout=fh, stderr=subprocess.STDOUT, creationflags=creationflags, startupinfo=startupinfo, close_fds=True,
+        )
+    except Exception as exc:
+        fh.close()
+        raise ApiError(500, "TELA_LAUNCH_FAILED", f"后台启动 tela serve 失败：{exc}") from exc
+
+    with _LOCK:
+        _MANAGED[proc.pid] = {
+            "pid": proc.pid, "base_url": plan["base_url"], "command": plan["command"],
+            "started_at": datetime.now(UTC).isoformat(), "log_path": str(log_path),
+            "process": proc,
+        }
+        _LOG_HANDLES[proc.pid] = fh
+    return _wait_until_ready(proc.pid, plan["base_url"], timeout_s=timeout_s)
+
+
+def stop_background(base_url: str | None = None, pid: int | None = None, timeout_s: float = 25.0) -> dict:
+    """Stop ONLY a tela serve process spawned by this CinePilot instance."""
+    target = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+    to_stop: list[int] = []
+    with _LOCK:
+        for p_id, meta in _MANAGED.items():
+            if pid is not None and p_id != pid:
+                continue
+            if pid is None and meta["base_url"].rstrip("/") != target:
+                continue
+            proc: subprocess.Popen | None = meta.get("process")
+            if proc is not None and proc.poll() is None:
+                to_stop.append(p_id)
+            elif pid is not None:
+                raise ApiError(409, "TELA_NOT_MANAGED", f"进程 {pid} 不是由当前 CinePilot 拉起的 tela serve 进程，拒绝停止。")
+        if pid is not None and not to_stop:
+            raise ApiError(409, "TELA_NOT_MANAGED", f"进程 {pid} 不在 CinePilot 托管列表中，绝不停止外部进程。")
+
+    stopped: list[int] = []
+    for p_id in to_stop:
+        with _LOCK:
+            proc = _MANAGED[p_id]["process"]
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=timeout_s)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+            stopped.append(p_id)
+        except Exception as exc:
+            raise ApiError(500, "TELA_STOP_FAILED", f"停止 tela serve (PID {p_id}) 失败：{exc}") from exc
+        finally:
+            with _LOCK:
+                _MANAGED.pop(p_id, None)
+                h = _LOG_HANDLES.pop(p_id, None)
+                if h is not None:
+                    try:
+                        h.close()
+                    except Exception:
+                        pass
+    return {
+        "stopped_pids": stopped,
+        "message": f"已停止由 CinePilot 拉起的 tela serve 进程：{stopped}" if stopped else "当前没有可停止的 CinePilot 托管 tela serve 进程（外部启动的进程不会被关闭）。",
+    }
+
+
+def logs_for_managed(base_url: str | None = None) -> dict:
+    ms = managed_status(base_url)
+    mp = ms.get("managed_process")
+    if not mp:
+        return {"managed_running": False, "lines": []}
+    return {"managed_running": True, "pid": mp["pid"], "log_path": mp["log_path"], "lines": tail_log(mp["log_path"], 80)}
+
+
+# --- request building --------------------------------------------------------
+
+
+def compute_h3_frames(duration_ms: int) -> tuple[int, str]:
+    """Convert a shot duration to MiniMax-H3 frames (24 fps, 17k+5 grid), clamped to the verified minimum."""
+    seconds = max(1.0, duration_ms / 1000.0)
+    raw = max(5, round(seconds * 24))
+    frames = raw + ((5 - (raw % 17)) % 17)
+    note = ""
+    if frames < MIN_FRAMES:
+        note = f"镜头 {duration_ms / 1000:.1f}s 换算为 {frames} 帧，低于实测可用下限 {MIN_FRAMES} 帧（5/22 帧 mp4 封装会失败），已自动提升为 {MIN_FRAMES} 帧（3.0s）。"
+        frames = MIN_FRAMES
+    if frames > MAX_FRAMES:
+        frames = MAX_FRAMES
+        note = f"帧数超过单次上限，已截断为 {MAX_FRAMES} 帧。"
+    return frames, note
+
+
+def validate_size(size: str) -> tuple[int, int]:
+    m = re.fullmatch(r"\s*(\d{2,4})\s*[xX×]\s*(\d{2,4})\s*", size or "")
+    if not m:
+        raise ApiError(422, "TELA_INVALID_SIZE", f"尺寸格式无效：{size!r}，应为 宽x高（如 1312x736）")
+    w, h = int(m.group(1)), int(m.group(2))
+    if not (256 <= w <= 8192 and 256 <= h <= 8192) or w % 32 or h % 32:
+        raise ApiError(422, "TELA_INVALID_SIZE", f"tela H3 要求宽高为 32 的倍数且在 256~8192 之间，当前 {w}x{h} 不合规。")
+    return w, h
+
+
+def validate_frames(frames: Any) -> int:
+    try:
+        f = int(frames)
+    except (TypeError, ValueError) as exc:
+        raise ApiError(422, "TELA_INVALID_FRAMES", f"帧数无效：{frames!r}") from exc
+    if f < 5 or (f - 5) % 17 != 0:
+        raise ApiError(422, "TELA_INVALID_FRAMES", f"tela H3 帧数必须为 17k+5（如 73、90、107、124、141…），当前 {f} 不合规。")
+    if f < MIN_FRAMES:
+        raise ApiError(422, "TELA_INVALID_FRAMES", f"帧数 {f} 低于实测可用下限 {MIN_FRAMES}（5/22 帧在 mp4 封装阶段会失败），请使用 73 帧及以上。")
+    if f > MAX_FRAMES:
+        raise ApiError(422, "TELA_INVALID_FRAMES", f"帧数 {f} 超过单次上限 {MAX_FRAMES}。")
+    return f
+
+
+def _split_refs(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        items = [x.strip() for x in re.split(r"[\r\n,;]+", raw) if x.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(x).strip() for x in raw if str(x).strip()]
+    else:
+        raise ApiError(422, "VALIDATION_ERROR", "refs 应为参考图路径列表或每行一个路径的文本")
+    return items
+
+
+_SIZE_SUFFIX_RE = re.compile(r":(?:0?\.\d+mp|\d+(?:\.\d+)?mp|\d+x\d+|match|max|prompt)$", re.I)
+
+
+def _normalize_ref(path_raw: str) -> str:
+    raw = path_raw.strip()
+    suffix = ""
+    m = _SIZE_SUFFIX_RE.search(raw)
+    if m and not (len(raw) > 2 and raw[1] == ":" and m.start() <= 1):  # don't treat "D:" drive colon as suffix
+        suffix = raw[m.start():]
+        raw = raw[:m.start()]
+    p = Path(raw).expanduser()
+    if not p.is_file():
+        raise ApiError(422, "TELA_REF_NOT_FOUND", f"参考图不存在：{raw}")
+    if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ApiError(422, "TELA_REF_UNSUPPORTED", f"参考图仅支持 png/jpg/jpeg/webp：{raw}")
+    if p.stat().st_size > 25 * 1024 * 1024:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", f"参考图超过 25MB：{raw}")
+    return p.resolve().as_posix() + (suffix or REF_SIZE_SUFFIX)
+
+
+def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Character], scene: Scene | None, overrides: dict[str, Any]) -> str:
+    """Build the official 6-section MiniMax-H3 prompt from a CinePilot shot (or pass through an explicit prompt)."""
+    explicit = overrides.get("prompt")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    action = (shot.action or "").strip()
+    if not action:
+        raise ApiError(422, "VALIDATION_ERROR", "镜头缺少动作描述（action），无法生成提示词")
+    if overrides.get("use_h3_template") is False:
+        extra = [x for x in ((shot.director_notes or "").strip(),) if x]
+        return action + (("\n" + "\n".join(extra)) if extra else "")
+
+    def _kv(d: dict | None) -> str:
+        return ", ".join(f"{k}: {v}" for k, v in (d or {}).items() if v)
+
+    lines = ["subject_definitions:"]
+    if characters:
+        for i, c in enumerate(characters[:4], 1):
+            desc = "; ".join(x for x in [c.description.strip(), _kv(c.appearance), _kv(c.wardrobe)] if x)
+            lines.append(f"<Subject {i}>: {c.name}" + (f" — {desc}" if desc else "") + ".")
+    else:
+        lines.append("<Subject 1>: the main subject described in the shot.")
+    if scene:
+        sdesc = "; ".join(x for x in [scene.location.strip(), scene.description.strip(), _kv(scene.lighting)] if x)
+        lines.append(f"<Scene 1>: {scene.name}" + (f" — {sdesc}" if sdesc else "") + ".")
+    else:
+        lines.append("<Scene 1>: the environment described in the shot.")
+
+    lines += ["", "summary:", f"[reference generation] {action}", "", "retention_analysis:"]
+    if characters:
+        for i in range(1, min(len(characters), 4) + 1):
+            lines.append(f"<Subject {i}> (throughout [Shot 1]): face, identity, hair, and clothing fully_preserved.")
+    if scene:
+        lines.append("<Scene 1> (throughout [Shot 1]): location, lighting, and atmosphere fully_preserved.")
+
+    shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {action}."
+    if (shot.narrative_purpose or "").strip():
+        shot_desc += f" Narrative purpose: {shot.narrative_purpose.strip()}."
+    if (shot.director_notes or "").strip():
+        shot_desc += f" Director notes: {shot.director_notes.strip()}."
+    lines += [
+        "", "detailed_description:", shot_desc, "",
+        "overall_soundscape: Natural ambient sound matching the scene; subtle movement and environment tones.",
+        "", "non_diegetic_music: N/A",
+    ]
+    return "\n".join(lines)
+
+
+def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = None) -> dict:
+    """Validate shot + overrides and build the POST /v1/videos payload (raises ApiError on invalid input)."""
+    overrides = dict(overrides or {})
+    project = db.get(Project, shot.project_id)
+    characters = list(shot.characters or [])
+    scene = shot.scene
+    refs_raw = _split_refs(overrides.get("refs"))
+    mode = str(overrides.get("mode") or ("ref2va" if refs_raw else "t2va")).lower()
+    if mode not in ("t2va", "ref2va"):
+        raise ApiError(422, "VALIDATION_ERROR", "mode 只能是 t2va（文生视频）或 ref2va（参考图生视频）")
+
+    prompt = compile_h3_prompt(shot, project, characters, scene, overrides)
+    warnings: list[str] = []
+
+    if mode == "ref2va":
+        if not refs_raw:
+            raise ApiError(422, "TELA_REF_REQUIRED", "参考图生视频（Ref2VA）至少需要一张本机参考图路径（png/jpg/jpeg/webp）。")
+        refs = [_normalize_ref(r) for r in refs_raw[:3]]
+        model = str(overrides.get("model") or REF_MODEL)
+        lora = REF_LORA
+        if len(refs) > 1:
+            warnings.append("Ref2VA 多参考图可分别用「第一张/第二张…」在提示词里指代；CinePilot 六段式模板默认只描述主体与场景。")
+    else:
+        refs = []
+        model = str(overrides.get("model") or T2V_MODEL)
+        lora = T2V_LORA
+
+    size = str(overrides.get("size") or ASPECT_SIZES.get((project.aspect_ratio if project else "16:9") or "16:9", "1312x736"))
+    validate_size(size)
+
+    if overrides.get("frames") not in (None, ""):
+        frames = validate_frames(overrides["frames"])
+        frame_note = ""
+    else:
+        frames, frame_note = compute_h3_frames(shot.duration_ms or 3000)
+    if frame_note:
+        warnings.append(frame_note)
+    if frames not in (73, 90, 107, 124, 141, 192, 243, 362, 651):
+        warnings.append(f"帧数 {frames} 属于合法 17k+5 网格，但本机仅实测过 73 帧；若 mp4 封装失败请改用 73 帧。")
+
+    seed_raw = overrides.get("seed")
+    if seed_raw in (None, ""):
+        seed = random.randint(1, 2**31 - 1)
+    else:
+        try:
+            seed = int(seed_raw)
+        except (TypeError, ValueError) as exc:
+            raise ApiError(422, "VALIDATION_ERROR", f"seed 无效：{seed_raw!r}") from exc
+        if seed < 1:
+            seed = random.randint(1, 2**31 - 1)
+
+    audio = str(overrides.get("audio") or "generate").lower()
+    if audio not in ("generate", "none", "forced"):
+        raise ApiError(422, "VALIDATION_ERROR", "audio 只能是 generate / none / forced")
+    if audio == "forced" and mode == "t2va":
+        raise ApiError(422, "VALIDATION_ERROR", "文生视频没有原声可复用，audio 请用 generate 或 none")
+
+    body: dict[str, Any] = {
+        "prompt": prompt,
+        "size": size,
+        "frames": frames,
+        "seed": seed,
+        "audio": audio,
+        "model": model,
+        "options": ["lora=none", f"lora={lora}:1.0:branch"],
+    }
+    if mode == "ref2va":
+        body["refs"] = refs
+    return {
+        "mode": mode, "model": model, "lora": lora, "size": size, "frames": frames,
+        "seed": seed, "audio": audio, "prompt": prompt, "refs": refs,
+        "body": body, "warnings": warnings,
+    }
+
+
+def preflight(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, base_url: str | None = None) -> dict:
+    """Validate everything that can be checked before spending ~2 minutes of GPU time. Never submits."""
+    checks: list[dict] = []
+    errors: list[str] = []
+    req: dict | None = None
+    try:
+        req = build_request(db, shot, overrides)
+        checks.append({"key": "request", "label": "请求参数（提示词 / 尺寸 / 帧数 / 种子）", "ok": True, "detail": f"{req['mode']} · {req['size']} · {req['frames']} 帧 · seed {req['seed']} · audio={req['audio']}"})
+        if req["mode"] == "ref2va":
+            checks.append({"key": "refs", "label": "参考图文件", "ok": True, "detail": "、".join(req["refs"])})
+    except ApiError as exc:
+        errors.append(exc.message)
+        checks.append({"key": "request", "label": "请求参数（提示词 / 尺寸 / 帧数 / 种子）", "ok": False, "detail": exc.message})
+
+    client = get_client(base_url, timeout_s=4.0)
+    try:
+        try:
+            h = client.health(timeout_s=4.0)
+            ready = bool(h.get("ready"))
+            checks.append({"key": "service", "label": "tela 服务在线且就绪", "ok": ready, "detail": f"{client.base_url} · ready={ready} · vram_loaded={h.get('vram_loaded')}"})
+            if not ready:
+                errors.append("tela 服务未就绪")
+            if req:
+                try:
+                    ids = [str(m.get("id")) for m in client.models()]
+                    present = req["model"] in ids
+                    checks.append({"key": "model", "label": "目标底模已安装", "ok": present, "detail": f"{req['model']}（可用：{', '.join(ids) or '无'}）"})
+                    if not present:
+                        errors.append(f"tela 未找到底模 {req['model']}")
+                except TelaError as exc:
+                    checks.append({"key": "model", "label": "目标底模已安装", "ok": False, "detail": redact_secret(exc.message)})
+                    errors.append(exc.message)
+        except TelaError:
+            checks.append({"key": "service", "label": "tela 服务在线且就绪", "ok": False, "detail": "服务未启动（提交时会自动后台启动，或先点「后台启动」）"})
+            errors.append("tela 服务未启动")
+    finally:
+        client.close()
+
+    ok = not errors and all(c["ok"] for c in checks)
+    if ok:
+        summary = "预检通过：服务在线、底模可用、参数合法，可以提交本地生成（约 110~150 秒）。"
+    else:
+        summary = "预检未通过：" + "；".join(errors or [c["detail"] for c in checks if not c["ok"]]) + "。"
+    return {
+        "ok": ok, "summary": summary, "checks": checks,
+        "warnings": req["warnings"] if req else [],
+        "request_preview": {k: v for k, v in (req["body"] if req else {}).items() if k != "prompt"},
+        "compiled_prompt_text": req["prompt"] if req else "",
+        "computed_frames": req["frames"] if req else None,
+        "mode": req["mode"] if req else None,
+    }
+
+
+# --- jobs --------------------------------------------------------------------
+
+
+def job_to_dict(j: TelaJob) -> dict:
+    return {
+        "id": j.id, "project_id": j.project_id, "shot_id": j.shot_id, "mode": j.mode,
+        "remote_video_id": j.remote_video_id, "status": j.status, "progress": j.progress or 0,
+        "compiled_prompt_text": j.compiled_prompt_text, "request_payload": j.request_payload or {},
+        "result_files": j.result_files or [], "error_message": j.error_message,
+        "created_at": j.created_at.isoformat() if j.created_at else None,
+        "started_at": j.started_at.isoformat() if j.started_at else None,
+        "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+    }
+
+
+def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, base_url: str | None = None, auto_start: bool | None = None) -> TelaJob:
+    p = db.get(Project, shot.project_id)
+    if not p or p.id != shot.project_id:
+        raise ApiError(400, "CROSS_PROJECT_REFERENCE")
+    req = build_request(db, shot, overrides)
+    target = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
+
+    client = get_client(target, timeout_s=4.0)
+    online = False
+    try:
+        h = client.health(timeout_s=4.0)
+        online = bool(h.get("ready"))
+    except Exception:
+        online = False
+    finally:
+        client.close()
+
+    want_auto = settings.tela_auto_start if auto_start is None else auto_start
+    if not online and want_auto:
+        res = start_background(base_url=target)
+        online = bool(res.get("online"))
+    if not online:
+        raise ApiError(503, "TELA_OFFLINE", f"无法连接到本地 tela 服务（{target}）。请点击「后台启动 tela serve」或检查 TELA_BASE_URL。", details={"base_url": target})
+
+    job = TelaJob(
+        project_id=shot.project_id, shot_id=shot.id, mode=req["mode"], status="queued",
+        compiled_prompt_text=req["prompt"], request_payload=req["body"],
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    client = get_client(target)
+    try:
+        res = client.create_video(req["body"])
+        job.remote_video_id = str(res.get("id") or "")
+        job.status = "running" if job.remote_video_id else "failed"
+        job.progress = int(res.get("progress") or 0)
+        job.started_at = datetime.now(UTC)
+        if not job.remote_video_id:
+            job.error_message = f"tela 返回了空的视频任务 ID：{str(res)[:200]}"
+            job.finished_at = datetime.now(UTC)
+    except (TelaError, Exception) as exc:
+        job.status = "failed"
+        job.error_message = redact_secret(str(exc))[:1000]
+        job.finished_at = datetime.now(UTC)
+    finally:
+        client.close()
+    db.commit()
+    db.refresh(job)
+    return job
+
+
+def refresh_job_status(db: Session, job: TelaJob, base_url: str | None = None) -> TelaJob:
+    if job.status not in ("queued", "running"):
+        return job
+    if not job.remote_video_id:
+        job.status = "failed"
+        job.error_message = "缺少 tela 远端任务 ID"
+        job.finished_at = datetime.now(UTC)
+        db.commit()
+        return job
+    client = get_client(base_url)
+    try:
+        st = client.get_video(job.remote_video_id)
+    except Exception as exc:
+        job.error_message = redact_secret(f"查询 tela 任务进度失败：{str(exc)[:200]}")
+        db.commit()
+        return job
+
+    remote_status = str(st.get("status") or "")
+    try:
+        job.progress = max(0, min(100, int(st.get("progress") or 0)))
+    except (TypeError, ValueError):
+        pass
+
+    if remote_status in ("queued", "pending"):
+        job.status = "queued"
+        db.commit()
+        return job
+    if remote_status in ("in_progress", "running"):
+        job.status = "running"
+        if job.started_at is None:
+            job.started_at = datetime.now(UTC)
+        db.commit()
+        return job
+    if remote_status in ("failed", "error", "cancelled", "canceled"):
+        err = st.get("error")
+        msg = ""
+        if isinstance(err, dict):
+            msg = f"{err.get('code', '')} {err.get('message', '')}".strip()
+        elif err:
+            msg = str(err)
+        job.status = "cancelled" if remote_status in ("cancelled", "canceled") else "failed"
+        job.error_message = redact_secret(msg or f"tela 任务失败：{str(st)[:300]}")[:1000]
+        job.finished_at = datetime.now(UTC)
+        db.commit()
+        return job
+    if remote_status == "completed":
+        try:
+            content = client.download_content(job.remote_video_id)
+            out_dir = _out_root() / job.project_id / job.id
+            out_dir.mkdir(parents=True, exist_ok=True)
+            safe_name = f"tela_{job.id[:8]}_{job.mode}.mp4"
+            dest = out_dir / safe_name
+            dest.write_bytes(content)
+            job.result_files = [{
+                "filename": safe_name, "local_path": str(dest.resolve()), "media_type": "video/mp4", "kind": "video",
+                "bytes": len(content), "download_url": f"/api/v1/tela/jobs/{job.id}/files/{safe_name}",
+            }]
+            job.progress = 100
+            job.status = "succeeded"
+            job.finished_at = datetime.now(UTC)
+            job.error_message = None
+            db.commit()
+            try:
+                client.delete_video(job.remote_video_id)  # keep the tela server's temp dir tidy
+            except Exception:
+                pass
+        except Exception as exc:
+            job.status = "failed"
+            job.error_message = redact_secret(f"下载 tela 生成结果失败：{str(exc)[:300]}")[:1000]
+            job.finished_at = datetime.now(UTC)
+            db.commit()
+        return job
+    # Unknown status: keep polling but surface it
+    job.error_message = redact_secret(f"tela 返回未知任务状态：{remote_status!r}")
+    db.commit()
+    return job
+
+
+def cancel_job(db: Session, job: TelaJob, base_url: str | None = None) -> TelaJob:
+    if job.status not in ("queued", "running"):
+        return job
+    if job.remote_video_id:
+        client = get_client(base_url, timeout_s=5.0)
+        try:
+            client.delete_video(job.remote_video_id)
+        except Exception:
+            # tela may refuse to delete an actively rendering job; local tracking still stops.
+            pass
+        finally:
+            client.close()
+    job.status = "cancelled"
+    job.error_message = "已取消跟踪（tela 不支持中断正在执行的 GPU 渲染；如需立刻释放显存可调用 /free 或停止服务）"
+    job.finished_at = datetime.now(UTC)
+    db.commit()
+    return job
+
+
+# --- model registry seed -----------------------------------------------------
+
+TELA_EVIDENCE_URL = "https://github.com/sfumato-ai/tela"
+
+TELA_MODEL_SEED = {
+    "model": {
+        "provider": "minimax_tela", "model_key": "minimax-h3-tela",
+        "version_label": "tela 0.5.26 local (INT4 + AnyFlow2 4-step)",
+        "support_level": "local_generation", "verification_status": "partial",
+        "documentation_url": TELA_EVIDENCE_URL,
+        "capabilities": {
+            "text_to_video": True, "image_to_video": True, "reference_images": True,
+            "native_audio": True, "first_frame": None, "last_frame": None,
+        },
+        "constraints": {
+            "durations_ms": None, "fps": 24, "frame_grid": "17k+5",
+            "tested_frames": [73], "min_frames_local": 73, "max_frames": 651,
+            "aspect_ratios": ["16:9", "9:16", "1:1"],
+            "native_canvas": {"16:9": [1312, 736], "9:16": [736, 1312], "1:1": [1024, 1024]},
+            "tested_resolution": "736x1312",
+            "checkpoint_text_to_video": T2V_MODEL, "checkpoint_reference": REF_MODEL,
+            "lora_text_to_video": T2V_LORA, "lora_reference": REF_LORA,
+            "hardware_tested": "RTX 3060 12GB (sm_86), 31.8GB RAM",
+        },
+    },
+    "evidence": [
+        ("text_to_video", TELA_EVIDENCE_URL, "tela 0.5.26 MiniMax-H3 FL2VA INT4 + AnyFlow2 4-step LoRA：本机实测 T2VA 736x1312 73 帧带音频成片 105~145 秒（HTTP 1m45s / 1m25s，CLI 124s）"),
+        ("reference_images", TELA_EVIDENCE_URL, "tela Ref2VA INT4 + AnyFlow2 Ref2VA LoRA：本机实测参考图生视频 736x1312 73 帧 2m10s，参考图以 refs 传入（:0.92mp 缩放）"),
+        ("native_audio", TELA_EVIDENCE_URL, "MiniMax-H3 原生音画同步，tela HTTP 参数 audio=generate 生成 32kHz 立体声 AAC 音轨；audio=none 静音"),
+        ("frame_grid_and_min_frames", TELA_EVIDENCE_URL, "H3 帧数 17k+5 @24fps；本机实测 frames=5、22 在 mp4 封装阶段报 ffmpeg broken pipe，73 帧稳定，因此本地限制 >=73 帧"),
+        ("host_memory_budget", TELA_EVIDENCE_URL, "tela serve 在本机 32GB 内存 + 8.7GB 页面文件下必须 --ram-budget 6gb（12gb/8gb 解码阶段报 host RAM headroom 不足），并配合 --start-free 懒加载与闲置 15 分钟卸载"),
+        ("async_http_api", TELA_EVIDENCE_URL, "tela serve 提供 OpenAI 风格异步视频接口：POST /v1/videos -> GET /v1/videos/{id} -> GET /v1/videos/{id}/content；/v1/* 需 Bearer API key"),
+    ],
+}
+
+
+def ensure_tela_model_seeds(db: Session) -> None:
+    data = TELA_MODEL_SEED["model"]
+    mv = db.scalar(select(ModelVersion).where(
+        ModelVersion.provider == data["provider"], ModelVersion.model_key == data["model_key"],
+        ModelVersion.version_label == data["version_label"],
+    ))
+    if not mv:
+        mv = ModelVersion(**data)
+        db.add(mv)
+        db.flush()
+    for cap, url, note in TELA_MODEL_SEED["evidence"]:
+        if not db.scalar(select(ModelCapabilityEvidence).where(
+            ModelCapabilityEvidence.model_version_id == mv.id,
+            ModelCapabilityEvidence.capability_key == cap,
+            ModelCapabilityEvidence.source_url == url,
+        )):
+            db.add(ModelCapabilityEvidence(
+                model_version_id=mv.id, capability_key=cap, source_url=url,
+                source_type="official_repo_and_local_benchmark", checked_at=datetime(2026, 12, 30, tzinfo=UTC), notes=note,
+            ))
+    db.commit()

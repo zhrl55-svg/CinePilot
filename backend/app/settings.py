@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,17 +36,56 @@ class Settings(BaseSettings):
     comfyui_launch_extra_args: str = ""
     comfyui_start_timeout_s: float = 180.0
 
+    # Local tela (sfumato-ai/tela) MiniMax-H3 HTTP service (OpenAI-style /v1/videos).
+    # CinePilot starts `tela serve` on demand in the background (hidden window) and can stop it again.
+    tela_base_url: str = "http://127.0.0.1:8765"
+    tela_timeout_s: float = 10.0
+    tela_output_dir: str = "data/tela_outputs"
+    tela_exe_path: str = ""            # default: auto-detect tela.exe (PATH, %LOCALAPPDATA%\tela\bin, D:/tela)
+    tela_api_key: str = ""             # inline key (optional); prefer tela_api_key_file
+    tela_api_key_file: str = ""        # default: auto-detect D:/tela/serve/api.key, else generated under data/
+    tela_models_dir: str = ""          # default: TELA_MODELS env or D:/tela/models
+    tela_cache_dir: str = ""           # default: TELA_CACHE env or <models_dir>/../cache
+    tela_ram_budget: str = "4gb"       # verified on RTX 3060 12GB / 32GB host: 12gb/8gb/6gb can trip the host-RAM headroom guard at decode
+    tela_idle_unload_seconds: int = 900
+    tela_start_timeout_s: float = 90.0
+    tela_auto_start: bool = True       # start serve automatically on submit when offline
+    tela_serve_extra_args: str = ""    # appended to the `tela serve` command line
+    tela_allow_local_paths: bool = True
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 
 settings = Settings()
 
 
+def tela_api_key_value() -> str:
+    """Resolve the tela serve API key: env/settings inline value, then key file, then default locations."""
+    if settings.tela_api_key:
+        return settings.tela_api_key.strip()
+    candidates: list[Path] = []
+    if settings.tela_api_key_file:
+        candidates.append(Path(settings.tela_api_key_file).expanduser())
+    candidates += [
+        Path(__file__).resolve().parents[1] / "data" / "tela_api.key",
+        Path("D:/tela/serve/api.key"),
+    ]
+    for p in candidates:
+        try:
+            if p.is_file():
+                v = p.read_text(encoding="utf-8").strip()
+                if v:
+                    return v
+        except OSError:
+            continue
+    return ""
+
+
 def redact_secret(text: str, secrets: list[str] | None = None) -> str:
     """Ensure API keys never appear in logs, error messages or job error payloads."""
     if not text:
         return text
-    candidates = list(secrets or []) + [settings.llm_api_key, settings.api_auth_token]
+    candidates = list(secrets or []) + [settings.llm_api_key, settings.api_auth_token, settings.tela_api_key, tela_api_key_value()]
     out = text
     for sec in candidates:
         if sec and len(sec) >= 4:

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createApi } from './api';
 import { ComfyPanel } from './ComfyPanel';
+import { TelaPanel } from './TelaPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
 
 const PAGES: { key: Page; label: string; icon: string }[] = [
@@ -10,6 +11,7 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'assets', label: '角色与场景', icon: '♧' },
   { key: 'models', label: '模型适配', icon: '◈' },
   { key: 'comfyui', label: '本地 ComfyUI', icon: '🎬' },
+  { key: 'tela', label: '本地 tela H3', icon: '🎞️' },
   { key: 'export', label: '导出中心', icon: '⇩' },
 ];
 
@@ -638,6 +640,7 @@ export function App({
       </div>}
 
       {page === 'comfyui' && <ComfyPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
+      {page === 'tela' && <TelaPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
 
       {page === 'export' && <section className="panel">
         <h2>⇩ 导出中心（正式 ExportBundle v1.0.0）</h2>

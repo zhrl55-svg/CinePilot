@@ -216,6 +216,25 @@ class ComfyWorkflowTemplate(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
 
+class TelaJob(Base):
+    __tablename__ = "tela_jobs"
+    __table_args__ = (Index("ix_tela_jobs_project_status", "project_id", "status"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), index=True)
+    mode: Mapped[str] = mapped_column(String(20), default="t2va")  # t2va / ref2va
+    remote_video_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued/running/succeeded/failed/cancelled
+    progress: Mapped[int] = mapped_column(Integer, default=0)
+    compiled_prompt_text: Mapped[str] = mapped_column(Text, default="")
+    request_payload: Mapped[dict] = mapped_column(JSON, default=dict)  # what was sent to POST /v1/videos
+    result_files: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, local_path, media_type, kind, download_url}]
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ComfyJob(Base):
     __tablename__ = "comfy_jobs"
     __table_args__ = (Index("ix_comfy_jobs_project_status", "project_id", "status"),)
