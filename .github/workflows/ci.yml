@@ -14,7 +14,7 @@ jobs:
       - name: Alembic migration smoke (clean database)
         run: cd backend && DATABASE_URL=sqlite:////tmp/cinepilot-ci.db alembic upgrade head
       - name: Unit & integration tests (includes Alembic migrations & backup drill)
-        run: cd backend && pytest -q
+        run: cd backend && python -m pytest -q
   frontend:
     runs-on: ubuntu-latest
     steps:
