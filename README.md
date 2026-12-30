@@ -188,6 +188,11 @@ cd backend
 本项目采用 [MIT License](LICENSE) 开源。
 
 
+## 一键启动 CinePilot（Windows 桌面脚本）
+
+- 用户桌面已放置 `启动CinePilot.bat`（同源脚本也收录在仓库 `scripts/start_cinepilot.bat`）。双击即可自动执行 `alembic upgrade head`、拉起后端 `:8000` 与前端 `:5173`（各自独立窗口），并在服务就绪后自动打开浏览器。
+- 如果服务已在运行，重复双击脚本会直接复用原进程、只打开浏览器，不会重复启动占用端口。关闭弹出的两个服务窗口即可停止对应服务。
+
 ## 在 ComfyUI 中使用 CinePilot（本地自动跑生成 · F012）
 
 CinePilot 现在可以把分镜直接提交给**你本机运行的 ComfyUI** 跑视频生成，并自动把生成的视频/图片下载回 CinePilot 关联到对应镜头。**只连本地/内网 ComfyUI（默认 `http://127.0.0.1:8188`），绝不自动提交、绝不静默调用云端计费节点。**
