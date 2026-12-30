@@ -66,7 +66,7 @@ describe('TelaPanel', () => {
 
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByText('● 在线');
-    expect((screen.getByLabelText(/默认取镜头动作描述/) as HTMLTextAreaElement).value).toContain('女主站在雨后的霓虹街头');
+    expect((screen.getByLabelText(/不修改时由后端自动编译/) as HTMLTextAreaElement).value).toContain('女主站在雨后的霓虹街头');
 
     await userEvent.click(screen.getByRole('button', { name: /运行前预检/ }));
     await screen.findByText('✅ 预检通过');
@@ -81,6 +81,7 @@ describe('TelaPanel', () => {
     expect(body.overrides.mode).toBe('t2va');
     expect(body.overrides.use_h3_template).toBe(true);
     expect(body.overrides.audio).toBe('generate');
+    expect(body.overrides.prompt).toBeUndefined(); // unedited text -> backend compiles the English H3 template
 
     await screen.findByText(/tela_job-123_t2va\.mp4/);
     expect(screen.getByText('已完成')).toBeInTheDocument();

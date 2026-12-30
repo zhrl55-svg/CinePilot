@@ -185,6 +185,7 @@ class StoryboardJobCreate(BaseModel):
     target_shot_count: int = Field(default=12, ge=1, le=100)
     preserve_existing: bool = True
     provider: Literal["mock", "openai_compatible"] | None = None
+    auto_create_assets: bool = True
 
 
 class ShotRestoreRequest(BaseModel):

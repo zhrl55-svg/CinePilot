@@ -2,7 +2,7 @@
 import json
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 ALLOWED_SIZES = {"extreme_wide", "wide", "medium", "close_up", "extreme_close_up", "custom"}
 ALLOWED_ANGLES = {"eye_level", "low_angle", "high_angle", "overhead", "dutch", "custom"}
@@ -22,10 +22,59 @@ class PlannedShot(BaseModel):
     duration_ms: int = Field(default=5000, gt=0, le=600000)
 
 
+def _clip(v: object, n: int) -> str:
+    return str(v if v is not None else "").strip()[:n]
+
+
+class PlannedCharacter(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str = ""
+    description: str = ""
+    appearance_en: str = ""
+    wardrobe_en: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce(cls, v: object) -> object:
+        if isinstance(v, str):
+            return {"name": v}
+        if isinstance(v, dict):
+            return {
+                "name": _clip(v.get("name"), 80), "description": _clip(v.get("description"), 1000),
+                "appearance_en": _clip(v.get("appearance_en") or v.get("appearance"), 1000),
+                "wardrobe_en": _clip(v.get("wardrobe_en") or v.get("wardrobe"), 1000),
+            }
+        return v
+
+
+class PlannedScene(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    scene_label: str = ""
+    name: str = ""
+    location: str = ""
+    summary: str = ""
+    environment_en: str = ""
+    lighting_en: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce(cls, v: object) -> object:
+        if isinstance(v, str):
+            return {"summary": v}
+        if isinstance(v, dict):
+            return {
+                "scene_label": _clip(v.get("scene_label"), 40), "name": _clip(v.get("name"), 80),
+                "location": _clip(v.get("location"), 200), "summary": _clip(v.get("summary") or v.get("description"), 1000),
+                "environment_en": _clip(v.get("environment_en"), 1000), "lighting_en": _clip(v.get("lighting_en"), 600),
+            }
+        return v
+
+
 class PlannedStoryboard(BaseModel):
     model_config = ConfigDict(extra="ignore")
     story_summary: str = ""
-    scenes: list[dict] = Field(default_factory=list)
+    characters: list[PlannedCharacter] = Field(default_factory=list)
+    scenes: list[PlannedScene] = Field(default_factory=list)
     shots: list[PlannedShot] = Field(min_length=1, max_length=100)
 
 
@@ -47,9 +96,20 @@ SYSTEM_PROMPT = (
     "     景别与镜头焦段、具体肢体动作与微表情、摄影风格。严禁在 visual_prompt 中写入对话台词文字或字幕文字（AI 视频模型看不懂台词），"
     "     说话镜头只描述 'lips moving as if speaking, expressive eyes'；\n"
     "   - narrative_purpose：本镜头的剧作/叙事功能（例如「交代空间关系」「过肩镜头呈现甲的质问」「特写揭示乙隐瞒真相的微表情」）。\n"
+    "7. 角色与场景设定卡（用于自动建卡与跨镜头一致性）：\n"
+    "   - characters：列出剧本中所有有名字或反复出现的人物（MV/意境里的「孤独身影」等也算，给一个简短中文称呼如「草原旅人」）。"
+    "已在视觉圣经中给出的角色必须沿用原名，不要改名或重复创建。appearance_en / wardrobe_en 用英文写可直接拼进视频提示词的固定外貌与服装"
+    "（年龄段、性别、发型发色、脸部特征、体型；服装款式颜色材质），每个镜头 visual_prompt 里该角色的外貌服装措辞要与此一致；\n"
+    "   - scenes：每个场景给一个简短中文名 name（如「深夜咖啡馆」「清晨草原」）、location 中文地点、summary 中文氛围，"
+    "environment_en 英文环境描述、lighting_en 英文时间与光线描述；shots 的 scene_label 必须引用这里的 scene_label；\n"
+    "   - shots[].character_names 只能填写 characters 里出现的名字。\n"
     "【输出格式】\n"
     "只输出一个合法 JSON 对象（不要 Markdown 代码围栏、不要任何解释文字）。结构：\n"
-    '{"story_summary": "一句话概括故事梗概与情绪弧线", "scenes": [{"scene_label": "SC01", "summary": "场景地点时间氛围"}], '
+    '{"story_summary": "一句话概括故事梗概与情绪弧线", '
+    '"characters": [{"name": "角色中文名", "description": "中文人设（年龄身份性格）", '
+    '"appearance_en": "English fixed appearance: age, gender, hair, face, build", "wardrobe_en": "English fixed outfit: garments, colors, materials"}], '
+    '"scenes": [{"scene_label": "SC01", "name": "场景短名", "location": "中文地点", "summary": "中文时间氛围", '
+    '"environment_en": "English environment description", "lighting_en": "English time of day and lighting"}], '
     '"shots": [{"scene_label": "SC01", "shot_size": "extreme_wide|wide|medium|close_up|extreme_close_up", '
     '"camera_angle": "eye_level|low_angle|high_angle|overhead|dutch", '
     '"camera_motion": "static|pan|tilt|dolly_in|dolly_out|tracking|handheld", '
@@ -123,7 +183,21 @@ def generate_storyboard_draft(
                     "narrative_purpose": s.narrative_purpose,
                     "duration_ms": s.duration_ms,
                 })
-            return {"story_summary": parsed.story_summary, "scenes": parsed.scenes, "shots": shots_out}
+            characters_out = []
+            seen_names: set[str] = set()
+            for c in parsed.characters[:30]:
+                nm = c.name.strip()
+                if nm and nm not in seen_names:
+                    seen_names.add(nm)
+                    characters_out.append({
+                        "name": nm, "description": c.description.strip(),
+                        "appearance_en": c.appearance_en.strip(), "wardrobe_en": c.wardrobe_en.strip(),
+                    })
+            scenes_out = [{
+                "scene_label": sc.scene_label.strip(), "name": sc.name.strip(), "location": sc.location.strip(),
+                "summary": sc.summary.strip(), "environment_en": sc.environment_en.strip(), "lighting_en": sc.lighting_en.strip(),
+            } for sc in parsed.scenes[:60]]
+            return {"story_summary": parsed.story_summary, "characters": characters_out, "scenes": scenes_out, "shots": shots_out}
         except (ValueError, ValidationError) as exc:
             last_error = str(exc).splitlines()[0]
             if attempt < max_retries:

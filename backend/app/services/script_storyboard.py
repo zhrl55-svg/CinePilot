@@ -341,10 +341,16 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
     # Re-number order timeline hints
     shots = shots[:target_count]
     summary = f"识别到 {len(non_empty_scenes)} 个场景、{len(speakers)} 位角色（{('、'.join(speakers)) if speakers else '群像动作'}），采用定场全景 + 正反打/动作拆解分镜结构（共 {len(shots)} 镜）。"
-    scenes_out = [{"scene_label": s["label"], "summary": s["title"]} for s in non_empty_scenes]
+    scenes_out = [{
+        "scene_label": s["label"], "name": s["title"], "summary": s["title"],
+        "environment_en": _place_to_en(s["title"]), "lighting_en": "",
+    } for s in non_empty_scenes]
+    used_names = {n for sh in shots for n in sh.get("character_names") or []}
+    characters_out = [{"name": sp, "description": "", "appearance_en": "", "wardrobe_en": ""} for sp in speakers if sp in used_names]
 
     return {
         "story_summary": summary,
+        "characters": characters_out,
         "scenes": scenes_out,
         "shots": shots,
     }

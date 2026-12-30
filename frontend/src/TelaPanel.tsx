@@ -88,7 +88,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const shotDefaultPrompt = (s: Shot | undefined) => {
     if (!s) return '';
     const notes = (s.director_notes || '').trim();
-    if (notes.length >= 30 && /^[A-Za-z]/.test(notes)) return notes;
+    if (notes.length >= 40 && notes.split(/\s+/).length >= 8 && /^[A-Za-z]/.test(notes)) return notes;
     return s.action || '';
   };
   useEffect(() => {
@@ -132,7 +132,9 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const buildOverrides = () => {
     const o: Record<string, unknown> = { mode, audio, use_h3_template: useTemplate };
-    if (promptText.trim()) o.prompt = promptText.trim();
+    // Only override when the user edited the text; otherwise the backend compiles the English H3 template
+    // (English visual prompt + English character/scene card descriptions).
+    if (promptDirty && promptText.trim()) o.prompt = promptText.trim();
     if (mode === 'ref2va') {
       const refs = refsText.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
       if (refs.length) o.refs = refs;
@@ -239,7 +241,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </label>
         </div>
 
-        <label className="field">提示词（默认取镜头动作描述；手动修改后按你的文本提交）
+        <label className="field">提示词（不修改时由后端自动编译：镜头英文视觉提示 + 角色/场景卡英文设定，可点「预检」查看完整提示词；手动修改后按你的文本提交）
           <textarea value={promptText} onChange={e => { setPromptText(e.target.value); setPromptDirty(true); }} rows={3} />
         </label>
         <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>

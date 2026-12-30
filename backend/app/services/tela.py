@@ -539,31 +539,46 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
     def _kv(d: dict | None) -> str:
         return ", ".join(f"{k}: {v}" for k, v in (d or {}).items() if v)
 
+    from app.services.model_registry import _english_values, english_visual_of
+
+    visual_en = english_visual_of(shot)
     lines = ["subject_definitions:"]
     if characters:
         for i, c in enumerate(characters[:4], 1):
-            desc = "; ".join(x for x in [c.description.strip(), _kv(c.appearance), _kv(c.wardrobe)] if x)
-            lines.append(f"<Subject {i}>: {c.name}" + (f" — {desc}" if desc else "") + ".")
+            en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
+            if visual_en and en:
+                lines.append(f"<Subject {i}>: {en}.")
+            else:
+                desc = "; ".join(x for x in [c.description.strip(), _kv(c.appearance), _kv(c.wardrobe)] if x)
+                lines.append(f"<Subject {i}>: {c.name}" + (f" — {desc}" if desc else "") + ".")
     else:
         lines.append("<Subject 1>: the main subject described in the shot.")
     if scene:
-        sdesc = "; ".join(x for x in [scene.location.strip(), scene.description.strip(), _kv(scene.lighting)] if x)
-        lines.append(f"<Scene 1>: {scene.name}" + (f" — {sdesc}" if sdesc else "") + ".")
+        sen = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
+        if visual_en and sen:
+            lines.append(f"<Scene 1>: {sen}.")
+        else:
+            sdesc = "; ".join(x for x in [scene.location.strip(), scene.description.strip(), _kv(scene.lighting)] if x)
+            lines.append(f"<Scene 1>: {scene.name}" + (f" — {sdesc}" if sdesc else "") + ".")
     else:
         lines.append("<Scene 1>: the environment described in the shot.")
 
-    lines += ["", "summary:", f"[reference generation] {action}", "", "retention_analysis:"]
+    summary_text = visual_en.rstrip(".") if visual_en else action
+    lines += ["", "summary:", f"[reference generation] {summary_text}", "", "retention_analysis:"]
     if characters:
         for i in range(1, min(len(characters), 4) + 1):
             lines.append(f"<Subject {i}> (throughout [Shot 1]): face, identity, hair, and clothing fully_preserved.")
     if scene:
         lines.append("<Scene 1> (throughout [Shot 1]): location, lighting, and atmosphere fully_preserved.")
 
-    shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {action}."
-    if (shot.narrative_purpose or "").strip():
-        shot_desc += f" Narrative purpose: {shot.narrative_purpose.strip()}."
-    if (shot.director_notes or "").strip():
-        shot_desc += f" Director notes: {shot.director_notes.strip()}."
+    if visual_en:
+        shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {visual_en.rstrip('.')}."
+    else:
+        shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {action}."
+        if (shot.narrative_purpose or "").strip():
+            shot_desc += f" Narrative purpose: {shot.narrative_purpose.strip()}."
+        if (shot.director_notes or "").strip():
+            shot_desc += f" Director notes: {shot.director_notes.strip()}."
     lines += [
         "", "detailed_description:", shot_desc, "",
         "overall_soundscape: Natural ambient sound matching the scene; subtle movement and environment tones.",

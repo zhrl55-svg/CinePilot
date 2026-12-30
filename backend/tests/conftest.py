@@ -11,6 +11,13 @@ from app.services.model_registry import ensure_seed_models
 from app.services.tela import ensure_tela_model_seeds
 
 
+@pytest.fixture(autouse=True)
+def _isolate_llm_config(tmp_path, monkeypatch):
+    """Never read the developer's real backend/data/llm_config.json in tests (prevents real LLM calls)."""
+    import app.adapters.llm as llm_mod
+    monkeypatch.setattr(llm_mod, "_llm_config_path", lambda: tmp_path / "llm_config_isolated.json")
+
+
 @pytest.fixture()
 def db_session_factory(tmp_path):
     db_file = tmp_path / "test.db"

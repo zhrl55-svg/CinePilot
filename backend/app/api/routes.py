@@ -53,6 +53,7 @@ from app.services.bible import (
     run_consistency_check,
     validate_locked_fields,
 )
+from app.services.draft_assets import bind_shot_to_assets, ensure_draft_assets
 from app.services.exporting import build_export_bundle, import_bundle, render_csv, render_markdown
 from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, model_to_dict
 from app.services.planner import generate_storyboard_draft
@@ -589,41 +590,6 @@ def _build_project_bible_context(db: Session, project_id: str) -> str:
     return "\n".join(parts)
 
 
-def _bind_shot_assets(db: Session, shot: Shot, scene_label: str, character_names: list[str], draft_scenes: list[dict]) -> None:
-    """Best-effort bind existing project Character / Scene cards by name (never creates duplicates)."""
-    project_scenes = list(db.scalars(select(Scene).where(Scene.project_id == shot.project_id)).all())
-    scene_names_map = {str(sc.get("scene_label") or "").strip(): str(sc.get("summary") or "") for sc in draft_scenes if isinstance(sc, dict)}
-
-    matched_scene = None
-    sl = (scene_label or "").strip()
-    candidates = [sl] if sl else []
-    if sl in scene_names_map and scene_names_map[sl]:
-        candidates.append(scene_names_map[sl])
-    for cand in candidates:
-        for sc in project_scenes:
-            if cand and (cand == sc.name or cand in sc.name or (len(sc.name) >= 2 and sc.name in cand) or cand in (sc.location or "")):
-                matched_scene = sc
-                break
-        if matched_scene:
-            break
-    if matched_scene:
-        shot.scene_id = matched_scene.id
-
-    proj_chars = list(db.scalars(select(Character).where(Character.project_id == shot.project_id)).all())
-    matched_cids: list[str] = []
-    for nm in character_names:
-        clean_nm = nm.strip()
-        if not clean_nm:
-            continue
-        for ch in proj_chars:
-            if clean_nm == ch.name or (len(clean_nm) >= 2 and clean_nm in ch.name) or (len(ch.name) >= 2 and ch.name in clean_nm):
-                if ch.id not in matched_cids:
-                    matched_cids.append(ch.id)
-                break
-    if matched_cids:
-        set_shot_characters(db, shot, matched_cids)
-
-
 def run_storyboard_job(job_id: str, session_factory=None) -> None:
     """Execute a queued storyboard job. Only applies results to project after full validation succeeds.
 
@@ -700,6 +666,8 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
         if not preserve:
             # Replace existing shots atomically (existing rows' cascades clean shot_characters/revisions/prompts).
             db.execute(delete(Shot).where(Shot.project_id == job.project_id))
+            assets = ensure_draft_assets(db, job.project_id, draft, create=bool(req.get("auto_create_assets", True)))
+            draft["asset_summary"] = assets["summary"]
             cursor_ms = 0
             for idx, s in enumerate(draft["shots"]):
                 dur = int(s["duration_ms"])
@@ -712,7 +680,7 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
                 cursor_ms += dur
                 db.add(new_shot)
                 db.flush()
-                _bind_shot_assets(db, new_shot, s.get("scene_label", ""), s.get("character_names") or [], draft.get("scenes") or [])
+                bind_shot_to_assets(db, new_shot, s, assets)
                 record_shot_revision(db, new_shot, "storyboard_generate")
                 applied_count += 1
             proj = get_project_or_404(db, job.project_id)
@@ -843,7 +811,12 @@ def run_queued_job(job_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/jobs/{job_id}/apply", status_code=201)
-def apply_job_draft(job_id: str, mode: str = Query(default="append", pattern="^(append|replace)$"), db: Session = Depends(get_db)):
+def apply_job_draft(
+    job_id: str,
+    mode: str = Query(default="append", pattern="^(append|replace)$"),
+    create_assets: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
     """User-confirmed import of a generated draft into project shots."""
     job = db.get(AIJob, job_id)
     if not job:
@@ -862,6 +835,7 @@ def apply_job_draft(job_id: str, mode: str = Query(default="append", pattern="^(
     else:
         existing = list_project_shots(db, job.project_id)
 
+    assets = ensure_draft_assets(db, job.project_id, job.result, create=create_assets)
     created = []
     base_order = len(list_project_shots(db, job.project_id))
     cursor_ms = sum(s.duration_ms for s in list_project_shots(db, job.project_id)) if mode == "append" else 0
@@ -877,12 +851,42 @@ def apply_job_draft(job_id: str, mode: str = Query(default="append", pattern="^(
         cursor_ms += dur
         db.add(ns)
         db.flush()
-        _bind_shot_assets(db, ns, s.get("scene_label", ""), s.get("character_names") or [], (job.result or {}).get("scenes") or [])
+        bind_shot_to_assets(db, ns, s, assets)
         record_shot_revision(db, ns, f"job_{job.id[:8]}")
         created.append(shot_to_dict(db, ns))
     get_project_or_404(db, job.project_id).revision += 1
     db.commit()
-    return {"created_count": len(created), "mode": mode, "shots": created}
+    return {"created_count": len(created), "mode": mode, "shots": created, "assets": assets["summary"]}
+
+
+@router.post("/jobs/{job_id}/assets")
+def backfill_job_assets(job_id: str, db: Session = Depends(get_db)):
+    """Create missing Character/Scene cards from a succeeded draft and bind already-imported shots
+    (matched by identical action text). Never modifies existing cards or overrides existing bindings."""
+    job = db.get(AIJob, job_id)
+    if not job:
+        raise ApiError(404, "JOB_NOT_FOUND")
+    if job.status != "succeeded" or not job.result:
+        raise ApiError(409, "JOB_NOT_RUNNABLE", "只有成功的任务结果可以补建角色与场景", details={"status": job.status})
+    assets = ensure_draft_assets(db, job.project_id, job.result, create=True)
+    draft_by_action: dict[str, dict] = {}
+    for ds in job.result.get("shots") or []:
+        key = str(ds.get("action") or "").strip()
+        if key and key not in draft_by_action:
+            draft_by_action[key] = ds
+    bound = 0
+    for shot in list_project_shots(db, job.project_id):
+        ds = draft_by_action.get((shot.action or "").strip())
+        if not ds:
+            continue
+        before = (shot.scene_id, tuple(shot_character_ids(db, shot.id)))
+        bind_shot_to_assets(db, shot, ds, assets, only_missing=True)
+        if (shot.scene_id, tuple(shot_character_ids(db, shot.id))) != before:
+            bound += 1
+    if bound or any(assets["summary"][k] for k in ("created_characters", "created_scenes")):
+        get_project_or_404(db, job.project_id).revision += 1
+    db.commit()
+    return {"bound_shot_count": bound, "assets": assets["summary"]}
 
 
 # ---------- Model Capability Evidence (T402) ----------

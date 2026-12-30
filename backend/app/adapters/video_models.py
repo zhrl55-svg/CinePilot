@@ -11,7 +11,79 @@ Rules:
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Protocol
+
+_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+_CAMERA_WORDS = ("shot", "camera", "dolly", "pan ", "panning", "tracking", "close-up", "close up", "wide", "aerial", "lens", "tilt")
+NO_ENGLISH_WARNING = (
+    "[PROMPT_NOT_ENGLISH] 该镜头没有英文视觉提示（导演备注为空或为中文），已回退使用中文动作描述；"
+    "建议用 AI 分镜重新生成，或在分镜编辑器「导演备注」里填写英文画面描述"
+)
+
+
+def is_english(text: str) -> bool:
+    return bool(text and text.strip()) and not _CJK_RE.search(text)
+
+
+def _motion_phrase(shot: dict) -> str:
+    return {
+        "static": "locked-off static camera", "pan": "smooth horizontal pan", "tilt": "slow vertical tilt",
+        "dolly_in": "slow dolly-in push", "dolly_out": "smooth dolly-out pull back",
+        "tracking": "tracking shot following the subject", "handheld": "subtle handheld camera movement",
+        "custom": "purposeful camera movement",
+    }.get(shot.get("camera_motion", "static"), "steady camera")
+
+
+def _core_visual(shot: dict) -> tuple[str, bool]:
+    """English visual description for the shot and whether it is genuinely English."""
+    visual = (shot.get("visual_en") or "").strip().rstrip(".")
+    if visual:
+        return visual, True
+    return f"Action: {(shot.get('action') or '').strip()}", False
+
+
+def _needs_camera_vocab(visual: str, has_english: bool) -> bool:
+    low = visual.lower()
+    return not has_english or not any(w in low for w in _CAMERA_WORDS)
+
+
+def _english_extras(shot: dict) -> tuple[str, str]:
+    chars = [c for c in (shot.get("characters_en") or []) if c]
+    char_part = ("Keep character appearance consistent across shots: " + "; ".join(chars) + ".") if chars else ""
+    scene_en = (shot.get("scene_en") or "").strip().rstrip(".")
+    scene_part = f"Setting: {scene_en}." if scene_en else ""
+    return char_part, scene_part
+
+
+def _english_warnings(shot: dict, has_english: bool) -> list[str]:
+    out = [] if has_english else [NO_ENGLISH_WARNING]
+    out.extend(shot.get("asset_warnings") or [])
+    return out
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 3]
+    for sep in (". ", "; ", ", "):
+        idx = cut.rfind(sep)
+        if idx > limit * 0.6:
+            return cut[: idx + 1].rstrip(",; ") + ("" if cut[idx] == "." else ".")
+    return cut.rstrip() + "..."
+
+
+def _truncate_words(text: str, max_words: int) -> str:
+    words = text.split()
+    if len(words) <= max_words:
+        return text
+    clipped = " ".join(words[:max_words])
+    idx = clipped.rfind(". ")
+    return clipped[: idx + 1] if idx > len(clipped) * 0.6 else clipped.rstrip(",;") + "."
+
+
+def _join(*parts: str) -> str:
+    return " ".join(p.strip() for p in parts if p and p.strip())
 
 
 class ModelAdapter(Protocol):
@@ -68,19 +140,13 @@ class GeminiOmniFlashAdapter:
             if i["severity"] == "warning":
                 warnings.append(f"[{i['code']}] {i['explanation']}")
 
-        scene_part = f"Setting: {shot['scene_name']}." if shot.get("scene_name") else ""
-        chars = _char_names(shot)
-        char_part = f"Characters to keep consistent: {', '.join(chars)}." if chars else ""
-        audio_part = " Include natural synchronized sound or ambient audio matching the scene."
-        if caps.get("native_audio") is not True:
-            audio_part = ""
-        mood = f" Mood and narrative intent: {shot['narrative_purpose']}." if shot.get("narrative_purpose") else ""
-        notes = f" Additional direction: {shot['director_notes']}." if shot.get("director_notes") else ""
-
-        prompt = " ".join(x for x in [
-            f"{_shot_vocabulary(shot)} Action: {shot.get('action', '').strip()}.",
-            scene_part, char_part, mood, audio_part.strip(), notes,
-        ] if x)
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
+        audio_part = "Audio: natural synchronized ambient sound matching the scene; no on-screen text, captions or subtitles." if caps.get("native_audio") is True else "No on-screen text, captions or subtitles."
+        # Omni prefers one descriptive natural-language paragraph: subject/action -> setting -> style -> audio.
+        prompt = _join(lead, visual + ".", char_part, scene_part, audio_part)
 
         suggested: dict[str, Any] = {}
         duration_range = constraints.get("duration_ms_range")
@@ -137,27 +203,13 @@ class Seedance20Adapter:
             if i["severity"] == "warning":
                 warnings.append(f"[{i['code']}] {i['explanation']}")
 
-        scene_part = f"场景：{shot['scene_name']}。" if shot.get("scene_name") else ""
-        chars = _char_names(shot)
-        char_part = f"角色外观保持一致（{', '.join(chars)}）。" if chars else ""
-        mood = f"情绪与叙事目的：{shot['narrative_purpose']}。" if shot.get("narrative_purpose") else ""
-        notes = f"补充要求：{shot['director_notes']}。" if shot.get("director_notes") else ""
-
-        size_cn = {
-            "extreme_wide": "大远景", "wide": "全景", "medium": "中景",
-            "close_up": "特写", "extreme_close_up": "大特写", "custom": "自定义景别",
-        }.get(shot.get("shot_size", "medium"), "中景")
-        motion_cn = {
-            "static": "固定机位", "pan": "横摇运镜", "tilt": "俯仰运镜", "dolly_in": "缓慢推镜",
-            "dolly_out": "拉远运镜", "tracking": "跟拍运镜", "handheld": "手持微晃运镜", "custom": "自定义运镜",
-        }.get(shot.get("camera_motion", "static"), "固定机位")
-
-        prompt = (
-            f"{size_cn}，{motion_cn}。{shot.get('action', '').strip()}。"
-            f"{scene_part}{char_part}{mood}{notes}"
-        ).strip()
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        # Seedance follows "subject + action + scene + camera language + style"; camera move stated explicitly.
+        prompt = _join(visual + ".", char_part, scene_part, f"Camera: {_motion_phrase(shot)}.")
         if caps.get("native_audio") is True:
-            prompt += " 画面氛围音效自然贴合场景。"
+            prompt += " Natural ambient sound that matches the scene."
 
         suggested: dict[str, Any] = {"model": "doubao-seedance-2-0-260128"}
         content: list[dict] = [{"type": "text", "text": prompt}]
@@ -235,12 +287,13 @@ class RunwayGen45Adapter:
             if i["severity"] == "warning" and i["code"] not in ("DURATION_NOT_IN_SUPPORTED_LIST",):
                 warnings.append(f"[{i['code']}] {i['explanation']}")
 
-        scene_part = f" Setting: {shot['scene_name']}." if shot.get("scene_name") else ""
-        mood = f" Mood: {shot['narrative_purpose']}." if shot.get("narrative_purpose") else ""
-        notes = f" {shot['director_notes']}." if shot.get("director_notes") else ""
-        prompt = f"{_shot_vocabulary(shot)} {shot.get('action', '').strip()}.{scene_part}{mood}{notes}".strip()
-        if len(prompt) > 1000:
-            prompt = prompt[:997] + "..."
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        # Runway guidance: lead with camera movement, then subject/action, then scene; positive phrasing; promptText <= 1000 chars.
+        camera = _motion_phrase(shot)
+        head = f"{camera[0].upper() + camera[1:]}: {visual}."
+        prompt = _truncate(_join(head, char_part, scene_part), 1000)
 
         suggested: dict[str, Any] = {"model": "gen4.5"}
         dur_ms = shot.get("duration_ms", 5000)
@@ -297,13 +350,12 @@ class Kling30Adapter:
             if i["severity"] == "warning" and i["code"] not in ("DURATION_OUT_OF_RANGE",):
                 warnings.append(f"[{i['code']}] {i['explanation']}")
 
-        size_cn = {
-            "extreme_wide": "大远景", "wide": "全景", "medium": "中景",
-            "close_up": "特写", "extreme_close_up": "大特写", "custom": "自定义景别",
-        }.get(shot.get("shot_size", "medium"), "中景")
-        scene_part = f"场景：{shot['scene_name']}。" if shot.get("scene_name") else ""
-        mood = f"氛围：{shot['narrative_purpose']}。" if shot.get("narrative_purpose") else ""
-        prompt = f"{size_cn}。{shot.get('action', '').strip()}。{scene_part}{mood}".strip()
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
+        # Kling: subject (appearance) + motion + scene + camera language + lighting/atmosphere; prompt <= 2500 chars.
+        prompt = _truncate(_join(lead, visual + ".", char_part, scene_part, f"Camera movement: {_motion_phrase(shot)}."), 2500)
 
         settings_obj: dict[str, Any] = {}
         durations = constraints.get("durations_ms")
@@ -346,11 +398,119 @@ class Kling30Adapter:
         return warnings
 
 
+LTX_NEGATIVE = "worst quality, low quality, inconsistent motion, blurry, jittery, distorted, deformed anatomy, flickering, watermark, on-screen text, subtitles"
+LTX_CANVAS = {"16:9": [1280, 704], "9:16": [704, 1280]}
+
+
+class LtxLocalAdapter:
+    """Local LTX-2.x via ComfyUI. Lightricks prompting guide: one flowing, literal English paragraph that starts with the
+    main action, then movement details, appearance, environment, camera and lighting; keep it within ~200 words.
+    Frame count follows the 8n+1 grid at the model fps."""
+    provider = "ltxv_local"
+
+    def __init__(self, model_key: str, template_version: str):
+        self.model_key = model_key
+        self.template_version = template_version
+
+    def compile(self, shot: dict, capabilities: dict) -> dict:
+        constraints = capabilities.get("constraints") or {}
+        caps = capabilities.get("capabilities") or {}
+        warnings = self.validate(shot, capabilities)
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        tail = f"The camera uses a {_motion_phrase(shot)}." if _needs_camera_vocab(visual, has_en) else ""
+        audio = "Ambient natural sound matches the scene." if caps.get("native_audio") is True else ""
+        prompt = _truncate_words(_join(visual + ".", char_part, scene_part, tail, audio), 220)
+
+        fps = int(constraints.get("fps") or 24)
+        dur = int(shot.get("duration_ms", 4000))
+        n = max(1, round((dur / 1000 * fps - 1) / 8))
+        frames = 8 * n + 1
+        ratio = shot.get("aspect_ratio") or "16:9"
+        suggested: dict[str, Any] = {"fps": fps, "length": frames, "frame_rule": "8n+1"}
+        if ratio in LTX_CANVAS:
+            suggested["width"], suggested["height"] = LTX_CANVAS[ratio]
+            suggested["low_vram_size"] = [640, 352] if ratio == "16:9" else [352, 640]
+        return {
+            "template_version": self.template_version,
+            "positive_prompt": prompt,
+            "negative_prompt": LTX_NEGATIVE,
+            "required_assets": list(shot.get("base_required_assets") or []),
+            "suggested_parameters": suggested,
+            "warnings": list(dict.fromkeys(warnings)),
+            "adapter_used": f"{self.provider}/{self.model_key}:{self.template_version}",
+        }
+
+    def validate(self, shot: dict, capabilities: dict) -> list[str]:
+        ratio = shot.get("aspect_ratio") or "16:9"
+        ratios = (capabilities.get("constraints") or {}).get("aspect_ratios") or []
+        if ratios and ratio not in ratios:
+            return [f"[ASPECT_RATIO_UNSUPPORTED] LTX 本地工作流建议使用 {' / '.join(ratios)}，当前项目画幅 {ratio}"]
+        return []
+
+
+class MiniMaxH3LocalAdapter:
+    """Local MiniMax H3 (ComfyUI open weights or tela serve). Descriptive English paragraph; 24fps, 17k+5 frame grid."""
+
+    def __init__(self, provider: str, model_key: str, template_version: str):
+        self.provider = provider
+        self.model_key = model_key
+        self.template_version = template_version
+
+    def compile(self, shot: dict, capabilities: dict) -> dict:
+        constraints = capabilities.get("constraints") or {}
+        caps = capabilities.get("capabilities") or {}
+        warnings = self.validate(shot, capabilities)
+        visual, has_en = _core_visual(shot)
+        warnings.extend(_english_warnings(shot, has_en))
+        char_part, scene_part = _english_extras(shot)
+        lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
+        audio = "Natural synchronized ambient sound matching the scene." if caps.get("native_audio") is True else ""
+        prompt = _truncate_words(_join(lead, visual + ".", char_part, scene_part, audio), 260)
+
+        fps = int(constraints.get("fps") or 24)
+        dur = int(shot.get("duration_ms", 5000))
+        k = max(1, round((dur / 1000 * fps - 5) / 17))
+        frames = 17 * k + 5
+        lo = constraints.get("min_frames_local") or (constraints.get("length_frames_range") or [None])[0]
+        hi = constraints.get("max_frames") or (constraints.get("length_frames_range") or [None, None])[-1]
+        if lo and frames < lo:
+            frames = lo if (lo - 5) % 17 == 0 else 17 * ((lo - 5) // 17 + 1) + 5
+        if hi and frames > hi:
+            frames = 17 * ((hi - 5) // 17) + 5
+        ratio = shot.get("aspect_ratio") or "16:9"
+        suggested: dict[str, Any] = {"fps": fps, "length": frames, "frame_rule": "17k+5"}
+        canvas = (constraints.get("native_canvas") or {}).get(ratio)
+        if canvas:
+            suggested["width"], suggested["height"] = canvas
+        return {
+            "template_version": self.template_version,
+            "positive_prompt": prompt,
+            "negative_prompt": None,
+            "required_assets": list(shot.get("base_required_assets") or []),
+            "suggested_parameters": suggested,
+            "warnings": list(dict.fromkeys(warnings)),
+            "adapter_used": f"{self.provider}/{self.model_key}:{self.template_version}",
+        }
+
+    def validate(self, shot: dict, capabilities: dict) -> list[str]:
+        ratio = shot.get("aspect_ratio") or "16:9"
+        ratios = (capabilities.get("constraints") or {}).get("aspect_ratios") or []
+        if ratios and ratio not in ratios:
+            return [f"[ASPECT_RATIO_UNSUPPORTED] MiniMax H3 支持 {' / '.join(ratios)}，当前项目画幅 {ratio}"]
+        return []
+
+
 ADAPTERS: dict[tuple[str, str], ModelAdapter] = {
     (GeminiOmniFlashAdapter.provider, GeminiOmniFlashAdapter.model_key): GeminiOmniFlashAdapter(),
     (Seedance20Adapter.provider, Seedance20Adapter.model_key): Seedance20Adapter(),
     (RunwayGen45Adapter.provider, RunwayGen45Adapter.model_key): RunwayGen45Adapter(),
     (Kling30Adapter.provider, Kling30Adapter.model_key): Kling30Adapter(),
+    ("ltxv_local", "ltx-2.3"): LtxLocalAdapter("ltx-2.3", "ltx-2.3-local-v1"),
+    ("ltxv_local", "ltx-2.5"): LtxLocalAdapter("ltx-2.5", "ltx-2.5-local-v1"),
+    ("minimax_local", "minimax-h3"): MiniMaxH3LocalAdapter("minimax_local", "minimax-h3", "minimax-h3-local-v1"),
+    ("minimax_tela", "minimax-h3-tela"): MiniMaxH3LocalAdapter("minimax_tela", "minimax-h3-tela", "minimax-h3-tela-v1"),
 }
 
 

@@ -172,3 +172,10 @@
 - `GET /settings/llm`：返回当前生效的分镜 LLM 配置掩码视图 `{provider, base_url, model, timeout_s, api_key_configured, api_key_hint}`，绝不返回明文 API Key。
 - `PUT /settings/llm`（`{provider: "mock"|"openai_compatible", base_url?, model?, api_key?, clear_api_key?, timeout_s?}`）：保存到本机 `backend/data/llm_config.json`（原子替换）。`api_key` 为空且 `clear_api_key=false` 时沿用旧 Key；`openai_compatible` 缺 `base_url` 或 `model` 返回 422；无 Key 时自动填本地占位 `"ollama"`。保存操作本身不发网络请求。
 - `POST /settings/llm/test`（`{provider, base_url?, model?, api_key?}`）：仅在用户显式点击「测试连接」时，向目标接口发送一条最小 JSON 测试提示词，返回 `{ok, latency_s, preview?, message?}`；失败原因经过 API Key 脱敏。
+
+## 8. 分镜草稿自动建卡（角色 / 场景）
+- 草稿结构新增 `characters: [{name, description, appearance_en, wardrobe_en}]`，`scenes` 扩展为 `[{scene_label, name, location, summary, environment_en, lighting_en}]`。
+- `POST /projects/{id}/storyboard-jobs` 新增可选 `auto_create_assets`（默认 `true`），`preserve_existing=false` 直接替换时自动建卡并绑定。
+- `POST /jobs/{id}/apply?mode=append|replace&create_assets=true`：导入时自动建卡与绑定，响应新增 `assets: {created_characters, reused_characters, created_scenes, reused_scenes}`。
+- `POST /jobs/{id}/assets`：给已导入的草稿补建缺失的角色/场景卡，并按相同动作文本关联已导入镜头（只补缺失关联，不改动已有卡），返回 `{bound_shot_count, assets}`。
+- 英文设定存在 `Character.appearance.en` / `wardrobe.en`、`Scene.environment.en` / `lighting.en`，`POST /prompts/compile` 编译各模型提示词时自动注入。

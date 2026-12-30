@@ -202,6 +202,9 @@ def _match_archetype(text: str, exclude_keys: set[str] | None = None) -> dict[st
     return ARCHETYPES[1]
 
 
+MV_FIGURE_NAME = "孤独身影"
+
+
 def build_mv_storyboard(body: str, target_count: int) -> dict[str, Any] | None:
     """Build an MV storyboard draft if the input looks like visual/lyric/mood material."""
     visuals = extract_visual_lines(body)
@@ -262,12 +265,20 @@ def build_mv_storyboard(body: str, target_count: int) -> dict[str, Any] | None:
             "camera_motion": motion,
             "action": caption,
             "visual_prompt": visual_prompt,
+            "character_names": [MV_FIGURE_NAME] if arch["key"] == "lone_traveler" else [],
             "narrative_purpose": f"意境层次：{arch['mood']}（{src_text[:24]}）",
             "duration_ms": int(arch["duration_ms"]),
         })
 
     scene_items = [{"scene_label": f"SC{idx + 1:02d}", "summary": _clean_caption(v)[:40]} for idx, v in enumerate(visuals[:6])]
+    has_figure = any(sh["character_names"] for sh in shots)
+    characters = [{
+        "name": MV_FIGURE_NAME, "description": "MV 中反复出现的孤独身影（意境人物）",
+        "appearance_en": "a solitary adult figure seen mostly from behind or in silhouette",
+        "wardrobe_en": "a simple flowing long coat in muted earth tones",
+    }] if has_figure else []
     return {
+        "characters": characters,
         "story_summary": f"以辽阔、宁静、温柔、思念、深情、壮美的情绪弧线展开（共 {target_count} 个镜头，已生成英文电影感视觉提示词与意境字幕）。",
         "scenes": scene_items or [{"scene_label": "SC01", "summary": "主场景"}],
         "shots": shots,

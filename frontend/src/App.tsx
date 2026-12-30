@@ -4,7 +4,21 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
-import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
+import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary } from './types';
+
+function englishTraits(a: Character | Scene): string[] {
+  const dicts = 'appearance' in a ? [a.appearance, a.wardrobe] : [a.environment, a.lighting];
+  return dicts.map(d => (d && typeof d.en === 'string' ? d.en.trim() : '')).filter(Boolean);
+}
+
+function assetNoticeText(a?: AssetSummary): string {
+  if (!a) return '';
+  const parts: string[] = [];
+  if (a.created_characters.length) parts.push(`新建角色卡：${a.created_characters.join('、')}`);
+  if (a.created_scenes.length) parts.push(`新建场景卡：${a.created_scenes.join('、')}`);
+  if (a.reused_characters.length || a.reused_scenes.length) parts.push(`复用已有卡 ${a.reused_characters.length + a.reused_scenes.length} 张`);
+  return parts.length ? `；${parts.join('；')}` : '';
+}
 
 const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'projects', label: '项目中心', icon: '▦' },
@@ -86,6 +100,8 @@ export function App({
   const [assetName, setAssetName] = useState('');
   const [assetDescription, setAssetDescription] = useState('');
   const [assetLocked, setAssetLocked] = useState('');
+  const [assetEnglish, setAssetEnglish] = useState('');
+  const [editingEn, setEditingEn] = useState<{ id: string; text: string } | null>(null);
   const [consistencyText, setConsistencyText] = useState('');
 
   // AI storyboard generation state
@@ -234,11 +250,23 @@ export function App({
     if (mode === 'replace' && !confirmFn('确定用草稿替换当前项目全部镜头吗？')) return;
     setBusy(true);
     try {
-      await api(`/jobs/${jobId}/apply?mode=${mode}`, { method: 'POST' });
+      const r = await api<{ assets?: AssetSummary }>(`/jobs/${jobId}/apply?mode=${mode}`, { method: 'POST' });
       await refreshShots(project.id);
+      await refreshBible(project.id);
       setProject(await api<Project>(`/projects/${project.id}`));
       setDraftJob(null);
-      setNotice(`草稿已导入（${mode === 'replace' ? '替换' : '追加'}模式）`);
+      setNotice(`草稿已导入（${mode === 'replace' ? '替换' : '追加'}模式）${assetNoticeText(r?.assets)}`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const backfillAssets = async (jobId: string) => {
+    if (!project) return;
+    setBusy(true);
+    try {
+      const r = await api<{ bound_shot_count: number; assets: AssetSummary }>(`/jobs/${jobId}/assets`, { method: 'POST' });
+      await refreshShots(project.id);
+      await refreshBible(project.id);
+      setNotice(`已按该草稿补建角色与场景卡，关联了 ${r.bound_shot_count} 个已导入镜头${assetNoticeText(r.assets)}`);
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
@@ -328,17 +356,33 @@ export function App({
       if (assetType === 'characters') {
         await api(`/projects/${project.id}/characters`, {
           method: 'POST',
-          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), wardrobe: assetLocked.trim() ? { top: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['wardrobe.top'] : [] }),
+          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), appearance: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, wardrobe: assetLocked.trim() ? { top: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['wardrobe.top'] : [] }),
         });
       } else {
         await api(`/projects/${project.id}/scenes`, {
           method: 'POST',
-          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), lighting: assetLocked.trim() ? { style: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['lighting.style'] : [] }),
+          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), environment: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, lighting: assetLocked.trim() ? { style: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['lighting.style'] : [] }),
         });
       }
       await refreshBible(project.id);
-      setAssetName(''); setAssetDescription(''); setAssetLocked('');
+      setAssetName(''); setAssetDescription(''); setAssetLocked(''); setAssetEnglish('');
       setNotice('设定已保存到后端数据库');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const saveEnglishTraits = async (a: Character | Scene) => {
+    if (!project || !editingEn) return;
+    const text = editingEn.text.trim();
+    setBusy(true);
+    try {
+      if ('appearance' in a) {
+        await api(`/characters/${a.id}`, { method: 'PATCH', body: JSON.stringify({ appearance: { ...a.appearance, en: text } }) });
+      } else {
+        await api(`/scenes/${a.id}`, { method: 'PATCH', body: JSON.stringify({ environment: { ...a.environment, en: text } }) });
+      }
+      await refreshBible(project.id);
+      setEditingEn(null);
+      setNotice(`「${a.name}」的英文设定已保存，之后编译各模型提示词时会自动注入`);
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
@@ -550,6 +594,11 @@ export function App({
         {draftJob?.result && <div className="panel" style={{ marginTop: 16 }}>
           <div className="row space"><h2>分镜草稿预览（任务 {draftJob.job_id.slice(0, 8)}）</h2><span className="tag">{draftJob.result.shots.length} 个镜头</span></div>
           <p className="hint">{draftJob.result.story_summary}</p>
+          {((draftJob.result.characters?.length ?? 0) > 0 || (draftJob.result.scenes?.length ?? 0) > 0) && <div className="assetCard" style={{ marginBottom: 10 }}>
+            <strong>导入时自动建卡（同名已有卡会直接复用，不会重复创建）</strong>
+            {(draftJob.result.characters?.length ?? 0) > 0 && <div className="hint">角色：{draftJob.result.characters!.map(c => c.name + (c.appearance_en ? '（含英文外观）' : '')).join('、')}</div>}
+            {(draftJob.result.scenes?.length ?? 0) > 0 && <div className="hint">场景：{draftJob.result.scenes!.map(s => s.name || (s.summary || s.scene_label || '').slice(0, 16)).join('、')}</div>}
+          </div>}
           <div style={{ maxHeight: 260, overflow: 'auto' }}>
             {draftJob.result.shots.map((s, i) => <div key={i} className="assetCard" style={{ marginBottom: 8 }}><strong>S{String(i + 1).padStart(3, '0')}</strong> [{s.shot_size} · {s.camera_motion} · {(s.duration_ms / 1000).toFixed(1)}s] {s.action}<div className="hint">{s.narrative_purpose}</div></div>)}
           </div>
@@ -564,7 +613,10 @@ export function App({
           <h2>最近生成任务</h2>
           {jobHistory.slice(0, 5).map(j => <div key={j.job_id} className="row space" style={{ padding: '6px 0', borderBottom: '1px solid var(--border-divider)', fontSize: 12 }}>
             <span>任务 {j.job_id.slice(0, 8)} · 状态 {j.status}{j.error ? ` · 失败原因：${j.error.message}` : j.result ? ` · ${j.result.shots.length} 个镜头` : ''}</span>
-            {j.status === 'succeeded' && j.result && <button onClick={() => setDraftJob(j)}>查看/导入草稿</button>}
+            {j.status === 'succeeded' && j.result && <span className="row">
+              <button onClick={() => setDraftJob(j)}>查看/导入草稿</button>
+              <button disabled={busy} title="已经导入过该草稿、但当时没有生成角色/场景卡时使用：按草稿补建缺失的卡，并关联动作描述一致的已导入镜头（不改动已有卡和已有关联）" onClick={() => void backfillAssets(j.job_id)}>补建角色与场景</button>
+            </span>}
           </div>)}
         </div>}
       </section>
@@ -620,8 +672,18 @@ export function App({
                 <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
                 <strong>{a.name}</strong>
                 <p>{a.description || '暂无描述'}</p>
+                {englishTraits(a).length > 0 && <small className="hint" style={{ display: 'block' }} title="会注入到各模型的英文视频提示词中">英文设定：{englishTraits(a).join('；')}</small>}
                 <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
-                <div className="row" style={{ marginTop: 8 }}><button onClick={() => void removeAsset(a.id, a.name)}>删除</button></div>
+                {editingEn?.id === a.id && <label className="field" style={{ marginTop: 6 }}>{assetType === 'characters' ? '英文外观与服装（写入视频提示词）' : '英文环境与光线（写入视频提示词）'}
+                  <textarea value={editingEn.text} onChange={e => setEditingEn({ id: a.id, text: e.target.value })} rows={3}
+                    placeholder={assetType === 'characters' ? 'a young man in his twenties with short black hair, wearing a simple beige linen coat' : 'vast green grassland with a winding silver river, soft golden morning light'} />
+                </label>}
+                <div className="row" style={{ marginTop: 8 }}>
+                  {editingEn?.id === a.id
+                    ? <><button className="primary" disabled={busy} onClick={() => void saveEnglishTraits(a)}>保存英文设定</button><button onClick={() => setEditingEn(null)}>取消</button></>
+                    : <button onClick={() => setEditingEn({ id: a.id, text: ('appearance' in a ? a.appearance?.en : a.environment?.en) || '' })}>编辑英文设定</button>}
+                  <button onClick={() => void removeAsset(a.id, a.name)}>删除</button>
+                </div>
               </div>)}
             </div>
           </section>
@@ -630,6 +692,7 @@ export function App({
             <p className="hint">锁定字段会进入一致性检查：镜头文本与锁定设定冲突时给出警告；修改角色锁定属性需显式确认。被镜头引用的卡删除时会提示确认。</p>
             <label className="field">名称<input value={assetName} onChange={e => setAssetName(e.target.value)} /></label>
             <label className="field">外貌 / 服装 / 环境描述<textarea value={assetDescription} onChange={e => setAssetDescription(e.target.value)} /></label>
+            <label className="field">{assetType === 'characters' ? '英文外观与服装（可选，会注入各模型英文视频提示词）' : '英文环境与光线（可选，会注入各模型英文视频提示词）'}<textarea value={assetEnglish} onChange={e => setAssetEnglish(e.target.value)} placeholder={assetType === 'characters' ? 'a young woman with a short black bob, wearing a charcoal trench coat' : 'a quiet coffee shop at night, warm tungsten lamps, rain on the windows'} /></label>
             <label className="field">{assetType === 'characters' ? '锁定服装（如 white shirt，可留空）' : '锁定光线风格（如 moonlit / night，可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} placeholder={assetType === 'characters' ? 'white shirt' : 'moonlit'} /></label>
             <button className="primary" disabled={busy} onClick={saveAsset}>保存设定</button>
           </section>

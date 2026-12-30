@@ -5,7 +5,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.adapters.video_models import get_model_adapter
+from app.adapters.video_models import NO_ENGLISH_WARNING, get_model_adapter, is_english
 from app.api.errors import ApiError
 from app.db.models import Character, CompiledPrompt, ModelCapabilityEvidence, ModelVersion, Scene, Shot
 from app.services.storyboard import shot_character_ids
@@ -374,14 +374,72 @@ def check_compatibility(shot: Shot, project_aspect_ratio: str, model: ModelVersi
     return issues
 
 
+def _english_values(*dicts: dict) -> list[str]:
+    out: list[str] = []
+    for d in dicts:
+        d = d or {}
+        if is_english(str(d.get("en") or "")):
+            out.append(str(d["en"]).strip().rstrip("."))
+        for k, v in d.items():
+            if k != "en" and v and is_english(str(v)):
+                out.append(str(v).strip().rstrip("."))
+    return list(dict.fromkeys(out))
+
+
+def english_visual_of(shot: Shot) -> str:
+    """English visual prompt written by the storyboard planner (stored in director_notes), or ''."""
+    notes = (shot.director_notes or "").strip()
+    # Short English remarks ("Neon reflections on wet asphalt") stay director notes; full planner prompts are 60~140 words.
+    if len(notes) >= 40 and len(notes.split()) >= 8 and notes[0].isascii() and notes[0].isalpha():
+        return notes
+    return ""
+
+
+def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
+    """English building blocks shared by prompt compilation, ComfyUI submission and tela H3 templates."""
+    chars = [c for c in (db.get(Character, cid) for cid in shot_character_ids(db, shot.id)) if c]
+    characters_en: list[str] = []
+    asset_warnings: list[str] = []
+    for c in chars:
+        en_traits = _english_values(c.appearance or {}, c.wardrobe or {})
+        if not en_traits and is_english(c.description or ""):
+            en_traits = [c.description.strip().rstrip(".")]
+        if en_traits:
+            characters_en.append(", ".join(en_traits))
+        else:
+            asset_warnings.append(f"[CHARACTER_NO_ENGLISH] 角色「{c.name}」缺少英文外观/服装描述，英文提示词中无法锁定其外貌；可在「角色与场景」页补充英文外观")
+    scene = db.get(Scene, shot.scene_id) if shot.scene_id else None
+    scene_en = ", ".join(_english_values(scene.environment or {}, scene.lighting or {})) if scene else ""
+    return {
+        "visual_en": english_visual_of(shot), "characters_en": characters_en, "scene_en": scene_en,
+        "asset_warnings": asset_warnings, "characters": chars, "scene": scene,
+    }
+
+
+def english_default_prompt(db: Session, shot: Shot) -> str:
+    """Plain English prompt for local generation when the user did not type one (falls back to action text)."""
+    ctx = english_shot_context(db, shot)
+    if not ctx["visual_en"]:
+        return (shot.action or "").strip()
+    parts = [ctx["visual_en"].rstrip(".") + "."]
+    if ctx["characters_en"]:
+        parts.append("Keep character appearance consistent: " + "; ".join(ctx["characters_en"]) + ".")
+    if ctx["scene_en"]:
+        parts.append(f"Setting: {ctx['scene_en']}.")
+    return " ".join(parts)
+
+
 def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_compatibility: bool = True) -> tuple[dict, list[dict]]:
     char_ids = shot_character_ids(db, shot.id)
-    chars = [db.get(Character, cid) for cid in char_ids]
+    ectx = english_shot_context(db, shot)
+    chars = ectx["characters"]
+    characters_en = ectx["characters_en"]
+    asset_warnings = ectx["asset_warnings"]
+    scene = ectx["scene"]
+    scene_en = ectx["scene_en"]
     char_desc = []
     required_assets: list[dict] = []
     for c in chars:
-        if not c:
-            continue
         traits = []
         for src in (c.appearance or {}, c.wardrobe or {}):
             traits.extend(str(v) for v in src.values() if v)
@@ -390,36 +448,39 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
         required_assets.append({"type": "character_reference", "id": c.id, "name": c.name})
 
     scene_part = ""
-    if shot.scene_id:
-        scene = db.get(Scene, shot.scene_id)
-        if scene:
-            env = ", ".join(str(v) for v in (scene.environment or {}).values() if v)
-            light = ", ".join(str(v) for v in (scene.lighting or {}).values() if v)
-            extras = ", ".join(x for x in [env, light] if x)
-            scene_part = f"Scene: {scene.name}{' (' + extras + ')' if extras else ''}. "
-            required_assets.append({"type": "scene_reference", "id": scene.id, "name": scene.name})
+    if scene:
+        env = ", ".join(str(v) for v in (scene.environment or {}).values() if v)
+        light = ", ".join(str(v) for v in (scene.lighting or {}).values() if v)
+        extras = ", ".join(x for x in [env, light] if x)
+        scene_part = f"Scene: {scene.name}{' (' + extras + ')' if extras else ''}. "
+        required_assets.append({"type": "scene_reference", "id": scene.id, "name": scene.name})
 
     size_txt = SHOT_SIZE_LABELS.get(shot.shot_size, shot.shot_size)
     angle_txt = ANGLE_LABELS.get(shot.camera_angle, shot.camera_angle)
     motion_txt = MOTION_LABELS.get(shot.camera_motion, shot.camera_motion)
 
-    # Prefer explicit English visual prompt stored by MV storyboard planner when present.
-    notes_trim = (shot.director_notes or "").strip()
-    english_visual = notes_trim if (len(notes_trim) >= 25 and notes_trim[0].isascii() and notes_trim[0].isalpha()) else ""
+    english_visual = ectx["visual_en"]
 
-    parts = [f"{size_txt}, {angle_txt}, {motion_txt}."]
-    if scene_part:
-        parts.append(scene_part)
-    parts.append(english_visual or shot.action.strip())
-    if char_desc:
-        parts.append("Characters: " + "; ".join(char_desc) + ".")
-    if shot.narrative_purpose and not english_visual:
-        parts.append(f"Mood/intent: {shot.narrative_purpose}.")
-
-    # Keep original director intent & constraints visible rather than silently dropping unsupported values.
-    positive_prompt = " ".join(parts)
-    if shot.director_notes and not english_visual:
-        positive_prompt += f" Director notes: {shot.director_notes.strip()}."
+    if english_visual:
+        parts = [f"{size_txt}, {angle_txt}, {motion_txt}.", english_visual.rstrip(".") + "."]
+        if characters_en:
+            parts.append("Keep character appearance consistent: " + "; ".join(characters_en) + ".")
+        if scene_en:
+            parts.append(f"Setting: {scene_en}.")
+        positive_prompt = " ".join(parts)
+    else:
+        parts = [f"{size_txt}, {angle_txt}, {motion_txt}."]
+        if scene_part:
+            parts.append(scene_part)
+        parts.append(shot.action.strip())
+        if char_desc:
+            parts.append("Characters: " + "; ".join(char_desc) + ".")
+        if shot.narrative_purpose:
+            parts.append(f"Mood/intent: {shot.narrative_purpose}.")
+        # Keep original director intent & constraints visible rather than silently dropping unsupported values.
+        positive_prompt = " ".join(parts)
+        if shot.director_notes:
+            positive_prompt += f" Director notes: {shot.director_notes.strip()}."
 
     issues = []
     proj = shot.project if shot.project else None
@@ -432,16 +493,20 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
     adapter = get_model_adapter(model.provider, model.model_key)
     base_warnings = [f"[{i['code']}] {i['explanation']}" for i in issues if i["severity"] in ("warning", "error")]
     use_adapter = adapter is not None and model.verification_status in ("verified", "partial")
+    if not english_visual:
+        base_warnings.insert(0, NO_ENGLISH_WARNING)
+    base_warnings.extend(asset_warnings)
 
     extra: dict[str, Any] = {"adapter_used": "generic/unverified-fallback:v1"}
     if use_adapter:
-        scene = db.get(Scene, shot.scene_id) if shot.scene_id else None
         shot_ctx = {
             "shot_size": shot.shot_size, "camera_angle": shot.camera_angle, "camera_motion": shot.camera_motion,
             "action": shot.action, "narrative_purpose": shot.narrative_purpose, "director_notes": shot.director_notes,
             "duration_ms": shot.duration_ms, "aspect_ratio": proj_ratio, "scene_name": scene.name if scene else "",
             "character_names": [c.name for c in chars if c],
             "base_required_assets": required_assets,
+            "visual_en": english_visual, "characters_en": characters_en, "scene_en": scene_en,
+            "asset_warnings": asset_warnings,
         }
         caps_payload = {"capabilities": model.capabilities or {}, "constraints": model.constraints or {}, "_compat_issues": issues}
         compiled = adapter.compile(shot_ctx, caps_payload)
