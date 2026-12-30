@@ -187,3 +187,16 @@ class ModelCapabilityEvidence(Base):
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     notes: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class UserFeedback(Base):
+    __tablename__ = "user_feedback"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
+    page_area: Mapped[str] = mapped_column(String(60), default="general")
+    category: Mapped[str] = mapped_column(String(40), default="experience")  # bug / experience / model_fit / suggestion
+    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = mapped_column(String(120), default="")
+    content: Mapped[str] = mapped_column(Text)
+    contact: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

@@ -47,6 +47,13 @@ export function App({
   const [compiledItems, setCompiledItems] = useState<CompiledItem[]>([]);
   const [evidenceModel, setEvidenceModel] = useState<ModelVersion | null>(null);
   const [evidenceItems, setEvidenceItems] = useState<Evidence[]>([]);
+  const [dryRunItems, setDryRunItems] = useState<{ shot_id: string; model_version_id: string; url: string | null; method: string | null; headers: Record<string, string>; body: unknown; warnings?: string[]; block_reason?: string }[]>([]);
+  const [showFeedback, setShowFeedback] = useState(false);
+  const [fbCategory, setFbCategory] = useState('experience');
+  const [fbRating, setFbRating] = useState(5);
+  const [fbTitle, setFbTitle] = useState('');
+  const [fbContent, setFbContent] = useState('');
+  const [fbContact, setFbContact] = useState('');
 
   const [characters, setCharacters] = useState<Character[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
@@ -362,7 +369,31 @@ export function App({
     try {
       const r = await api<{ items: CompiledItem[] }>('/prompts/compile', { method: 'POST', body: JSON.stringify({ shot_ids: shots.map(s => s.id), model_version_ids: selectedModels, include_compatibility: true }) });
       setCompiledItems(r.items);
+      setDryRunItems([]);
       setNotice(`已为 ${shots.length} 个镜头 × ${selectedModels.length} 个模型版本生成编译快照（未验证参数已标注警告）`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const previewDryRun = async () => {
+    if (!shots.length || !selectedModels.length) { setNotice('需要至少一个镜头和一个目标模型版本'); return; }
+    setBusy(true);
+    try {
+      const r = await api<{ items: typeof dryRunItems }>('/generation/preview', { method: 'POST', body: JSON.stringify({ shot_ids: shots.slice(0, 5).map(s => s.id), model_version_ids: selectedModels }) });
+      setDryRunItems(r.items);
+      setNotice(`已生成 ${r.items.length} 条离线 dry-run 请求预览（仅本地构造，未发送任何网络请求、不扣费）`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const submitFeedback = async () => {
+    if (!fbContent.trim() || fbContent.trim().length < 2) { setNotice('请填写至少 2 个字的反馈内容'); return; }
+    setBusy(true);
+    try {
+      await api('/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ project_id: project?.id ?? null, page_area: page, category: fbCategory, rating: fbRating, title: fbTitle, content: fbContent, contact: fbContact }),
+      });
+      setShowFeedback(false); setFbContent(''); setFbTitle('');
+      setNotice('感谢反馈！内容已保存到本地数据库（可在导出反馈汇总中下载 Markdown）');
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
@@ -426,6 +457,7 @@ export function App({
           </div>
         </div>
         <div className="row">
+          <button onClick={() => setShowFeedback(true)}>💬 反馈</button>
           {project && <button onClick={() => setPage('projects')}>切换项目</button>}
           <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
         </div>
@@ -563,7 +595,7 @@ export function App({
         <div className="grid two">
           <section className="panel">
             <h2>◈ 选择目标模型版本（注册表）</h2>
-            <p className="hint">包含<strong>已按官方公开文档核实（2026-12-30）的真实版本</strong>（Gemini Omni 1.2 Flash、Seedance 2.0）与两个虚构测试模型。Veo 3.1 Preview 官方已停服，标为「已弃用」不默认勾选。点击模型可查看能力来源证据。</p>
+            <p className="hint">包含<strong>已按官方公开文档核实（2026-12-30）的真实版本</strong>（Gemini Omni 1.2 Flash、Seedance 2.0、Runway gen4.5、Kling 3.0）与两个虚构测试模型。Veo 3.1 Preview 和 Sora 2 官方均已停服，标为「已弃用」且不默认勾选。点击模型可查看能力来源证据。</p>
             <div className="modelGrid">{models.map(m => <div key={m.id} className={'modelCard ' + (selectedModels.includes(m.id) ? 'on' : '')} style={{ opacity: m.verification_status === 'deprecated' ? 0.6 : 1 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input type="checkbox" checked={selectedModels.includes(m.id)} onChange={e => setSelectedModels(old => e.target.checked ? [...old, m.id] : old.filter(x => x !== m.id))} />
@@ -575,6 +607,7 @@ export function App({
               <button style={{ padding: '5px 8px', fontSize: 12 }} onClick={() => void showEvidence(m)}>查看证据与来源</button>
             </div>)}</div>
             <button className="primary" disabled={busy || !shots.length} onClick={compile}>✦ 生成适配草稿（后端编译）</button>
+            <button disabled={busy || !shots.length || !selectedModels.length} onClick={() => void previewDryRun()} title="仅离线构造请求 JSON，绝不发起网络调用">🔍 预览 API 请求（Dry-run 不扣费）</button>
           </section>
           <section className="panel">
             <h2>模型提示词对照（{compiledItems.length} 条快照）</h2>
@@ -587,6 +620,11 @@ export function App({
             </div>)}
           </section>
         </div>
+        {dryRunItems.length > 0 && <section className="panel" style={{ marginTop: 16 }}>
+          <div className="row space"><h2>离线 Dry-run 请求预览（不会发送网络请求）</h2><button onClick={() => setDryRunItems([])}>收起</button></div>
+          <p className="hint">以下仅为构造出的请求预览（默认展示前 5 个镜头），Header 中密钥均为占位符。CinePilot MVP 不会执行任何计费视频生成任务。</p>
+          <pre className="output" style={{ maxHeight: 360 }}>{JSON.stringify(dryRunItems, null, 2)}</pre>
+        </section>}
         {evidenceModel && <section className="panel" style={{ marginTop: 16 }}>
           <div className="row space"><h2>能力证据：{evidenceModel.provider}/{evidenceModel.model_key}</h2><button onClick={() => setEvidenceModel(null)}>关闭</button></div>
           <p className="hint">文档链接：{evidenceModel.documentation_url || '未提供'}（能力值保持 null 表示未知/未核实，绝不当作 false）</p>
@@ -609,6 +647,32 @@ export function App({
         <h2>重新导入 JSON 制作包</h2>
         <input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
       </section>}
+
+      {showFeedback && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} role="dialog" aria-modal="true" aria-label="提交试用反馈">
+        <div className="panel" style={{ width: 'min(520px, 92vw)', maxHeight: '90vh', overflow: 'auto' }}>
+          <div className="row space"><h2>💬 提交试用反馈</h2><button onClick={() => setShowFeedback(false)}>关闭</button></div>
+          <p className="hint">反馈保存在本机 SQLite 数据库（不会自动上传到任何外部服务）。你可以随时导出 Markdown 汇总发给项目维护者。</p>
+          <div className="grid two">
+            <label className="field">反馈类型<select value={fbCategory} onChange={e => setFbCategory(e.target.value)}><option value="experience">使用体验</option><option value="bug">功能缺陷</option><option value="model_fit">模型适配</option><option value="suggestion">功能建议</option></select></label>
+            <label className="field">评分（1～5）<input type="number" min={1} max={5} value={fbRating} onChange={e => setFbRating(Math.max(1, Math.min(5, Number(e.target.value))))} /></label>
+          </div>
+          <label className="field">标题（选填）<input value={fbTitle} maxLength={120} onChange={e => setFbTitle(e.target.value)} /></label>
+          <label className="field">具体内容（必填）<textarea value={fbContent} onChange={e => setFbContent(e.target.value)} placeholder="哪个环节顺畅、哪个地方卡住了、期望怎么改进……" /></label>
+          <label className="field">联系方式（选填，如微信/邮箱）<input value={fbContact} maxLength={120} onChange={e => setFbContact(e.target.value)} /></label>
+          <div className="row">
+            <button className="primary" disabled={busy} onClick={() => void submitFeedback()}>提交反馈</button>
+            <button onClick={async () => {
+              try {
+                const headers: Record<string, string> = {}; const tok = getAuthToken?.(); if (tok) headers['Authorization'] = `Bearer ${tok}`;
+                const res = await fetch(`${apiBase}/feedback/export`, { headers });
+                const blob = await res.blob(); const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href = url; a.download = 'CinePilot试用反馈.md'; a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch (e) { alertError(e); }
+            }}>下载反馈汇总 (.md)</button>
+          </div>
+        </div>
+      </div>}
     </main>
   </div>;
 }

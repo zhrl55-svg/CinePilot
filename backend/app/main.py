@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.api.errors import register_error_handlers
+from app.api.extra_routes import router as extra_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
 from app.db.base import SessionLocal
@@ -34,3 +35,4 @@ app.add_middleware(
 )
 register_error_handlers(app)
 app.include_router(router)
+app.include_router(extra_router)

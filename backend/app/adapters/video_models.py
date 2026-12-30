@@ -211,9 +211,146 @@ class Seedance20Adapter:
         return warnings
 
 
+ASPECT_TO_RUNWAY_RATIO = {
+    "16:9": "1280:720", "9:16": "720:1280", "1:1": "960:960",
+}
+
+
+class RunwayGen45Adapter:
+    """Runway Dev API gen4.5 (POST https://api.dev.runwayml.com/v1/text_to_video).
+
+    Verified from official OpenAPI https://docs.dev.runwayml.com/openapi.json on 2026-12-30:
+    - Required fields: promptText (1..1000 chars), ratio, duration (integer 2..10s), model ('gen4.5').
+    - gen4.5 text_to_video ratio enum: ['1280:720', '720:1280'].
+    - Header X-Runway-Version: '2024-11-06' required.
+    """
+    provider = "runway"
+    model_key = "gen4.5"
+    template_version = "runway-gen4.5-v1"
+
+    def compile(self, shot: dict, capabilities: dict) -> dict:
+        constraints = capabilities.get("constraints") or {}
+        warnings = self.validate(shot, capabilities)
+        for i in capabilities.get("_compat_issues") or []:
+            if i["severity"] == "warning" and i["code"] not in ("DURATION_NOT_IN_SUPPORTED_LIST",):
+                warnings.append(f"[{i['code']}] {i['explanation']}")
+
+        scene_part = f" Setting: {shot['scene_name']}." if shot.get("scene_name") else ""
+        mood = f" Mood: {shot['narrative_purpose']}." if shot.get("narrative_purpose") else ""
+        notes = f" {shot['director_notes']}." if shot.get("director_notes") else ""
+        prompt = f"{_shot_vocabulary(shot)} {shot.get('action', '').strip()}.{scene_part}{mood}{notes}".strip()
+        if len(prompt) > 1000:
+            prompt = prompt[:997] + "..."
+
+        suggested: dict[str, Any] = {"model": "gen4.5"}
+        dur_ms = shot.get("duration_ms", 5000)
+        if dur_ms % 1000 == 0 and 2000 <= dur_ms <= 10000:
+            suggested["duration"] = dur_ms // 1000
+        ratios = constraints.get("aspect_ratios") or []
+        proj_ratio = shot.get("aspect_ratio") or "16:9"
+        if proj_ratio in ratios and proj_ratio in ASPECT_TO_RUNWAY_RATIO:
+            suggested["ratio"] = ASPECT_TO_RUNWAY_RATIO[proj_ratio]
+
+        required_assets = list(shot.get("base_required_assets") or [])
+        return {
+            "template_version": self.template_version,
+            "positive_prompt": prompt,
+            "negative_prompt": None,  # gen4.5 text_to_video schema does not define negativePrompt
+            "required_assets": required_assets,
+            "suggested_parameters": suggested,
+            "warnings": list(dict.fromkeys(warnings)),
+            "adapter_used": f"{self.provider}/{self.model_key}:{self.template_version}",
+        }
+
+    def validate(self, shot: dict, capabilities: dict) -> list[str]:
+        warnings: list[str] = []
+        constraints = capabilities.get("constraints") or {}
+        dur = shot.get("duration_ms", 5000)
+        dr = constraints.get("duration_ms_range")
+        if isinstance(dr, list) and len(dr) == 2:
+            if not (dr[0] <= dur <= dr[1]) or dur % 1000 != 0:
+                warnings.append(f"[DURATION_OUT_OF_RANGE] Runway gen4.5 text_to_video duration 必须为 {dr[0] // 1000}~{dr[1] // 1000} 整秒整数，当前 {dur / 1000:g} 秒")
+        proj_ratio = shot.get("aspect_ratio") or "16:9"
+        ar = constraints.get("aspect_ratios") or []
+        # text_to_video only lists 1280:720 / 720:1280 (16:9 and 9:16); 1:1 only listed on image_to_video for other models
+        if ar and proj_ratio not in ar:
+            warnings.append(f"[ASPECT_RATIO_UNSUPPORTED] Runway gen4.5 文生视频 ratio 枚举为 1280:720 与 720:1280，当前项目画幅 {proj_ratio} 不在内")
+        return warnings
+
+
+class Kling30Adapter:
+    """Kling 3.0 Open Platform API (POST /text-to-video/kling-3.0 and image-to-video).
+
+    Verified via official docs rendered in browser on 2026-12-30:
+    https://kling.ai/document-api/api/video/3-0-omni/text-to-video
+    https://kling.ai/document-api/api/video/3-0-omni/image-to-video
+    """
+    provider = "kling"
+    model_key = "kling-3.0"
+    template_version = "kling-3.0-v1"
+
+    def compile(self, shot: dict, capabilities: dict) -> dict:
+        constraints = capabilities.get("constraints") or {}
+        caps = capabilities.get("capabilities") or {}
+        warnings = self.validate(shot, capabilities)
+        for i in capabilities.get("_compat_issues") or []:
+            if i["severity"] == "warning" and i["code"] not in ("DURATION_OUT_OF_RANGE",):
+                warnings.append(f"[{i['code']}] {i['explanation']}")
+
+        size_cn = {
+            "extreme_wide": "大远景", "wide": "全景", "medium": "中景",
+            "close_up": "特写", "extreme_close_up": "大特写", "custom": "自定义景别",
+        }.get(shot.get("shot_size", "medium"), "中景")
+        scene_part = f"场景：{shot['scene_name']}。" if shot.get("scene_name") else ""
+        mood = f"氛围：{shot['narrative_purpose']}。" if shot.get("narrative_purpose") else ""
+        prompt = f"{size_cn}。{shot.get('action', '').strip()}。{scene_part}{mood}".strip()
+
+        settings_obj: dict[str, Any] = {}
+        durations = constraints.get("durations_ms")
+        dur_ms = shot.get("duration_ms", 5000)
+        if isinstance(durations, list) and dur_ms in durations:
+            settings_obj["duration"] = dur_ms // 1000
+
+        ratios = constraints.get("aspect_ratios") or []
+        proj_ratio = shot.get("aspect_ratio") or "16:9"
+        if proj_ratio in ratios:
+            settings_obj["aspect_ratio"] = proj_ratio
+
+        res_list = constraints.get("resolutions") or []
+        if "720p" in res_list:
+            settings_obj["resolution"] = "720p"
+        if caps.get("native_audio") is True:
+            settings_obj["audio"] = "native"
+        if shot.get("single_shot", True):
+            # CinePilot shots are individual shots by default; avoid multi-shot output surprises.
+            settings_obj["multi_shot"] = False
+
+        required_assets = list(shot.get("base_required_assets") or [])
+        return {
+            "template_version": self.template_version,
+            "positive_prompt": prompt,
+            "negative_prompt": None,  # Kling 3.0 prompt field holds both positive and negative descriptions per official doc
+            "required_assets": required_assets,
+            "suggested_parameters": {"endpoint_path": "/text-to-video/kling-3.0", "prompt": prompt, "settings": settings_obj},
+            "warnings": list(dict.fromkeys(warnings)),
+            "adapter_used": f"{self.provider}/{self.model_key}:{self.template_version}",
+        }
+
+    def validate(self, shot: dict, capabilities: dict) -> list[str]:
+        warnings: list[str] = []
+        constraints = capabilities.get("constraints") or {}
+        dur = shot.get("duration_ms", 5000)
+        durations = constraints.get("durations_ms")
+        if isinstance(durations, list) and dur not in durations:
+            warnings.append(f"[DURATION_NOT_IN_LIST] Kling 3.0 duration 支持 {durations[0] // 1000}~{durations[-1] // 1000} 整秒枚举，当前 {dur / 1000:g} 秒")
+        return warnings
+
+
 ADAPTERS: dict[tuple[str, str], ModelAdapter] = {
     (GeminiOmniFlashAdapter.provider, GeminiOmniFlashAdapter.model_key): GeminiOmniFlashAdapter(),
     (Seedance20Adapter.provider, Seedance20Adapter.model_key): Seedance20Adapter(),
+    (RunwayGen45Adapter.provider, RunwayGen45Adapter.model_key): RunwayGen45Adapter(),
+    (Kling30Adapter.provider, Kling30Adapter.model_key): Kling30Adapter(),
 }
 
 

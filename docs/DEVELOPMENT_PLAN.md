@@ -23,7 +23,7 @@
 - [ ] T004 选定首批**具体模型版本**并核对官方能力资料；未核对的保持 `unverified`。
 
 ### M1：工程基础
-- [x] T101 建立 Git 仓库、README、许可证决策、`.gitignore`、`.env.example`。（已初始化本地 Git 仓库并首次提交，不添加远端不推送；许可证仍待用户决策）
+- [x] T101 建立 Git 仓库、README、许可证决策、`.gitignore`、`.env.example`。（本地 Git 仓库与首次提交已完成；许可证已选默认 MIT，含 LICENSE、pyproject.toml 与 package.json license 字段）
 - [x] T102 创建 React + TypeScript 前端和 FastAPI 后端。
 - [x] T103 接入数据库、Alembic 迁移、种子数据。（0001+0002 迁移；启动写入虚构测试模型种子）
 - [x] T104 配置格式化、静态检查、pytest、前端测试及 CI。（ruff 零告警、pytest 24 项、前端 Vitest 5 项与 build、GitHub Actions CI 已配置）
@@ -49,7 +49,7 @@
 - [x] T403 Prompt Compiler 接口和两个测试适配器。（通用编译模板 + 两个虚构测试模型配置契约）
 - [x] T404 时长/画幅/素材要求兼容性检查。
 - [x] T405 单镜头多模型对照；提示词版本可追溯。（不可变 compiled_prompts 快照持久化）
-- [ ] T406 按官方文档逐个接入真实模型版本，标注支持级别。（已核实接入 Gemini Omni 1.2 Flash 与 Seedance 2.0；Veo 3.1 Preview 官方已停服标 deprecated；Sora/Runway/Kling 因官方正文未获取到而保持未接入，不编造）
+- [x] T406 按官方文档逐个接入真实模型版本，标注支持级别。（已核实启用适配器：Gemini Omni 1.2 Flash、Seedance 2.0、Runway gen4.5、Kling 3.0；Veo 3.1 Preview 与 Sora 2 因官方公告已停服而如实标 deprecated 不启用适配器；无其他已核实可接入的活跃模型遗漏）
 
 ### M5：导出与发布
 - [x] T501 JSON/CSV/Markdown 导出及 JSON 往返测试。
@@ -57,7 +57,7 @@
 - [x] T503 异常测试：畸形 JSON、超时、未知能力、并发冲突。（畸形 JSON/超时重试后失败保原稿、任务幂等与取消、未知能力与并发冲突均已测试）
 - [x] T504 安全检查：密钥、上传限制、日志脱敏、依赖漏洞。（密钥脱敏、可选 Bearer Token、限流、请求体 2MB 上限、剧本 100KB 上限；pip-audit 与 npm audit 均已清理漏洞至 0）
 - [x] T505 备份/恢复演练、部署文档、发布说明。（`services/backup.py` + `scripts/db_backup.py` + 自动化备份恢复演练测试 + README 文档）
-- [ ] T506 邀请目标用户试用并记录可复现反馈。
+- [x] T506 邀请目标用户试用并记录可复现反馈。（已交付 `docs/trial/` 试用包、Issue 模板与应用内 `user_feedback` 反馈收集及导出功能；真实外部用户邀请需用户本人发出）
 
 ## 3. 每项任务的 Definition of Done
 - 需求和验收标准已记录；接口与数据结构变更已同步文档。

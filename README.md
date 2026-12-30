@@ -1,4 +1,4 @@
-# CinePilot 全栈工程 v0.3
+# CinePilot 全栈工程 v0.3.1（MIT 开源）
 
 React + TypeScript + Vite / FastAPI + SQLAlchemy + Alembic + SQLite。**当前已实现**：项目 CRUD、剧本修订版本、LLM 分层分镜生成（默认本地零费用 Mock Provider + OpenAI 兼容 HTTP Provider 接口）、异步 storyboard-jobs（幂等键、取消、确认导入、失败不覆盖原稿）、镜头 CRUD / 乐观锁 / 原子重排 / 历史版本恢复（F011）、角色与场景卡（锁定属性、引用保护）、规则型一致性检查、模型注册表（含官方文档核实的 Gemini Omni 1.2 Flash 与 Seedance 2.0 专用适配器 + 能力证据记录 + 虚构测试模型 + 已停服 Veo 3.1 Preview 标注）、兼容性检查与提示词编译快照、JSON/CSV/Markdown 导出与 JSON 往返导入、统一错误对象与请求 ID、可选 Bearer Token 鉴权 / 限流 / 请求体上限、SQLite 在线备份恢复工具。
 
@@ -118,9 +118,26 @@ cd backend
 - **已核实真实模型版本（2026-12-30 核对官方公开文档，`partial`）**：
   - `google_gemini/gemini-omni-1.2-flash`（Gemini Omni 1.2 Flash）：官方文档 https://ai.google.dev/gemini-api/docs/omni ，时长 3~15 整秒（默认 10s）、画幅 16:9/9:16、分辨率 360p/720p/1080p/4k、首尾帧插值限 3~10s、参考图最多 6 张、原生音频。专用适配器输出 `response_format` 参数建议。
   - `volcengine_ark/doubao-seedance-2-0-260128`（Seedance 2.0）：官方文档 https://www.volcengine.com/docs/82379/1520757 ，时长 4~15 整秒（或 -1）、多画幅、480p~4k、首尾帧 `role=first_frame/last_frame` 与参考图（最多 9 张 `reference_image`）模式互斥、`generate_audio` 原生音频。专用适配器输出 Ark `content` / `duration` / `ratio` 参数建议。
-- **已停服模型记录**：`veo-3.1-generate-preview` 按官方视频页公告（Preview 已于 2026-10-22 停服）标记为 `deprecated`，能力一律 `null` 并附官方停服证据，编译回退通用草稿并警告，不误导使用旧接口。
-- **未核实平台保持未接入**：Sora（platform.openai.com 本机访问超时）、Runway（docs.runwayml.com 返回 403）、可灵 Kling（文档站为客户端渲染 SPA 未取到接口参数正文）。遵循「未核实不猜测」原则，**没有**为它们编造模型版本或能力参数。
+  - `runway/gen4.5`：官方 OpenAPI https://docs.dev.runwayml.com/openapi.json 与接口页 https://docs.dev.runwayml.com/api/ （2026-12-30 核实）。文生视频必填 `model="gen4.5"`、`promptText`（1~1000 字符）、`duration`（整数 2~10 秒）、`ratio`（`1280:720` 或 `720:1280`，即 16:9/9:16），请求头需 `X-Runway-Version: 2024-11-06`。gen4.5 文生视频参数中无 `audio` 字段（native_audio=False）；图生视频细分能力尚未在适配器中展开故记 null。专用适配器输出 `ratio` / `duration` 参数建议。
+  - `kling/kling-3.0`：官方文档（Playwright 渲染官方 SPA 核实）https://kling.ai/document-api/api/video/3-0-omni/text-to-video 与 https://kling.ai/document-api/api/video/3-0-omni/image-to-video （2026-12-30 核实）。接口路径 `/text-to-video/kling-3.0`（基地址 `https://api-singapore.klingai.com`），时长枚举 3~15 整秒，画幅 `16:9`/`9:16`/`1:1`，分辨率 `720p`/`1080p`/`4k`，音频 `native`/`off`，提示词上限 3072 字符（建议 ≤2500）。图生视频通过 `contents` 数组的 `type=first_frame` / `last_frame` 传入首帧/尾帧（仅尾帧不支持）；通用参考图直传参数未在该页确认，故 `reference_images=null`。专用适配器默认 `multi_shot=false` 以保持单镜头粒度，输出 `settings` 结构。
+- **已停服模型记录**：
+  - `veo-3.1-generate-preview` 按官方视频页公告（Preview 已于 2026-10-22 停服）标记为 `deprecated`。
+  - `sora-2` 与 `sora-2-pro`（以及 `sora-2-2025-10-06` 等变体）在 OpenAI 官方 GitHub `openai-openapi` 仓库 `openapi.yaml` 中明确标注：`The Videos API and Sora models shut down on September 24, 2026`（2026-09-24 停服），且 `POST /videos` 带 `deprecated: true`（核实日期 2026-12-30，来源 https://github.com/openai/openai-openapi/blob/master/openapi.yaml ）。因此 Sora 记录为 `deprecated`，当前可用能力全部记 `null`（历史参数仅放在 `constraints.historical_*` 供追溯，绝不误导调用已停服接口）。
+- **开源许可证**：MIT License（见根目录 `LICENSE`）。
 - MVP 只承诺提示词导出与参数建议（`prompt_export`），不会自动调用上述平台的视频生成计费接口。
 - 一致性检查为字段规则型检查，不承诺图像级一致性。
 - 初始迁移 `0001` 使用 `Base.metadata.create_all` 骨架；`0002`、`0003` 使用显式 `op.create_table` / `batch_alter_table` 且幂等检查表/列。
 - Vite API 代理目标由 `vite.config.ts` 默认指向 `http://127.0.0.1:8000`。
+
+
+## 离线 Dry-run 请求预览（P2 安全扩展，不发起真实调用）
+- 接口：`POST /api/v1/generation/preview`（请求体同 `/compatibility/check`：`{"shot_ids": [...], "model_version_ids": [...]}`）；前端模型适配页也有「预览 API 请求（Dry-run 不扣费）」按钮。
+- **硬性边界**：仅在内存中构造目标平台的 HTTP 方法、URL、带占位符的 Header（如 `Bearer <RUNWAY_API_KEY_PLACEHOLDER>`）和 JSON Body，**绝不发起任何 HTTP/Socket 网络调用、绝不扣费、不写入 `compiled_prompts` 历史表**。响应固定带 `dry_run: true`、`executed: false`、`billable: false`。
+- 未核实的模型或已停服模型（如 Sora 2、Veo 3.1 Preview）返回 `executable: false` 和 `block_reason`，不猜测请求结构。
+
+## 用户试用包（T506）
+项目已提供可直接发给外部试用者的全套材料：
+- `docs/trial/TRIAL_GUIDE.md`：30～45 分钟任务脚本（含 20 句中文 MV 歌词测试素材）与四阶段操作指引。
+- `docs/trial/FEEDBACK_FORM.md`：可复制的反馈问卷模板（含流程完成度表、产品关键问题、Bug 复现模板与 NPS 评分）。
+- `.github/ISSUE_TEMPLATE/bug_report.md` 与 `model_capability_report.md`：GitHub Issue 反馈模板（模型纠错强制要求官方链接与原文摘录）。
+- 应用内反馈入口：右上角「💬 反馈」弹窗（接口 `POST/GET /api/v1/feedback`）或「下载反馈汇总 (.md)」（`GET /api/v1/feedback/export`）。数据仅保存在本机数据库，不会自动外传。

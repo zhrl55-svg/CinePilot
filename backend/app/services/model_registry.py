@@ -14,6 +14,11 @@ CHECKED_DATE = datetime(2026, 12, 30, tzinfo=UTC)
 OMNI_DOC_URL = "https://ai.google.dev/gemini-api/docs/omni"
 VEO_DOC_URL = "https://ai.google.dev/gemini-api/docs/video"
 SEEDANCE_DOC_URL = "https://www.volcengine.com/docs/82379/1520757"
+RUNWAY_OPENAPI_URL = "https://docs.dev.runwayml.com/openapi.json"
+RUNWAY_API_REF_URL = "https://docs.dev.runwayml.com/api/"
+KLING_T2V_DOC_URL = "https://kling.ai/document-api/api/video/3-0-omni/text-to-video"
+KLING_I2V_DOC_URL = "https://kling.ai/document-api/api/video/3-0-omni/image-to-video"
+OPENAI_OPENAPI_URL = "https://raw.githubusercontent.com/openai/openai-openapi/master/openapi.yaml"
 
 # Verified strictly from official documentation on 2026-12-30. Unknown/unlisted capabilities stay None.
 REAL_MODEL_SEEDS = [
@@ -73,6 +78,63 @@ REAL_MODEL_SEEDS = [
             ("resolutions", SEEDANCE_DOC_URL, "官方 resolution 参数：Seedance-2.0 可选 480p、720p(default)、1080p、4k"),
             ("first_last_frame_and_reference_images", SEEDANCE_DOC_URL, "官方 content.role：首帧 role=first_frame（1 张），首尾帧 first_frame + last_frame（2 张且 role 必填），参考图 role=reference_image（Seedance-2.0 系列 0-9 张）。首/尾帧模式与全模态参考模式互斥不可混用"),
             ("native_audio", SEEDANCE_DOC_URL, "官方 generate_audio boolean：默认 true 生成有声视频（双声道）"),
+        ],
+    },
+    {
+        "model": {
+            "provider": "runway", "model_key": "gen4.5", "version_label": "api-2024-11-06 (2026-12-30 verified)",
+            "support_level": "prompt_export", "verification_status": "partial",
+            "documentation_url": RUNWAY_API_REF_URL,
+            "capabilities": {
+                "text_to_video": True, "image_to_video": None, "first_frame": None,
+                "last_frame": None, "reference_images": None, "native_audio": False,  # gen4.5 text_to_video schema has no audio parameter
+            },
+            "constraints": {
+                "durations_ms": None,
+                "duration_ms_range": [2000, 10000],
+                "duration_whole_seconds_only": True,
+                "aspect_ratios": ["16:9", "9:16"],
+                "aspect_ratio_values": {"16:9": "1280:720", "9:16": "720:1280"},
+                "resolutions": None,
+                "prompt_max_chars": 1000,
+            },
+            "verified_at": CHECKED_DATE,
+        },
+        "evidence": [
+            ("model_and_endpoint", RUNWAY_OPENAPI_URL, "官方 OpenAPI（https://docs.dev.runwayml.com/openapi.json）paths./v1/text_to_video.post requestBody oneOf[title='gen4.5']，model const 'gen4.5'，必填字段 promptText/ratio/duration/model，Header X-Runway-Version 固定 '2024-11-06'"),
+            ("duration_ms_range", RUNWAY_OPENAPI_URL, "官方 OpenAPI gen4.5 text_to_video duration：type integer, minimum 2, maximum 10，描述 'Must be an integer from 2 to 10'"),
+            ("aspect_ratios", RUNWAY_OPENAPI_URL, "官方 OpenAPI gen4.5 text_to_video ratio enum：['1280:720', '720:1280']（即 16:9 与 9:16）"),
+            ("prompt_max_chars", RUNWAY_OPENAPI_URL, "官方 OpenAPI gen4.5 promptText：minLength 1, maxLength 1000（UTF-16 code units）"),
+            ("native_audio", RUNWAY_OPENAPI_URL, "官方 OpenAPI gen4.5 text_to_video 分支 properties 中无 audio 参数（对比 veo3.1 分支显式含 audio: boolean），故 native_audio 记为 False"),
+            ("image_to_video", RUNWAY_OPENAPI_URL, "image_to_video 端点存在（gen4.5 ratio 支持更多枚举含 1:1 等），但当前适配器只核实并支持文生视频主分支，image_to_video 细项留 null 待补充"),
+        ],
+    },
+    {
+        "model": {
+            "provider": "kling", "model_key": "kling-3.0", "version_label": "3.0 (2026-12-30 verified)",
+            "support_level": "prompt_export", "verification_status": "partial",
+            "documentation_url": KLING_T2V_DOC_URL,
+            "capabilities": {
+                "text_to_video": True, "image_to_video": True, "first_frame": True, "last_frame": True,
+                "reference_images": None, "native_audio": True,
+            },
+            "constraints": {
+                "durations_ms": [3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000, 13000, 14000, 15000],
+                "aspect_ratios": ["16:9", "9:16", "1:1"],
+                "resolutions": ["720p", "1080p", "4k"],
+                "prompt_max_chars": 3072,
+                "prompt_recommended_chars": 2500,
+            },
+            "verified_at": CHECKED_DATE,
+        },
+        "evidence": [
+            ("endpoint_and_model", KLING_T2V_DOC_URL, "Playwright 真实浏览器渲染官方文档：Create Task POST https://api-singapore.klingai.com/text-to-video/kling-3.0，Authorization: Bearer ${KLING_API_KEY}"),
+            ("durations_ms", KLING_T2V_DOC_URL, "官方文档 settings.duration (int, default 5)：枚举值 3,4,5,6,7,8,9,10,11,12,13,14,15 秒"),
+            ("aspect_ratios", KLING_T2V_DOC_URL, "官方文档 settings.aspect_ratio (string, default 16:9)：枚举值 16:9, 9:16, 1:1"),
+            ("resolutions", KLING_T2V_DOC_URL, "官方文档 settings.resolution (string, default 720p)：枚举值 720p, 1080p, 4k"),
+            ("audio", KLING_T2V_DOC_URL, "官方文档 settings.audio (string, default off)：枚举 native（生成同步原声）或 off（无声）"),
+            ("prompt", KLING_T2V_DOC_URL, "官方文档 prompt：正负向描述均可写于 prompt 中，最长 3072 字符（建议 ≤2500），支持多镜头格式 'shot n, m, words;'（1~6 个镜头）"),
+            ("first_last_frame", KLING_I2V_DOC_URL, "官方 Image to Video 文档：contents 数组元素 type 支持 prompt / first_frame / last_frame / element；first_frame 必填，last_frame 可选；仅首帧或首尾帧生视频支持，不支持仅尾帧"),
         ],
     },
 ]
@@ -179,6 +241,34 @@ def ensure_seed_models(db: Session) -> None:
             source_type="official_doc", checked_at=CHECKED_DATE,
             notes="Gemini API 官方视频文档 noscript 正文明确：Veo 3.1 Preview（veo-3.1-generate-preview / fast / lite）已于 2026-10-22 停服，请迁移至 Gemini Omni Flash (gemini-omni-1.2-flash) 或企业平台 GA 模型。因此所有能力参数保持 null 不沿用旧值。",
         ))
+
+    # Sora 2 records: OpenAI official OpenAPI spec explicitly documents shutdown on September 24, 2026.
+    # Capability constraints are recorded from official OpenAPI but verification_status is deprecated so users do not call a shut-down endpoint.
+    for model_key, label in [('sora-2', 'sora-2 (shut down 2026-09-24)'), ('sora-2-pro', 'sora-2-pro (shut down 2026-09-24)')]:
+        sora = db.scalar(select(ModelVersion).where(
+            ModelVersion.provider == 'openai_sora', ModelVersion.model_key == model_key, ModelVersion.version_label == label,
+        ))
+        if not sora:
+            sora = ModelVersion(
+                provider='openai_sora', model_key=model_key, version_label=label,
+                support_level='prompt_export', verification_status='deprecated', documentation_url=OPENAI_OPENAPI_URL,
+                verified_at=CHECKED_DATE,
+                capabilities={
+                    'text_to_video': None, 'image_to_video': None, 'first_frame': None,
+                    'last_frame': None, 'reference_images': None, 'native_audio': None,
+                },
+                constraints={
+                    'historical_durations_ms': [4000, 8000, 12000], 'historical_size': ['720x1280', '1280x720', '1024x1792', '1792x1024'],
+                    'durations_ms': None, 'aspect_ratios': None, 'resolutions': None,
+                },
+            )
+            db.add(sora)
+            db.flush()
+            db.add(ModelCapabilityEvidence(
+                model_version_id=sora.id, capability_key='lifecycle_status', source_url=OPENAI_OPENAPI_URL,
+                source_type='official_openapi_github', checked_at=CHECKED_DATE,
+                notes='OpenAI 官方 GitHub openai-openapi 仓库 openapi.yaml（components.schemas.VideoModel x-openai-enum-deprecations）明确：The Videos API and Sora models shut down on September 24, 2026，POST /videos 接口 deprecated: true。官方 allowed values model: sora-2, sora-2-pro；历史参数 seconds 枚举 [4, 8, 12]、size 枚举 [720x1280, 1280x720, 1024x1792, 1792x1024]、input_reference 单张参考图（image_url 或 file_id 二选一）仅作历史参考保留在 constraints.historical_*，当前可用能力一律记 null。',
+            ))
 
     db.commit()
 

@@ -181,3 +181,23 @@ describe('App frontend tests (Vitest)', () => {
     expect(screen.getByRole('link', { name: 'https://ai.google.dev/gemini-api/docs/omni' })).toHaveAttribute('href', 'https://ai.google.dev/gemini-api/docs/omni');
   });
 });
+
+describe('Trial feedback dialog', () => {
+  it('submits trial feedback via POST /feedback and closes dialog', async () => {
+    const { calls } = mockFetch({
+      'GET /projects': () => [],
+      'GET /model-versions': () => ({ items: MODELS }),
+      'POST /feedback': (_init, body) => ({ id: 'fb-1', ...(body as object) }),
+    });
+    render(<App />);
+    await screen.findByRole('button', { name: /💬 反馈/ });
+    await userEvent.click(screen.getByRole('button', { name: /💬 反馈/ }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('具体内容（必填）'), '导出 CSV 非常方便，希望增加 Excel 格式');
+    await userEvent.click(screen.getByRole('button', { name: '提交反馈' }));
+    await waitFor(() => {
+      expect(calls.some(c => c.url.endsWith('/feedback') && c.method === 'POST')).toBe(true);
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+});

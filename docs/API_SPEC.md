@@ -140,3 +140,5 @@
 - 重排镜头时重复ID、跨项目ID被拒绝。
 - 未验证模型能力显示警告。
 - JSON导出符合 SCHEMA；CSV 可正确打开中文且避免公式注入。
+
+- P2 安全扩展：`POST /api/v1/generation/preview` 仅做离线 dry-run 请求预览（不发送网络请求、不写编译历史）；应用内试用反馈：`POST/GET /api/v1/feedback` 与 `GET /api/v1/feedback/export`。
