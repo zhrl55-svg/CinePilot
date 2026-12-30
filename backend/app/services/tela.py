@@ -594,39 +594,83 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     characters = list(shot.characters or [])
     scene = shot.scene
     refs_raw = _split_refs(overrides.get("refs"))
-    explicit_mode = str(overrides.get("mode") or "").lower()
-    refs_source = "overrides" if refs_raw else ""
-    shot_ref_paths: list[str] = []
-    if not refs_raw:
-        from app.services.shot_refs import generation_refs
-        shot_ref_paths = [r.stored_path for r in generation_refs(db, shot)["all"]]
-        if shot_ref_paths and explicit_mode in ("", "ref2va"):
-            refs_raw = shot_ref_paths
-            refs_source = "shot"
-    mode = str(explicit_mode or ("ref2va" if refs_raw else "t2va")).lower()
-    if mode not in ("t2va", "ref2va"):
-        raise ApiError(422, "VALIDATION_ERROR", "mode 只能是 t2va（文生视频）或 ref2va（参考图生视频）")
+    raw_mode = str(overrides.get("mode") or "auto").strip().lower()
+    if raw_mode in ("i2va", "first_last", "kf2va"):
+        raw_mode = "fl2va"
+    if raw_mode not in ("auto", "t2va", "fl2va", "ref2va"):
+        raise ApiError(422, "VALIDATION_ERROR", "mode 只能是 auto（自动按镜头参考图匹配）、t2va（文生）、fl2va（首尾帧）或 ref2va（参考图生视频）")
+
+    from app.services.shot_refs import generation_refs
+    grouped = generation_refs(db, shot)
+    first_shot_ref = grouped["first_frame"][0].stored_path if grouped["first_frame"] else ""
+    last_shot_ref = grouped["last_frame"][0].stored_path if grouped["last_frame"] else ""
+    shot_ref_paths = [r.stored_path for r in grouped["all"]]
+    extra_ref_paths = [p for p in shot_ref_paths if p not in (first_shot_ref, last_shot_ref)]
+
+    # Explicit keyframe path overrides > shot reference card roles > ordinary refs
+    first_frame_arg = overrides.get("first_frame")
+    last_frame_arg = overrides.get("last_frame")
+    if first_frame_arg in ("", None) and first_shot_ref and raw_mode != "t2va":
+        first_frame_arg = first_shot_ref
+    if last_frame_arg in ("", None) and last_shot_ref and raw_mode != "t2va":
+        last_frame_arg = last_shot_ref
+
+    if raw_mode == "auto":
+        if refs_raw:
+            mode = "ref2va"
+        elif first_shot_ref or last_shot_ref:
+            mode = "fl2va"
+        elif extra_ref_paths or shot_ref_paths:
+            mode = "ref2va"
+        else:
+            mode = "t2va"
+    else:
+        mode = raw_mode
 
     prompt = compile_h3_prompt(shot, project, characters, scene, overrides)
     warnings: list[str] = []
+    first_frame = ""
+    last_frame = ""
+    refs: list[str] = []
+    refs_source = "overrides" if refs_raw else ""
 
     if mode == "ref2va":
         if not refs_raw:
-            raise ApiError(422, "TELA_REF_REQUIRED", "参考图生视频（Ref2VA）至少需要一张参考图：请先在「分镜编辑器」给该镜头添加参考图，或在此填写本机图片路径（png/jpg/jpeg/webp）。")
+            # Ordinary (non-keyframe) refs first, then all if none labelled reference
+            pool = extra_ref_paths or shot_ref_paths
+            refs_raw = pool
+            refs_source = "shot" if pool else ""
+        if not refs_raw:
+            raise ApiError(422, "TELA_REF_REQUIRED", "参考图生视频（Ref2VA）至少需要一张参考图：请先在「分镜编辑器」给该镜头添加参考图（角色选「参考图」），或手动填写本机图片路径（png/jpg/jpeg/webp）。")
         if len(refs_raw) > 3:
-            warnings.append(f"该镜头共有 {len(refs_raw)} 张参考图，MiniMax-H3 Ref2VA 一次最多使用前 3 张（可在分镜编辑器里调整顺序）。")
+            warnings.append(f"参考图共有 {len(refs_raw)} 张，MiniMax-H3 Ref2VA 一次最多使用前 3 张。")
         refs = [_normalize_ref(r) for r in refs_raw[:3]]
         model = str(overrides.get("model") or REF_MODEL)
         lora = REF_LORA
-        if len(refs) > 1:
-            warnings.append("Ref2VA 多参考图可分别用「第一张/第二张…」在提示词里指代；CinePilot 六段式模板默认只描述主体与场景。")
+        if first_shot_ref or last_shot_ref:
+            warnings.append("注意：Ref2VA（参考图生视频）只把参考图用于风格/人物/物体参考，不会锁定首帧或尾帧；若希望画面开始/结尾严格落在你的图上，请选「首尾帧模式（FL2VA）」或保持「自动」。")
     else:
-        refs = []
         model = str(overrides.get("model") or T2V_MODEL)
         lora = T2V_LORA
-        if shot_ref_paths:
-            warnings.append(f"该镜头在分镜编辑器里有 {len(shot_ref_paths)} 张参考图，但当前是文生视频（t2va）模式，参考图不会被使用；切换为「参考图生视频」即可自动带上。")
-
+        if mode == "fl2va":
+            if not first_frame_arg and not last_frame_arg:
+                if raw_mode == "fl2va" and not shot_ref_paths and not refs_raw:
+                    raise ApiError(422, "TELA_KEYFRAME_REQUIRED", "首尾帧模式（FL2VA）至少需要一张首帧或尾帧图：请在「分镜编辑器 → 镜头参考图」把图片角色设为「首帧」或「尾帧」。")
+                # Only ordinary refs existed and user forced fl2va -> promote first ordinary ref as first frame
+                fallback = extra_ref_paths or shot_ref_paths
+                first_frame_arg = fallback[0]
+                warnings.append(f"未标记「首帧/尾帧」角色的图片，已自动把「{Path(fallback[0]).name}」作为首帧使用。")
+            if first_frame_arg:
+                first_frame = _normalize_ref(str(first_frame_arg))
+            if last_frame_arg:
+                last_frame = _normalize_ref(str(last_frame_arg))
+            used_shot_keyframe = (first_shot_ref and first_frame_arg == first_shot_ref) or (last_shot_ref and last_frame_arg == last_shot_ref)
+            refs_source = "shot" if used_shot_keyframe else "overrides"
+            if extra_ref_paths:
+                warnings.append(f"首尾帧模式（FL2VA）只用首帧/尾帧两张关键帧，其余 {len(extra_ref_paths)} 张标为「参考图」的图在此模式下不参与生成（如需风格参考请切 Ref2VA）。")
+        else:
+            if shot_ref_paths:
+                warnings.append(f"⚠️ 当前模式是「文生视频（t2va）」，不会使用镜头上的 {len(shot_ref_paths)} 张参考图/尾帧图！如要使用首尾帧或参考图，请把生成模式改为「自动」。")
     size = str(overrides.get("size") or ASPECT_SIZES.get((project.aspect_ratio if project else "16:9") or "16:9", "1312x736"))
     validate_size(size)
 
@@ -668,9 +712,15 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     }
     if mode == "ref2va":
         body["refs"] = refs
+    if mode == "fl2va":
+        if first_frame:
+            body["first_frame"] = first_frame
+        if last_frame:
+            body["last_frame"] = last_frame
     return {
         "mode": mode, "model": model, "lora": lora, "size": size, "frames": frames,
-        "seed": seed, "audio": audio, "prompt": prompt, "refs": refs, "refs_source": refs_source,
+        "seed": seed, "audio": audio, "prompt": prompt, "refs": refs,
+        "first_frame": first_frame, "last_frame": last_frame, "refs_source": refs_source,
         "body": body, "warnings": warnings,
     }
 
@@ -684,7 +734,14 @@ def preflight(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, 
         req = build_request(db, shot, overrides)
         checks.append({"key": "request", "label": "请求参数（提示词 / 尺寸 / 帧数 / 种子）", "ok": True, "detail": f"{req['mode']} · {req['size']} · {req['frames']} 帧 · seed {req['seed']} · audio={req['audio']}"})
         if req["mode"] == "ref2va":
-            checks.append({"key": "refs", "label": "参考图文件", "ok": True, "detail": "、".join(req["refs"])})
+            checks.append({"key": "refs", "label": "参考图文件（Ref2VA 风格/主体参考）", "ok": True, "detail": "、".join(req["refs"])})
+        elif req["mode"] == "fl2va":
+            parts = []
+            if req.get("first_frame"):
+                parts.append(f"首帧：{req['first_frame']}")
+            if req.get("last_frame"):
+                parts.append(f"尾帧：{req['last_frame']}")
+            checks.append({"key": "keyframes", "label": "首尾帧关键帧文件（FL2VA 锁定画面首末帧）", "ok": True, "detail": "；".join(parts)})
     except ApiError as exc:
         errors.append(exc.message)
         checks.append({"key": "request", "label": "请求参数（提示词 / 尺寸 / 帧数 / 种子）", "ok": False, "detail": exc.message})

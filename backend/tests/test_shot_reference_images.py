@@ -91,7 +91,7 @@ def test_tela_ref2va_uses_shot_reference_images(client):
         assert all(r.endswith(":0.92mp") for r in req["refs"])
         assert any("最多使用前 3 张" in w for w in req["warnings"])
         t2v = build_request(db, shot, {"mode": "t2va"})
-        assert t2v["refs"] == [] and any("不会被使用" in w for w in t2v["warnings"])
+        assert t2v["refs"] == [] and any("不会使用" in w for w in t2v["warnings"])
 
 
 def test_comfyui_auto_input_image_prefers_first_frame(client):
@@ -123,3 +123,23 @@ def test_compile_lists_reference_images_and_seedance_first_last(client):
     content = item["suggested_parameters"]["content"]
     assert [c.get("role") for c in content[1:]] == ["first_frame", "last_frame"]
     assert "start.png" in content[1]["image_url"]["url"]
+
+
+def test_tela_last_frame_auto_mode_uses_fl2va_and_sends_last_frame(client):
+    from app.db.models import Shot
+    from app.services.tela import build_request, preflight
+
+    _, s = _shot(client)
+    _upload(client, s["id"], PNG, "end.png", role="last_frame")
+    import app.main as main_mod
+    with main_mod.SessionLocal() as db:
+        shot = db.get(Shot, s["id"])
+        req = build_request(db, shot, {})  # default auto mode
+        assert req["mode"] == "fl2va"
+        assert req["body"]["last_frame"].endswith(":0.92mp") and "/shot_refs/" in req["body"]["last_frame"]
+        assert "refs" not in req["body"] and req["body"]["model"] == "minimax-h3-fl2va-int4.safetensors"
+        pf = preflight(db, shot, {}, base_url="http://127.0.0.1:59997")
+        assert pf["mode"] == "fl2va" and pf["request_preview"].get("last_frame")
+        # Explicit t2va never receives keyframes, and warns prominently
+        t2v = build_request(db, shot, {"mode": "t2va"})
+        assert "last_frame" not in t2v["body"] and any("不会使用" in w for w in t2v["warnings"])

@@ -28,6 +28,15 @@ const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
 
+const SIZE_OPTIONS = [
+  { value: '640x352', label: '640×352 · 快速试跑档（约 40 秒，推荐先测）' },
+  { value: '736x416', label: '736×416 · 横屏轻量档' },
+  { value: '960x544', label: '960×544 · 横屏均衡档（16:9，32 的倍数）' },
+  { value: '1280x704', label: '1280×704 · 横屏高清档（16:9，32 的倍数）' },
+  { value: '1312x736', label: '1312×736 · 横屏原生高质档（约 105 秒）' },
+  { value: '736x1312', label: '736×1312 · 竖屏 9:16 原生高质档' },
+];
+
 export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   api: ApiFn; project: Project | null; shots: Shot[];
   confirmFn: (msg: string) => boolean; onNotice: (msg: string) => void;
@@ -36,7 +45,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [status, setStatus] = useState<TelaStatus | null>(null);
   const [jobs, setJobs] = useState<TelaJob[]>([]);
   const [selectedShotId, setSelectedShotId] = useState('');
-  const [mode, setMode] = useState<'t2va' | 'ref2va'>('t2va');
+  const [mode, setMode] = useState<'auto' | 't2va' | 'fl2va' | 'ref2va'>('auto');
+  const [shotRefsMode, setShotRefsMode] = useState('');
   const [promptText, setPromptText] = useState('');
   const [promptDirty, setPromptDirty] = useState(false);
   const [useTemplate, setUseTemplate] = useState(true);
@@ -83,6 +93,27 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   }, [shots, selectedShotId]);
 
   const currentShot = shots.find(s => s.id === selectedShotId);
+
+  // Read reference roles of the currently selected shot so the panel shows what Auto will pick.
+  useEffect(() => {
+    if (!selectedShotId) { setShotRefsMode(''); return; }
+    let alive = true;
+    api<{ items: { role: string; original_name: string }[] }>(`/shots/${selectedShotId}/reference-images`)
+      .then(r => {
+        if (!alive) return;
+        const items = r.items || [];
+        const hasKey = items.some(i => i.role === 'first_frame' || i.role === 'last_frame');
+        if (mode === 'auto') {
+          if (hasKey) setShotRefsMode(`自动识别 → 首尾帧模式 FL2VA（${items.filter(i => i.role === 'first_frame').map(i => '首帧：' + i.original_name).concat(items.filter(i => i.role === 'last_frame').map(i => '尾帧：' + i.original_name)).join('、')}）`);
+          else if (items.length) setShotRefsMode(`自动识别 → 参考图模式 Ref2VA（共 ${items.length} 张参考图）`);
+          else setShotRefsMode('当前镜头未挂参考图 → 文生视频 T2VA');
+        } else {
+          setShotRefsMode('');
+        }
+      })
+      .catch(() => { if (alive) setShotRefsMode(''); });
+    return () => { alive = false; };
+  }, [selectedShotId, mode, api]);
 
   // When the shot changes, prefill the prompt box from the shot's action unless the user edited it.
   // Prefer director-notes visual prompt (English cinematic prompt from MV planner) when available.
@@ -236,9 +267,11 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       {!project || !shots.length ? <p className="hint">请先在「项目中心」打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <div className="grid two">
           <label className="field">生成模式
-            <select value={mode} onChange={e => { setMode(e.target.value as 't2va' | 'ref2va'); setPreflight(null); }}>
-              <option value="t2va">文生视频 T2VA（MiniMax-H3 FL2VA + AnyFlow2 4 步）</option>
-              <option value="ref2va">参考图生视频 Ref2VA（MiniMax-H3 Ref2VA + AnyFlow2 4 步）</option>
+            <select value={mode} onChange={e => { setMode(e.target.value as 'auto' | 't2va' | 'fl2va' | 'ref2va'); setPreflight(null); }}>
+              <option value="auto">自动（按分镜编辑器的镜头参考图自动匹配：有首尾帧走 FL2VA，有参考图走 Ref2VA，无图走文生）</option>
+              <option value="fl2va">首尾帧模式 FL2VA（严格锁定画面首帧和尾帧，用分镜编辑器里标的首帧/尾帧）</option>
+              <option value="ref2va">参考图模式 Ref2VA（参考图仅作人物/风格参考，不锁定具体首尾帧）</option>
+              <option value="t2va">文生视频 T2VA（纯文字生成，不使用镜头参考图）</option>
             </select>
           </label>
           <label className="field">目标镜头
@@ -256,25 +289,27 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           用 MiniMax-H3 官方六段式模板编译（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；手动改写提示词时仍以你的文本为准）
         </label>
 
-        {mode === 'ref2va' && <>
-          <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里为该镜头挂的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
+        {(mode === 'auto' || mode === 'fl2va') && shotRefsMode && <div className="hint" style={{ marginBottom: 8, color: '#a99bff' }}>📌 {shotRefsMode}</div>}
+        {mode === 'fl2va' && <p className="hint" style={{ marginBottom: 8 }}>首尾帧图请在「分镜编辑器 → 镜头参考图」中把对应图片的角色设为「首帧」或「尾帧」，提交时会通过 tela 的 first_frame / last_frame 参数严格锁定画面第一帧与最后一帧。</p>}
+        {(mode === 'ref2va' || (mode === 'auto' && refsText.trim())) && <>
+          <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
           <label className="field">手动参考图路径（可选覆盖；每行一张，png/jpg/jpeg/webp，最多 3 张；自动追加 :0.92mp 缩放）
             <textarea value={refsText} onChange={e => { setRefsText(e.target.value); setPreflight(null); }} rows={2} placeholder="留空则自动使用分镜编辑器里挂的参考图；例如 D:/图片/主角参考.png" aria-label="参考图路径" />
           </label>
         </>}
 
         <div className="grid two">
-          <label className="field">快速尺寸档位（点击填入下方覆盖尺寸）
-            <select aria-label="快速尺寸档位" value="" onChange={e => { if (e.target.value) setOverrideSize(e.target.value); }}>
-              <option value="">（手动选择或自定义输入）</option>
-              <option value="640x352">640x352 · 本机实测约 40 秒快速冒烟档（推荐先试）</option>
-              <option value="736x416">736x416 · 横屏轻量档</option>
-              <option value="1312x736">1312x736 · 横屏 16:9 高质量档（约 105 秒）</option>
-              <option value="736x1312">736x1312 · 竖屏 9:16 高质量档</option>
+          <label className="field">画面尺寸（选择即生效，直接决定提交的分辨率）
+            <select aria-label="画面尺寸档位" value={SIZE_OPTIONS.some(o => o.value === overrideSize) ? overrideSize : (overrideSize ? '__custom' : '')} onChange={e => {
+              const v = e.target.value;
+              setOverrideSize(v === '__custom' ? (overrideSize || '640x352') : v);
+              setPreflight(null);
+            }}>
+              <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
+              {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
             </select>
-          </label>
-          <label className="field">覆盖尺寸（留空按项目画幅：16:9→1312x736，9:16→736x1312，1:1→1024x1024；须为 32 的倍数）
-            <input value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 640x352 或 736x1312" />
+            {overrideSize && !SIZE_OPTIONS.some(o => o.value === overrideSize) && <input aria-label="自定义尺寸" style={{ marginTop: 6 }} value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 640x352（32 的倍数）" />}
           </label>
           <label className="field">覆盖帧数（留空按镜头时长换算 17k+5 @24fps；实测下限 73 帧）
             <input type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="如 73 / 124" />

@@ -300,7 +300,8 @@ def pick_auto_input_image(db: Session, t: ComfyWorkflowTemplate, shot: Shot, ove
         return None
     from app.services.shot_refs import generation_refs
     refs = generation_refs(db, shot)
-    picks = refs["first_frame"] or refs["all"]
+    # Never treat a tail (last_frame) image as the first frame of an I2V generation.
+    picks = refs["first_frame"] or refs["reference"]
     return picks[0] if picks else None
 
 

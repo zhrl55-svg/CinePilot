@@ -56,6 +56,7 @@ describe('TelaPanel', () => {
     let jobs: unknown[] = [];
     const calls = mockFetch({
       'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: true, vram_free_mb: 3000, jobs_in_progress: 0, jobs_queued: 0, renders: 1, models: ['minimax-h3-fl2va-int4.safetensors'], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
+      'GET /shots/s1/reference-images': { items: [] },
       'POST /tela/preflight': { ok: true, summary: '预检通过', checks: [{ key: 'request', label: '请求参数', ok: true, detail: 't2va · 1312x736 · 73 帧' }], warnings: [], request_preview: { model: 'minimax-h3-fl2va-int4.safetensors', frames: 73 }, compiled_prompt_text: 'subject_definitions:\n<Subject 1>: test', computed_frames: 73, mode: 't2va' },
       'POST /tela/jobs': () => {
         jobs = [{ id: 'job-12345678', project_id: 'p1', shot_id: 's1', mode: 't2va', remote_video_id: 'vid_abc', status: 'succeeded', progress: 100, compiled_prompt_text: 'subject_definitions: test', error_message: null, created_at: '2026-12-30T10:00:00Z', result_files: [{ filename: 'tela_job-123_t2va.mp4', local_path: 'D:/CinePilot/backend/data/tela_outputs/p1/job-12345678/tela_job-123_t2va.mp4', media_type: 'video/mp4', kind: 'video', download_url: '/api/v1/tela/jobs/job-12345678/files/tela_job-123_t2va.mp4' }] }];
@@ -78,7 +79,7 @@ describe('TelaPanel', () => {
     const body = post.body as { shot_id: string; confirm_local_gpu: boolean; overrides: Record<string, unknown> };
     expect(body.shot_id).toBe('s1');
     expect(body.confirm_local_gpu).toBe(true);
-    expect(body.overrides.mode).toBe('t2va');
+    expect(body.overrides.mode).toBe('auto');
     expect(body.overrides.use_h3_template).toBe(true);
     expect(body.overrides.audio).toBe('generate');
     expect(body.overrides.prompt).toBeUndefined(); // unedited text -> backend compiles the English H3 template
@@ -103,5 +104,32 @@ describe('TelaPanel', () => {
     const ov = (pf.body as { overrides: Record<string, unknown> }).overrides;
     expect(ov.mode).toBe('ref2va');
     expect(ov.refs).toEqual(['D:/pics/a.png', 'D:/pics/b.png']);
+  });
+});
+
+describe('TelaPanel size selector & auto reference mode', () => {
+  it('shows selected size directly in the dropdown without a separate override box', async () => {
+    mockFetch({
+      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.6.3', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /tela/jobs': { items: [] },
+    });
+    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    await screen.findByText('● 在线');
+    const sel = screen.getByLabelText('画面尺寸档位') as HTMLSelectElement;
+    await userEvent.selectOptions(sel, '640x352');
+    expect(sel.value).toBe('640x352');
+    expect(screen.queryByText(/覆盖尺寸/)).toBeNull();
+  });
+
+  it('detects last_frame reference image on the selected shot and explains Auto uses FL2VA', async () => {
+    mockFetch({
+      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.6.3', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
+      'GET /shots/s1/reference-images': { items: [{ role: 'last_frame', original_name: 'ending.png' }] },
+      'GET /tela/jobs': { items: [] },
+    });
+    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    await screen.findByText(/自动识别 → 首尾帧模式 FL2VA/);
+    expect(screen.getByText(/尾帧：ending\.png/)).toBeInTheDocument();
   });
 });
