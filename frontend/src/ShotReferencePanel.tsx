@@ -10,9 +10,11 @@ const ROLE_OPTIONS: { value: RefRole; label: string }[] = [
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const MAX_PER_SHOT = 9;
 
-export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, shot, disabled, onNotice, onChanged, confirmFn = (m: string) => window.confirm(m) }: {
+export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, shot, disabled, onNotice, onChanged, onThumbsChange, confirmFn = (m: string) => window.confirm(m) }: {
   api: ApiFn; apiBase?: string; getAuthToken?: () => string; shot: Shot; disabled?: boolean;
-  onNotice: (msg: string) => void; onChanged?: (items: ShotReferenceImage[]) => void; confirmFn?: (msg: string) => boolean;
+  onNotice: (msg: string) => void; onChanged?: (items: ShotReferenceImage[]) => void;
+  onThumbsChange?: (thumbs: Record<string, string>, items: ShotReferenceImage[]) => void;
+  confirmFn?: (msg: string) => boolean;
 }) {
   const [items, setItems] = useState<ShotReferenceImage[]>([]);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -24,10 +26,18 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   const fileInput = useRef<HTMLInputElement>(null);
   const urlsRef = useRef<Record<string, string>>({});
 
+  const onChangedRef = useRef(onChanged);
+  onChangedRef.current = onChanged;
+  // Only notify parent when count for this shot actually changes, to avoid re-render loops.
+  const lastNotifiedRef = useRef<number | null>(null);
+
   const apply = useCallback((next: ShotReferenceImage[]) => {
     setItems(next);
-    onChanged?.(next);
-  }, [onChanged]);
+    if (lastNotifiedRef.current !== next.length) {
+      lastNotifiedRef.current = next.length;
+      onChangedRef.current?.(next);
+    }
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -36,13 +46,17 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     } catch { setItems([]); }
   }, [api, shot.id, apply]);
 
-  useEffect(() => { void load(); setPreviewId(null); }, [load]);
+  useEffect(() => { lastNotifiedRef.current = null; setItems([]); setPreviewId(null); void load(); }, [load]);
 
   // Fetch thumbnails as blobs so they also work when Bearer auth is enabled.
+  const onThumbsRef = useRef(onThumbsChange);
+  onThumbsRef.current = onThumbsChange;
+
   useEffect(() => {
     let cancelled = false;
     const missing = items.filter(i => !urlsRef.current[i.id]);
-    if (!missing.length) { setThumbs({ ...urlsRef.current }); return; }
+    const publish = (t: Record<string, string>) => { setThumbs(t); onThumbsRef.current?.(t, items); };
+    if (!missing.length) { publish({ ...urlsRef.current }); return; }
     (async () => {
       for (const it of missing) {
         try {
@@ -54,7 +68,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
           urlsRef.current[it.id] = URL.createObjectURL(await res.blob());
         } catch { /* thumbnail is optional */ }
       }
-      if (!cancelled) setThumbs({ ...urlsRef.current });
+      if (!cancelled) publish({ ...urlsRef.current });
     })();
     return () => { cancelled = true; };
   }, [items, apiBase, getAuthToken]);

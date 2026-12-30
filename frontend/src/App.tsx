@@ -55,6 +55,9 @@ export function App({
   const [shots, setShots] = useState<Shot[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
+  const [previewRefs, setPreviewRefs] = useState<{ shotId: string; items: ShotReferenceImage[]; thumbs: Record<string, string> } | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  useEffect(() => { setPreviewIdx(null); }, [selected]);
   const [name, setName] = useState('星空之约 MV');
   const [kind, setKind] = useState('music_video');
   const [ratio, setRatio] = useState('16:9');
@@ -641,8 +644,40 @@ export function App({
         </section>
         <section className="panel centerPanel">
           <div className="row space"><h2>{current ? `镜头预览（顺序 #${current.order_index + 1}）` : '镜头预览'}</h2><span className="hint">{current ? `v${current.version}` : '0 / 0'}</span></div>
-          <div className="preview"><div className="star">✦</div><p>{current?.action || '选择左侧镜头，查看镜头描述'}</p><small>{current ? `开始 ${current.start_ms / 1000}s · 时长 ${current.duration_ms / 1000}s` : '概念画面占位'}</small></div>
-          <div className="filmstrip">{shots.map((s, i) => <button key={s.id} className={'frame ' + (selected === s.id ? 'on' : '')} onClick={() => setSelected(s.id)}><span>✦　✧</span><small>S{String(i + 1).padStart(3, '0')} · {s.duration_ms / 1000}s</small></button>)}</div>
+          <div className="preview">
+            {(() => {
+              const imgs = current && previewRefs?.shotId === current.id ? previewRefs.items : [];
+              const thumbs = current && previewRefs?.shotId === current.id ? previewRefs.thumbs : {};
+              // Prefer showing first frame by default, else the selected index.
+              const defaultPos = Math.max(0, imgs.findIndex(i => i.role === 'first_frame'));
+              const pos = Math.min(previewIdx ?? defaultPos, Math.max(0, imgs.length - 1));
+              const active = imgs[pos];
+              if (active && thumbs[active.id]) {
+                return <>
+                  <img src={thumbs[active.id]} alt={active.original_name} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain' }} />
+                  <div className="previewBadge">{active.role_label} · 参考图 {pos + 1}/{imgs.length}</div>
+                  {imgs.length > 1 && <div className="previewStrip">
+                    {imgs.map((it, i) => <button key={it.id} type="button" onClick={() => setPreviewIdx(i)} className={i === pos ? 'on' : ''} title={it.original_name}>
+                      {thumbs[it.id] ? <img src={thumbs[it.id]} alt="" /> : it.order_index + 1}
+                    </button>)}
+                  </div>}
+                </>;
+              }
+              return <>
+                <div className="star">✦</div>
+                <p>{current?.action || '选择左侧镜头，查看镜头描述'}</p>
+                <small>{current ? `概念预览（未挂参考图）· 开始 ${(current.start_ms / 1000).toFixed(1)}s · 时长 ${(current.duration_ms / 1000).toFixed(1)}s` : '概念画面占位'}</small>
+              </>;
+            })()}
+          </div>
+          <div className="filmstrip">{shots.map((s, i) => {
+            const thumb = s.id === current?.id && previewRefs?.shotId === s.id ? previewRefs.items.find(it => previewRefs.thumbs[it.id]) : undefined;
+            const url = thumb && previewRefs ? previewRefs.thumbs[thumb.id] : '';
+            return <button key={s.id} className={'frame ' + (selected === s.id ? 'on' : '')} onClick={() => setSelected(s.id)}>
+              {url ? <img src={url} alt="" style={{ width: '100%', height: 36, objectFit: 'cover', borderRadius: 4, display: 'block' }} /> : <span>✦　✧</span>}
+              <small>S{String(i + 1).padStart(3, '0')} · {s.duration_ms / 1000}s</small>
+            </button>;
+          })}</div>
           <div className="row actions">
             <button disabled={!current || busy} onClick={() => void move(-1)}>↑ 上移</button>
             <button disabled={!current || busy} onClick={() => void move(1)}>↓ 下移</button>
@@ -651,7 +686,8 @@ export function App({
           </div>
           {current && <ShotReferencePanel key={current.id} api={api} apiBase={apiBase} getAuthToken={getAuthToken} shot={current} disabled={busy}
             onNotice={setNotice} confirmFn={confirmFn}
-            onChanged={items => setRefCounts(old => ({ ...old, [current.id]: items.length }))} />}
+            onChanged={items => setRefCounts(old => (old[current.id] === items.length ? old : { ...old, [current.id]: items.length }))}
+            onThumbsChange={(thumbs, items) => setPreviewRefs(old => (old?.shotId === current.id && old.items === items && old.thumbs === thumbs) ? old : { shotId: current.id, items, thumbs })} />}
           {current && <div className="panel insetBox" style={{ marginTop: 14 }}>
             <h2>历史版本（F011）</h2>
             {revisions.length === 0 ? <p className="hint">暂无版本记录</p> : revisions.map(r => <div key={r.revision_no} className="row space" style={{ fontSize: 12, padding: '5px 0', borderBottom: '1px solid var(--border-divider)' }}>
