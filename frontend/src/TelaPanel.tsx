@@ -208,11 +208,11 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         <span className="tag">已生成 {status.renders ?? 0}</span>
         {status.models && status.models.length > 0 && <span className="hint">可用底模：{status.models.join('、')}</span>}
       </div>}
-      {status && !status.online && <p className="hint" style={{ color: '#ffd08a', marginTop: 8 }}>{status.message}</p>}
-      {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#ffb4b4', marginTop: 6 }}>
+      {status && !status.online && <p className="hint" style={{ color: '#e0a43a', marginTop: 8 }}>{status.message}</p>}
+      {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#d64545', marginTop: 6 }}>
         诊断：tela.exe {status.paths.tela_exe_found ? '已找到' : '未找到'}（{status.paths.tela_exe || '请设置 TELA_EXE_PATH'}）；模型目录 {status.paths.models_dir_found ? '正常' : '不存在'}（{status.paths.models_dir}）
       </p>}
-      {showLogs && <pre style={{ maxHeight: 220, overflow: 'auto', background: '#0b1120', padding: 10, borderRadius: 8, fontSize: 12, marginTop: 10 }}>{logs.join('\n') || '暂无后台日志'}</pre>}
+      {showLogs && <pre className="logBox">{logs.join('\n') || '暂无后台日志'}</pre>}
     </div>
 
     <section className="panel" style={{ marginBottom: 14 }}>
@@ -277,13 +277,13 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           {status?.online === false && <span className="hint">服务离线时提交会自动后台拉起 tela serve</span>}
         </div>
 
-        {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? '#12291f' : '#2b2112' }}>
+        {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? 'rgba(46, 139, 87, 0.12)' : 'rgba(217, 119, 6, 0.12)' }}>
           <strong style={{ color: preflight.ok ? '#7ce8a8' : '#ffd08a' }}>{preflight.ok ? '✅ 预检通过' : '⚠️ 预检发现问题'}</strong>
           <p style={{ fontSize: 13, margin: '6px 0' }}>{preflight.summary}</p>
           <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18 }}>
             {preflight.checks.map(c => <li key={c.key} style={{ color: c.ok ? '#b9e8c9' : '#ffb4b4' }}>{c.ok ? '✓' : '✗'} {c.label}：{c.detail}</li>)}
           </ul>
-          {preflight.warnings.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, color: '#ffd08a' }}>
+          {preflight.warnings.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, color: '#e0a43a' }}>
             {preflight.warnings.map((w, i) => <li key={i}>{w}</li>)}
           </ul>}
           {preflight.compiled_prompt_text && <details style={{ marginTop: 6 }}>

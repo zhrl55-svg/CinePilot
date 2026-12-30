@@ -44,6 +44,24 @@ export function App({
   const [script, setScript] = useState('');
   const [scriptType, setScriptType] = useState('lyrics');
   const [notice, setNotice] = useState('');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('cinepilot_theme') : null;
+    return saved === 'light' ? 'light' : 'dark';
+  });
+  const [fontScale, setFontScale] = useState<string>(() => {
+    const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('cinepilot_font_scale') : null;
+    return saved && ['0.85', '0.95', '1', '1.1', '1.2', '1.3'].includes(saved) ? saved : '1';
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem('cinepilot_theme', theme); } catch { /* storage unavailable */ }
+  }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--font-scale', fontScale);
+    try { localStorage.setItem('cinepilot_font_scale', fontScale); } catch { /* storage unavailable */ }
+  }, [fontScale]);
   const [busy, setBusy] = useState(false);
 
   const [models, setModels] = useState<ModelVersion[]>([]);
@@ -461,6 +479,24 @@ export function App({
           </div>
         </div>
         <div className="row">
+          <div className="appearanceBar">
+            <label>外观
+              <select aria-label="界面主题" value={theme} onChange={e => setTheme(e.target.value as 'dark' | 'light')}>
+                <option value="dark">🌙 暗色模式</option>
+                <option value="light">☀️ 浅色模式</option>
+              </select>
+            </label>
+            <label>字号
+              <select aria-label="界面字号" value={fontScale} onChange={e => setFontScale(e.target.value)}>
+                <option value="0.85">小（85%）</option>
+                <option value="0.95">紧凑（95%）</option>
+                <option value="1">标准（100%）</option>
+                <option value="1.1">大（110%）</option>
+                <option value="1.2">特大（120%）</option>
+                <option value="1.3">超大（130%）</option>
+              </select>
+            </label>
+          </div>
           <button onClick={() => setShowFeedback(true)}>💬 反馈</button>
           {project && <button onClick={() => setPage('projects')}>切换项目</button>}
           <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
@@ -507,7 +543,7 @@ export function App({
           <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
         </div>
 
-        {draftJob?.result && <div className="panel" style={{ marginTop: 16, background: '#152038' }}>
+        {draftJob?.result && <div className="panel" style={{ marginTop: 16 }}>
           <div className="row space"><h2>分镜草稿预览（任务 {draftJob.job_id.slice(0, 8)}）</h2><span className="tag">{draftJob.result.shots.length} 个镜头</span></div>
           <p className="hint">{draftJob.result.story_summary}</p>
           <div style={{ maxHeight: 260, overflow: 'auto' }}>
@@ -522,7 +558,7 @@ export function App({
 
         {jobHistory.length > 0 && <div style={{ marginTop: 18 }}>
           <h2>最近生成任务</h2>
-          {jobHistory.slice(0, 5).map(j => <div key={j.job_id} className="row space" style={{ padding: '6px 0', borderBottom: '1px solid #283654', fontSize: 12 }}>
+          {jobHistory.slice(0, 5).map(j => <div key={j.job_id} className="row space" style={{ padding: '6px 0', borderBottom: '1px solid var(--border-divider)', fontSize: 12 }}>
             <span>任务 {j.job_id.slice(0, 8)} · 状态 {j.status}{j.error ? ` · 失败原因：${j.error.message}` : j.result ? ` · ${j.result.shots.length} 个镜头` : ''}</span>
             {j.status === 'succeeded' && j.result && <button onClick={() => setDraftJob(j)}>查看/导入草稿</button>}
           </div>)}
@@ -549,9 +585,9 @@ export function App({
             <button disabled={!current || busy} onClick={duplicate}>复制</button>
             <button disabled={!current || busy} onClick={deleteShot}>删除</button>
           </div>
-          {current && <div className="panel" style={{ marginTop: 14, background: '#121a30' }}>
+          {current && <div className="panel insetBox" style={{ marginTop: 14 }}>
             <h2>历史版本（F011）</h2>
-            {revisions.length === 0 ? <p className="hint">暂无版本记录</p> : revisions.map(r => <div key={r.revision_no} className="row space" style={{ fontSize: 12, padding: '5px 0', borderBottom: '1px solid #283654' }}>
+            {revisions.length === 0 ? <p className="hint">暂无版本记录</p> : revisions.map(r => <div key={r.revision_no} className="row space" style={{ fontSize: 12, padding: '5px 0', borderBottom: '1px solid var(--border-divider)' }}>
               <span>#{r.revision_no} · {r.snapshot.action?.slice(0, 14) || ''}（{r.change_reason}）</span>
               <button disabled={busy || r.revision_no === current.version} onClick={() => void restoreRevision(r.revision_no)}>恢复此版本</button>
             </div>)}
@@ -619,7 +655,7 @@ export function App({
               <div className="row space"><strong>{cp.model_label}</strong><span className="tag">{STATUS_LABEL[cp.verification_status] || cp.verification_status}</span></div>
               <small className="hint">适配器：{cp.adapter_used || 'generic'} · 模板 {cp.template_version || 'v1'}</small>
               <pre className="output" style={{ marginTop: 8, maxHeight: 140 }}>{cp.positive_prompt}</pre>
-              {cp.warnings.length > 0 && <ul style={{ color: '#ffd08a', fontSize: 12, paddingLeft: 18 }}>{cp.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+              {cp.warnings.length > 0 && <ul style={{ color: '#e0a43a', fontSize: 12, paddingLeft: 18 }}>{cp.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
               <small className="hint">参数建议：{JSON.stringify(cp.suggested_parameters).slice(0, 260)}</small>
             </div>)}
           </section>
@@ -633,7 +669,7 @@ export function App({
           <div className="row space"><h2>能力证据：{evidenceModel.provider}/{evidenceModel.model_key}</h2><button onClick={() => setEvidenceModel(null)}>关闭</button></div>
           <p className="hint">文档链接：{evidenceModel.documentation_url || '未提供'}（能力值保持 null 表示未知/未核实，绝不当作 false）</p>
           {evidenceItems.length === 0 ? <p className="hint">暂无证据记录</p> : evidenceItems.map(e => <div key={e.id} className="assetCard" style={{ marginBottom: 8 }}>
-            <div className="row space"><strong>{e.capability_key}</strong><a href={e.source_url} target="_blank" rel="noreferrer" style={{ color: '#9db4ff', fontSize: 12 }}>{e.source_url}</a></div>
+            <div className="row space"><strong>{e.capability_key}</strong><a href={e.source_url} target="_blank" rel="noreferrer" style={{ color: 'var(--accent)', fontSize: 12 }}>{e.source_url}</a></div>
             <p style={{ margin: '6px 0 0', fontSize: 13 }}>{e.notes}</p>
           </div>)}
         </section>}
@@ -650,7 +686,7 @@ export function App({
           <button disabled={!project || busy} onClick={() => void download('csv')}>下载 CSV 分镜表</button>
           <button disabled={!project || busy} onClick={() => void download('md')}>下载 Markdown 制作单</button>
         </div>
-        <hr style={{ borderColor: '#283654', margin: '24px 0' }} />
+        <hr style={{ borderColor: 'var(--border-divider)', margin: '24px 0' }} />
         <h2>重新导入 JSON 制作包</h2>
         <input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
       </section>}
@@ -687,7 +723,7 @@ export function App({
 function ProjectEdit({ project, onSaved, onError, api }: { project: Project; onSaved: (p: Project) => void; onError: (e: unknown) => void; api: ReturnType<typeof createApi> }) {
   const [pname, setPname] = useState(project.name);
   const [pratio, setPratio] = useState(project.aspect_ratio);
-  return <div style={{ marginTop: 20, borderTop: '1px solid #283654', paddingTop: 14 }}>
+  return <div style={{ marginTop: 20, borderTop: '1px solid var(--border-divider)', paddingTop: 14 }}>
     <h2>修改当前项目：{project.name}</h2>
     <label className="field">名称<input value={pname} maxLength={80} onChange={e => setPname(e.target.value)} /></label>
     <label className="field">画幅<select value={pratio} onChange={e => setPratio(e.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option></select></label>

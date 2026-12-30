@@ -354,8 +354,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           {installs.map(i => <option key={i.install_dir} value={i.install_dir}>{i.install_dir}（{i.custom_nodes_count} 个插件包）</option>)}
         </select>
       </div>}
-      {status && !status.online && <p className="hint" style={{ color: '#ffd08a', marginTop: 8 }}>{status.message}</p>}
-      {showServerLogs && <pre style={{ maxHeight: 220, overflow: 'auto', background: '#0b1120', padding: 10, borderRadius: 8, fontSize: 12, marginTop: 10 }}>{serverLogs.join('\n') || '暂无后台日志'}</pre>}
+      {status && !status.online && <p className="hint" style={{ color: '#e0a43a', marginTop: 8 }}>{status.message}</p>}
+      {showServerLogs && <pre className="logBox">{serverLogs.join('\n') || '暂无后台日志'}</pre>}
     </div>
 
     <div className="grid two" style={{ marginBottom: 14 }}>
@@ -383,8 +383,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
               <button onClick={loadLocalDir}>列出目录文件</button>
             </div>
           </label>
-          {localFiles.length > 0 && <div style={{ maxHeight: 200, overflow: 'auto', border: '1px solid #283654', borderRadius: 8 }}>
-            {localFiles.map(f => <div key={f.full_path} className="row space" style={{ padding: '6px 10px', borderBottom: '1px solid #283654', fontSize: 12 }}>
+          {localFiles.length > 0 && <div style={{ maxHeight: 200, overflow: 'auto', border: '1px solid var(--border-divider)', borderRadius: 8 }}>
+            {localFiles.map(f => <div key={f.full_path} className="row space" style={{ padding: '6px 10px', borderBottom: '1px solid var(--border-divider)', fontSize: 12 }}>
               <span>{f.file_name} <small className="hint">({f.size_kb} KB)</small></span>
               <button disabled={busyLocal} onClick={() => void importFile(f.full_path)}>导入</button>
             </div>)}
@@ -399,7 +399,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
       <section className="panel">
         <h2>② 已导入的工作流模板（{templates.length}）</h2>
-        {presets.length > 0 && <div className="panel" style={{ background: '#10172b', marginBottom: 10 }}>
+        {presets.length > 0 && <div className="panel" style={{  }}>
           <div className="hint" style={{ marginBottom: 6 }}>内置本地预设模板（一键安装，无需手动找 JSON）：</div>
           <div className="row">
             {presets.map(p => <button key={p.preset_key} className="primary" disabled={busyLocal} title={p.note} onClick={() => void installPreset(p.preset_key)}>＋ {p.model_family === 'ltx25' ? 'LTX-2.5 本地文生视频' : p.name.slice(0, 18)}</button>)}
@@ -412,7 +412,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
               <span className="tag">{t.model_family}</span>
             </div>
             <div className="hint">{t.node_count} 节点 · 来源 {t.source_format === 'canvas' ? '画布（已转 API）' : 'API 格式'}</div>
-            {t.cloud_risk_nodes.length > 0 && <div style={{ color: '#ff9b9b', fontSize: 12, margin: '6px 0' }}>⚠️ 含 {t.cloud_risk_nodes.length} 个疑似云端计费节点（提交需二次确认）</div>}
+            {t.cloud_risk_nodes.length > 0 && <div style={{ color: '#e05252', fontSize: 12, margin: '6px 0' }}>⚠️ 含 {t.cloud_risk_nodes.length} 个疑似云端计费节点（提交需二次确认）</div>}
             <div className="row" style={{ marginTop: 6 }}>
               <button onClick={() => openTemplate(t)}>编辑映射 / 去生成</button>
               <button onClick={async () => { try { await api(`/comfyui/templates/${t.id}`, { method: 'DELETE' }); if (activeTpl?.id === t.id) setActiveTpl(null); await refreshAll(); } catch (e) { onNotice(String(e)); } }}>删除模板</button>
@@ -424,9 +424,9 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
     {activeTpl && <section className="panel" style={{ marginBottom: 14 }}>
       <div className="row space"><h2>③ 槽位映射与提交：{activeTpl.name}</h2><span className="hint">修改节点/字段后点「保存映射」</span></div>
-      {activeTpl.cloud_risk_nodes.length > 0 && <div className="panel" style={{ borderColor: '#d94f4f', background: '#331b22', marginBottom: 12 }}>
-        <strong style={{ color: '#ff9b9b' }}>⚠️ 检测到疑似云端 API 计费节点</strong>
-        <p style={{ color: '#ffd6d6', fontSize: 13, marginBottom: 0 }}>{activeTpl.cloud_risk_nodes.map(n => `节点 ${n.node_id}（${n.class_type}）`).join('；')}。提交时系统会要求你再次确认扣费风险，绝不静默执行。</p>
+      {activeTpl.cloud_risk_nodes.length > 0 && <div className="panel" style={{ borderColor: '#d94f4f', background: 'rgba(217, 79, 79, 0.12)', marginBottom: 12 }}>
+        <strong style={{ color: '#e05252' }}>⚠️ 检测到疑似云端 API 计费节点</strong>
+        <p style={{ color: '#9c2b2b', fontSize: 13, marginBottom: 0 }}>{activeTpl.cloud_risk_nodes.map(n => `节点 ${n.node_id}（${n.class_type}）`).join('；')}。提交时系统会要求你再次确认扣费风险，绝不静默执行。</p>
       </div>}
 
       <div className="grid two">
@@ -447,30 +447,30 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         <button onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
         <button className="primary" disabled={preflightBusy || !status?.online} onClick={() => void runPreflight()}>{preflightBusy ? '预检中…' : '🔍 运行前预检（查节点与模型文件）'}</button>
       </div>
-      {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? '#12291f' : '#2b2112' }}>
+      {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? 'rgba(46, 139, 87, 0.12)' : 'rgba(217, 119, 6, 0.12)' }}>
         <strong style={{ color: preflight.ok ? '#7ce8a8' : '#ffd08a' }}>{preflight.ok ? '✅ 预检通过' : '⚠️ 预检发现问题'}（检查 {preflight.checked_node_count} 个节点）</strong>
         <p style={{ fontSize: 13, margin: '6px 0' }}>{preflight.summary}</p>
         {preflight.missing_node_types.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18 }}>
-          {Array.from(new Set(preflight.missing_node_types.map(m => m.class_type))).map(ct => <li key={ct} style={{ color: '#ffb4b4' }}>缺失节点类型：<code>{ct}</code>（需在 ComfyUI 安装对应插件包）</li>)}
+          {Array.from(new Set(preflight.missing_node_types.map(m => m.class_type))).map(ct => <li key={ct} style={{ color: '#d64545' }}>缺失节点类型：<code>{ct}</code>（需在 ComfyUI 安装对应插件包）</li>)}
         </ul>}
         {preflight.invalid_combo_values.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, maxHeight: 150, overflow: 'auto' }}>
-          {preflight.invalid_combo_values.map(c => <li key={`${c.node_id}.${c.field}`} style={{ color: '#ffd08a' }}>节点 {c.node_id}（{c.class_type}）的 <code>{c.field}</code> 值「{c.value}」在本机找不到（当前可用 {c.choices_count} 项，例如：{c.sample_choices.slice(0, 2).join('、')}）</li>)}
+          {preflight.invalid_combo_values.map(c => <li key={`${c.node_id}.${c.field}`} style={{ color: '#e0a43a' }}>节点 {c.node_id}（{c.class_type}）的 <code>{c.field}</code> 值「{c.value}」在本机找不到（当前可用 {c.choices_count} 项，例如：{c.sample_choices.slice(0, 2).join('、')}）</li>)}
         </ul>}
       </div>}
-      {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: '#10172b' }}>
+      {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: 'var(--bg-inset)' }}>
         <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。若是图生视频，可选择一张本机图片上传到 ComfyUI 作为首帧：</div>
         <div className="row" style={{ marginTop: 6 }}>
           <input aria-label="首帧图片路径" style={{ flex: 1, minWidth: 220 }} placeholder="例如 D:/图片/first_frame.png" value={firstFramePath} onChange={e => setFirstFramePath(e.target.value)} />
           <button disabled={uploadingImage || !status?.online} onClick={() => void uploadFirstFrame()}>{uploadingImage ? '上传中…' : '上传到 ComfyUI'}</button>
         </div>
-        {uploadedImageRef && <div className="hint" style={{ marginTop: 4, color: '#7ce8a8' }}>已就绪首帧：{uploadedImageRef}</div>}
+        {uploadedImageRef && <div className="hint" style={{ marginTop: 4, color: '#1f8a4c' }}>已就绪首帧：{uploadedImageRef}</div>}
       </div>}
 
-      <hr style={{ borderColor: '#283654', margin: '18px 0' }} />
+      <hr style={{ borderColor: 'var(--border-divider)', margin: '18px 0' }} />
       <h2>④ 选择镜头并提交本地生成</h2>
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}</select></label>
-        <div className="panel" style={{ background: '#10172b' }}><span className="hint">将注入的正向提示词预览：</span><p style={{ margin: '6px 0 0' }}>{currentShot?.action}</p></div>
+        <div className="panel" style={{ background: 'var(--bg-inset)' }}><span className="hint">将注入的正向提示词预览：</span><p style={{ margin: '6px 0 0' }}>{currentShot?.action}</p></div>
         <div className="grid two" style={{ marginTop: 10 }}>
           <label className="field">覆盖宽度（留空按镜头/模板默认）<input type="number" value={overrideWidth} onChange={e => setOverrideWidth(e.target.value)} placeholder="如 1344 或 768" /></label>
           <label className="field">覆盖高度（留空自动按画幅）<input type="number" value={overrideHeight} onChange={e => setOverrideHeight(e.target.value)} placeholder="如 768 或 1344" /></label>
@@ -490,7 +490,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           <span className="tag">{{ succeeded: '已完成', failed: '失败', running: '运行中', queued: '排队中', cancelled: '已取消' }[j.status] || j.status}</span>
         </div>
         <div className="hint">任务 ID：{j.id.slice(0, 8)} · PromptID：{j.prompt_id?.slice(0, 8) || '未提交'} · 镜头 {j.shot_id.slice(0, 8)}</div>
-        {j.error_message && <div style={{ color: '#ff9b9b', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
+        {j.error_message && <div style={{ color: '#e05252', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
         {['queued', 'running'].includes(j.status) && <div className="row" style={{ marginTop: 8 }}><button onClick={() => void cancelJob(j.id)}>取消任务</button></div>}
         {j.result_files.length > 0 && <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           {j.result_files.map((f, i) => <div key={i} style={{ maxWidth: 360 }}>
