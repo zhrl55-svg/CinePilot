@@ -1,0 +1,260 @@
+"""Local ComfyUI integration API routes (F012)."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.errors import ApiError
+from app.db.base import get_db
+from app.db.models import ComfyJob, ComfyWorkflowTemplate, Shot
+from app.services.comfyui import (
+    cancel_job,
+    compute_frames_for_model,
+    fetch_object_info_safe,
+    get_status,
+    job_to_dict,
+    prepare_submission,
+    refresh_job_status,
+    save_template_from_json,
+    submit_job,
+    template_to_dict,
+    update_template_mapping,
+)
+
+router = APIRouter(prefix="/api/v1")
+
+
+
+
+class TemplateImportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=120)
+    model_family: str = Field(default="custom", max_length=60)
+    workflow: dict[str, Any]
+    slot_mapping: dict[str, Any] | None = None
+    comfyui_base_url: str | None = None
+
+
+class LocalFileImportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_path: str = Field(min_length=1, max_length=600)
+    name: str | None = Field(default=None, max_length=120)
+    model_family: str = Field(default="auto", max_length=60)
+    comfyui_base_url: str | None = None
+
+
+class TemplateMappingUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slot_mapping: dict[str, Any]
+    name: str | None = Field(default=None, max_length=120)
+
+
+class ComfySubmitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: str
+    shot_id: str
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    confirm_cloud_risk: bool = False
+    confirm_local_gpu: bool = False
+    comfyui_base_url: str | None = None
+
+
+@router.get("/comfyui/status")
+def comfyui_status(comfyui_base_url: str | None = Query(default=None)):
+    st = get_status(comfyui_base_url)
+    obj_keys_count = 0
+    if st["online"]:
+        info = fetch_object_info_safe(st["base_url"])
+        obj_keys_count = len(info)
+    st["registered_node_types"] = obj_keys_count
+    return st
+
+
+@router.get("/comfyui/local-workflows")
+def list_local_workflows(directory: str | None = Query(default=None, max_length=400)):
+    """Optional convenience: list .json workflow files inside a user-specified local directory (read-only)."""
+    dirs_to_try = []
+    if directory:
+        dirs_to_try.append(Path(directory))
+    dirs_to_try.append(Path("workflows"))
+    out = []
+    for d in dirs_to_try:
+        if d.is_dir():
+            for f in sorted(d.glob("*.json"))[:200]:
+                out.append({"file_name": f.name, "full_path": str(f.resolve()), "size_kb": round(f.stat().st_size / 1024, 1)})
+            return {"directory": str(d.resolve()), "files": out}
+    return {"directory": str(dirs_to_try[0].resolve()), "files": [], "hint": "传入 ?directory= 指定你本地 ComfyUI 工作流文件夹路径（例如 D:/Comfy-Desktop/工作流）即可列出文件"}
+
+
+@router.post("/comfyui/workflows/import-local-file", status_code=201)
+def import_local_workflow_file(payload: LocalFileImportBody, db: Session = Depends(get_db)):
+    import json
+    p = Path(payload.file_path).expanduser().resolve()
+    if not p.is_file() or p.suffix.lower() != ".json":
+        raise ApiError(422, "VALIDATION_ERROR", f"文件不存在或不是 .json 文件：{p}")
+    if p.stat().st_size > 5 * 1024 * 1024:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", "工作流 JSON 文件超过 5MB 上限")
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ApiError(422, "VALIDATION_ERROR", f"JSON 解析失败：{exc}") from exc
+
+    family = payload.model_family
+    if family == "auto":
+        fn = p.name.lower()
+        content_types = " ".join(str(n.get("type", n.get("class_type", ""))) for n in (raw.get("nodes") or raw.values()) if isinstance(n, dict)).lower()
+        if "ltx" in fn or "ltx" in content_types:
+            family = "ltx23"
+        elif "h3" in fn or "minimax" in fn or "minimax" in content_types:
+            family = "minimax_h3"
+        else:
+            family = "custom"
+    t, meta = save_template_from_json(db, payload.name or p.stem, raw, family, base_url=payload.comfyui_base_url)
+    return {"template": template_to_dict(t), **meta, "imported_from": str(p)}
+
+
+@router.get("/comfyui/templates")
+def list_comfy_templates(model_family: str | None = Query(default=None), db: Session = Depends(get_db)):
+    q = select(ComfyWorkflowTemplate).order_by(ComfyWorkflowTemplate.created_at.desc())
+    if model_family:
+        q = q.where(ComfyWorkflowTemplate.model_family == model_family)
+    rows = db.scalars(q).all()
+    return {"items": [template_to_dict(r) for r in rows]}
+
+
+@router.get("/comfyui/templates/{template_id}")
+def get_comfy_template(template_id: str, db: Session = Depends(get_db)):
+    t = db.get(ComfyWorkflowTemplate, template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    return template_to_dict(t)
+
+
+@router.post("/comfyui/templates/import", status_code=201)
+def import_comfy_template(payload: TemplateImportBody, db: Session = Depends(get_db)):
+    try:
+        t, meta = save_template_from_json(db, payload.name, payload.workflow, payload.model_family, payload.slot_mapping, base_url=payload.comfyui_base_url)
+    except ValueError as exc:
+        raise ApiError(422, "VALIDATION_ERROR", str(exc)) from exc
+    return {"template": template_to_dict(t), **meta}
+
+
+@router.patch("/comfyui/templates/{template_id}")
+def patch_comfy_template(template_id: str, payload: TemplateMappingUpdate, db: Session = Depends(get_db)):
+    t = db.get(ComfyWorkflowTemplate, template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    t = update_template_mapping(db, t, payload.slot_mapping, payload.name)
+    return template_to_dict(t)
+
+
+@router.delete("/comfyui/templates/{template_id}", status_code=204)
+def delete_comfy_template(template_id: str, db: Session = Depends(get_db)):
+    t = db.get(ComfyWorkflowTemplate, template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    db.delete(t)
+    db.commit()
+    return None
+
+
+class ComfyPreviewBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: str
+    shot_id: str
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.post("/comfyui/preview")
+def preview_comfy_workflow(payload: ComfyPreviewBody, db: Session = Depends(get_db)):
+    """Dry preview of what would be sent to ComfyUI (never submits)."""
+    t = db.get(ComfyWorkflowTemplate, payload.template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    s = db.get(Shot, payload.shot_id)
+    if not s:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    wf, pos = prepare_submission(db, t, s, payload.overrides)
+    return {
+        "would_send_node_count": len(wf), "compiled_prompt_text": pos,
+        "preview_prompt_keys": sorted(wf.keys())[:10],
+        "injected_slots": t.slot_mapping,
+        "computed_length_frames_hint": compute_frames_for_model(s.duration_ms, t.model_family),
+    }
+
+
+@router.post("/comfyui/jobs", status_code=201)
+def create_comfy_job(payload: ComfySubmitBody, db: Session = Depends(get_db)):
+    """Explicit user-confirmed submission to local ComfyUI."""
+    if not payload.confirm_local_gpu:
+        raise ApiError(400, "CONFIRMATION_REQUIRED", "提交到本地 ComfyUI 会占用本机 GPU 资源，请在前端勾选确认后再提交")
+    t = db.get(ComfyWorkflowTemplate, payload.template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    s = db.get(Shot, payload.shot_id)
+    if not s:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    overrides = dict(payload.overrides or {})
+    overrides["confirm_cloud_risk"] = payload.confirm_cloud_risk
+    job = submit_job(db, t, s, overrides, base_url=payload.comfyui_base_url)
+    return job_to_dict(job)
+
+
+@router.get("/comfyui/jobs")
+def list_comfy_jobs(project_id: str | None = Query(default=None), shot_id: str | None = Query(default=None), db: Session = Depends(get_db)):
+    q = select(ComfyJob).order_by(ComfyJob.created_at.desc()).limit(100)
+    if project_id:
+        q = q.where(ComfyJob.project_id == project_id)
+    if shot_id:
+        q = q.where(ComfyJob.shot_id == shot_id)
+    rows = db.scalars(q).all()
+    # Refresh active ones best-effort (only if online; catch quickly)
+    out = []
+    for r in rows:
+        if r.status in ("queued", "running"):
+            try:
+                r = refresh_job_status(db, r)
+            except Exception:
+                pass
+        out.append(job_to_dict(r))
+    return {"items": out}
+
+
+@router.get("/comfyui/jobs/{job_id}")
+def get_comfy_job(job_id: str, db: Session = Depends(get_db)):
+    j = db.get(ComfyJob, job_id)
+    if not j:
+        raise ApiError(404, "NOT_FOUND", "ComfyUI 生成记录不存在")
+    j = refresh_job_status(db, j)
+    return job_to_dict(j)
+
+
+@router.post("/comfyui/jobs/{job_id}/cancel")
+def cancel_comfy_job(job_id: str, db: Session = Depends(get_db)):
+    j = db.get(ComfyJob, job_id)
+    if not j:
+        raise ApiError(404, "NOT_FOUND", "ComfyUI 生成记录不存在")
+    return job_to_dict(cancel_job(db, j))
+
+
+@router.get("/comfyui/jobs/{job_id}/files/{filename}")
+def serve_comfy_result_file(job_id: str, filename: str, db: Session = Depends(get_db)):
+    """Serve a downloaded result file by basename (guards against path traversal)."""
+    import os
+    safe = os.path.basename(filename)
+    j = db.get(ComfyJob, job_id)
+    if not j:
+        raise ApiError(404, "NOT_FOUND", "生成记录不存在")
+    matches = [f for f in (j.result_files or []) if f.get("filename") == safe and f.get("local_path")]
+    if not matches:
+        raise ApiError(404, "NOT_FOUND", "结果文件不存在")
+    p = Path(matches[0]["local_path"])
+    if not p.is_file():
+        raise ApiError(404, "NOT_FOUND", "本地结果文件已被移动或删除")
+    return FileResponse(str(p), media_type=matches[0].get("media_type", "application/octet-stream"), filename=safe)

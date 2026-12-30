@@ -4,11 +4,13 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
+from app.api.comfy_routes import router as comfy_router
 from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
 from app.db.base import SessionLocal
+from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
 from app.settings import settings
 
@@ -18,6 +20,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
     try:
         with SessionLocal() as db:
             ensure_seed_models(db)
+            ensure_local_model_seeds(db)
     except (OperationalError, ProgrammingError):
         # Database not yet migrated (alembic upgrade head still pending): skip seed without blocking startup.
         pass
@@ -36,3 +39,4 @@ app.add_middleware(
 register_error_handlers(app)
 app.include_router(router)
 app.include_router(extra_router)
+app.include_router(comfy_router)

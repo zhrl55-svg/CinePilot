@@ -200,3 +200,35 @@ class UserFeedback(Base):
     content: Mapped[str] = mapped_column(Text)
     contact: Mapped[str] = mapped_column(String(120), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ComfyWorkflowTemplate(Base):
+    __tablename__ = "comfy_workflow_templates"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(120))
+    model_family: Mapped[str] = mapped_column(String(60), default="custom")  # minimax_h3 / ltx23 / custom
+    source_format: Mapped[str] = mapped_column(String(20), default="api")  # api / canvas
+    workflow_json: Mapped[dict] = mapped_column("workflow_json", JSON, default=dict)  # API-format canonical graph
+    slot_mapping: Mapped[dict] = mapped_column("slot_mapping", JSON, default=dict)  # prompt -> {node_id, field}, width, height, length, seed, negative_prompt
+    cloud_risk_nodes: Mapped[list] = mapped_column(JSON, default=list)
+    is_preset: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class ComfyJob(Base):
+    __tablename__ = "comfy_jobs"
+    __table_args__ = (Index("ix_comfy_jobs_project_status", "project_id", "status"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), index=True)
+    template_id: Mapped[str | None] = mapped_column(ForeignKey("comfy_workflow_templates.id", ondelete="SET NULL"), nullable=True)
+    prompt_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued/running/succeeded/failed/cancelled
+    submitted_workflow: Mapped[dict] = mapped_column(JSON, default=dict)
+    compiled_prompt_text: Mapped[str] = mapped_column(Text, default="")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_files: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, local_path, media_type, kind}]
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

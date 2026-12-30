@@ -142,3 +142,13 @@
 - JSON导出符合 SCHEMA；CSV 可正确打开中文且避免公式注入。
 
 - P2 安全扩展：`POST /api/v1/generation/preview` 仅做离线 dry-run 请求预览（不发送网络请求、不写编译历史）；应用内试用反馈：`POST/GET /api/v1/feedback` 与 `GET /api/v1/feedback/export`。
+
+## 5. 本地 ComfyUI 扩展接口（`/api/v1/comfyui`，F012 已实现）
+- `GET /comfyui/status`：健康检查（`/system_stats` + `/queue`），离线时返回 `online: false` 与中文提示而不报错。
+- `GET /comfyui/local-workflows?directory=...`：只读列出本地目录 `.json` 文件供一键导入。
+- `POST /comfyui/workflows/import-local-file`（`{file_path, model_family, name?}`）与 `POST /comfyui/templates/import`（`{name, model_family, workflow, slot_mapping?}`）：导入画布或 API JSON，自动转 API 格式、探测槽位并返回 `slots` / `auto_mapping` / `cloud_risk_nodes`。
+- `GET /comfyui/templates`、`GET/PATCH/DELETE /comfyui/templates/{id}`：模板查询、更新槽位映射、删除模板（删除模板不影响既有任务记录，`template_id` 置空）。
+- `POST /comfyui/preview`：离线预览映射后的参数，不提交任务。
+- `POST /comfyui/jobs`：提交生成（强制要求 `confirm_local_gpu: true`；含云端计费节点时还需 `confirm_cloud_risk: true`，否则 409 `CLOUD_NODE_RISK`）。
+- `GET /comfyui/jobs`、`GET /comfyui/jobs/{id}`：查询任务与轮询同步状态（完成时自动下载结果到 `COMFYUI_OUTPUT_DIR/<project_id>/<job_id>/`）。
+- `POST /comfyui/jobs/{id}/cancel`：取消队列项并中断执行；`GET /comfyui/jobs/{id}/files/{filename}`：本地结果文件下载/播放（basename 白名单防路径穿越）。

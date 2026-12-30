@@ -28,9 +28,9 @@ def test_alembic_upgrade_downgrade_upgrade_clean_db(tmp_path, monkeypatch):
     eng = sa.create_engine(url)
     with eng.connect() as conn:
         names = set(sa.inspect(conn).get_table_names())
-        assert {"projects", "shots", "characters", "scenes", "shot_characters", "model_versions", "compiled_prompts", "script_revisions", "shot_revisions", "ai_jobs", "model_capability_evidence", "user_feedback"} <= names
+        assert {"projects", "shots", "characters", "scenes", "shot_characters", "model_versions", "compiled_prompts", "script_revisions", "shot_revisions", "ai_jobs", "model_capability_evidence", "user_feedback", "comfy_workflow_templates", "comfy_jobs"} <= names
         ver = conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar()
-        assert ver == "0004"
+        assert ver == "0005"
 
     command.downgrade(_cfg(url), "0001")
     with eng.connect() as conn:
@@ -69,5 +69,5 @@ def test_alembic_0001_metadata_create_all_then_0002_idempotent(tmp_path, monkeyp
         cols = {c["name"] for c in sa.inspect(conn).get_columns("shots")}
         assert {"scene_id", "created_at", "updated_at"} <= cols
         ver = conn.execute(sa.text("SELECT version_num FROM alembic_version")).scalar()
-        assert ver == "0004"
+        assert ver == "0005"
     eng.dispose()

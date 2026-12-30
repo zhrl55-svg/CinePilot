@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createApi } from './api';
+import { ComfyPanel } from './ComfyPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
 
 const PAGES: { key: Page; label: string; icon: string }[] = [
@@ -8,6 +9,7 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'storyboard', label: '分镜编辑器', icon: '▤' },
   { key: 'assets', label: '角色与场景', icon: '♧' },
   { key: 'models', label: '模型适配', icon: '◈' },
+  { key: 'comfyui', label: '本地 ComfyUI', icon: '🎬' },
   { key: 'export', label: '导出中心', icon: '⇩' },
 ];
 
@@ -634,6 +636,8 @@ export function App({
           </div>)}
         </section>}
       </div>}
+
+      {page === 'comfyui' && <ComfyPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
 
       {page === 'export' && <section className="panel">
         <h2>⇩ 导出中心（正式 ExportBundle v1.0.0）</h2>

@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
     storyboard_inline_jobs: bool = True  # run jobs inline after 202 enqueue; false keeps them queued until POST /jobs/{id}/run
 
+    # Local ComfyUI connection (F012) — never auto-submits; explicit user click required.
+    comfyui_base_url: str = "http://127.0.0.1:8188"
+    comfyui_timeout_s: float = 10.0
+    comfyui_output_dir: str = "data/comfyui_outputs"
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

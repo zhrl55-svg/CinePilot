@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from app.db import models  # noqa: F401
 from app.db.base import Base, get_db
 from app.main import app
+from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
 
 
@@ -24,6 +25,7 @@ def db_session_factory(tmp_path):
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     with factory() as s:
         ensure_seed_models(s)
+        ensure_local_model_seeds(s)
     yield factory
     engine.dispose()
 

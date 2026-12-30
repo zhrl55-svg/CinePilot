@@ -145,3 +145,41 @@ cd backend
 ## 开源许可证
 
 本项目采用 [MIT License](LICENSE) 开源。
+
+
+## 在 ComfyUI 中使用 CinePilot（本地自动跑生成 · F012）
+
+CinePilot 现在可以把分镜直接提交给**你本机运行的 ComfyUI** 跑视频生成，并自动把生成的视频/图片下载回 CinePilot 关联到对应镜头。**只连本地/内网 ComfyUI（默认 `http://127.0.0.1:8188`），绝不自动提交、绝不静默调用云端计费节点。**
+
+### 第一步：启动你本机的 ComfyUI
+- 你的机器上安装的是 ComfyUI Desktop，安装目录在 `D:\Comfy-Desktop\ComfyUI-Installs\` 下。直接打开 **ComfyUI Desktop 应用** 启动服务（默认监听 `127.0.0.1:8188`）。
+- 启动后进入 CinePilot 左侧导航「🎬 本地 ComfyUI」，点「刷新状态」，右上角徽标变绿显示「● 在线」并能看到你的显卡和空闲显存。
+
+### 第二步：导入你的工作流（画布 JSON 直接导，无需手动 Save API Format）
+CinePilot 的连接器**同时支持 ComfyUI 普通画布格式（含 `nodes`/`links`）和 API 格式**——它会在后端自动解析连线、对齐 `widgets_values` 并转换成 ComfyUI 能执行的 API 格式。
+1. 在「本地 ComfyUI」页面左侧，「ComfyUI 工作流目录」默认已填你的本机目录 `D:/Comfy-Desktop/工作流`，点击「列出目录文件」。
+2. 找到你想用的工作流点「导入」：
+   - **MiniMax H3**：例如 `video_minimax_h3_i2v_fast.json`（图生视频，`MiniMaxH3ImageToVideo` 节点）、`H3_Turbo_Stable_4V4A.json`（`MiniMaxH3AudioConditioningT8` 音频条件节点）、`video_h3_i2v_4in1_fast.json` 等。导入时会自动识别提示词 `prompt`、宽高、帧数 `length`（包括通过上游 `ComfyMathExpression`/`PrimitiveFloat` 连线的 `length`，CinePilot 注入时会自动断链写死为显式帧数值）、随机种子 `seed`。
+   - **LTX-2.3**：例如 `ltx2.3.json`（`EmptyLTXVLatentVideo` 的 `width`/`height`/`length` 和 `CLIPTextEncode` 的 `text` 会自动映射）。
+   - 也可以在「粘贴 JSON 文本」里粘贴你在 ComfyUI 里「Save (API Format)」导出的 JSON。
+3. 导入后下方「③ 槽位映射与提交」会显示自动识别的映射。你可以在下拉里手动修改每个槽位对应哪个节点的哪个字段，改完点「保存映射设置」。
+
+**关于帧数与时长换算：**
+- `MiniMax H3`（模型系列选 `minimax_h3`）：按官方 Comfy 教程的 **24fps、17k+5 帧网格**自动把镜头毫秒数换算成帧数（例如 5 秒镜头自动换算为 **124 帧**，官方原生推荐画布 1344×768，训练区间约 124~362 帧）。
+- `LTX-2.3`（模型系列选 `ltx23`）：按 LTX 通用 **24fps、8n+1 帧网格**换算（例如 5 秒换算为 **121 帧**）。
+- 你也可以在提交前手动填写「覆盖宽度 / 覆盖高度 / 覆盖帧数 length / 覆盖种子 seed」覆盖自动值。
+
+### 第三步：选择镜头并提交生成
+1. 先在 CinePilot 里打开一个项目，确认里面有镜头（没有可去「分镜编辑器」添加或 AI 生成）。
+2. 在「④ 选择镜头并提交本地生成」选择目标镜头，下方预览将注入的正向提示词（默认取镜头 `action` 描述）。
+3. 点击「提交到 ComfyUI 生成（本地）」，前端会弹出确认框提醒将占用本机 GPU。
+4. **⚠️ 云端计费红线提示**：如果你的工作流里包含 `ComfyCloud*`、`MinimaxTextToVideoNode`、`MinimaxHailuo*`、`LtxApi*` 等**云端 API 节点**（调用它们会扣 Comfy 账户或厂商 API 余额，不是在本地免费跑！），CinePilot 会：
+   - 在模板卡片和映射区显示红框警告；
+   - 提交时弹出专门的高危扣费确认框（写明具体节点名）；
+   - 后端强制校验，不确认时返回 `409 CLOUD_NODE_RISK` 拒绝提交。
+   - 想纯本地免费跑，请在 ComfyUI 里使用原生开放权重节点（如 `MiniMaxH3ImageToVideo`、`MiniMaxH3*`、`EmptyLTXVLatentVideo`）而不是名字带 `Cloud` / `Api` 的节点。
+5. 任务提交后页面每 4 秒自动轮询进度；生成完成后会自动把 mp4 / 图片从 ComfyUI 下载到本地目录 `data/comfyui_outputs/<项目ID>/<任务ID>/`（从 `backend/` 目录启动后端时即 `backend/data/comfyui_outputs/...`），并在「本地生成记录」里内嵌播放器直接播放、显示本地保存路径。支持中途「取消任务」（调用 ComfyUI `/queue` 删除与 `/interrupt`）。
+
+### 本地模型注册表（local_generation）
+- `minimax_local/minimax-h3` 与 `ltxv_local/ltx-2.3` 的 `support_level` 为 `local_generation`（区别于之前的 `prompt_export`），附官方 Comfy 教程 URL 证据。
+- 不确定的能力参数仍为 `null`；LTX-2.3 的 `reference_images` 因为用户通用参考图直传参数未确认而保持 `null`（ID-LoRA / 多参考图工作流可通过导入你自己的模板并映射 `LoadImage` 字段使用）。
