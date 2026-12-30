@@ -78,9 +78,29 @@ class MockLLMProvider:
             target_count = max(1, min(100, int(m.group(1))))
 
         from app.services.mv_storyboard import build_mv_storyboard
-        mv_draft = build_mv_storyboard(body, target_count)
+        from app.services.script_storyboard import build_script_storyboard
+
+        # Prefer narrative script/dialogue planner when dialogue or multi-scene screenplay structure is present
+        if "【" in user_prompt or "视觉圣经" in user_prompt:
+            # Clean context sections from body before passing to heuristic parsers
+            body_main = body.split("原始剧本：\n")[-1].strip() if "原始剧本：\n" in body else body
+        else:
+            body_main = body
+
+        has_dlg_or_scene = bool(re.search(r"[一-龥]{2,4}(?:说|道|问|答|喊|开口)?[:：]", body_main)) or bool(re.search(r"第[一二三四五六七八九十0-9]+[场幕]|内景|外景", body_main))
+        if has_dlg_or_scene:
+            sc_draft = build_script_storyboard(body_main, target_count)
+            if sc_draft is not None:
+                return json.dumps(sc_draft, ensure_ascii=False)
+
+        mv_draft = build_mv_storyboard(body_main, target_count)
         if mv_draft is not None:
             return json.dumps(mv_draft, ensure_ascii=False)
+
+        # Also fall back to script planner for non-lyric prose with multiple actions
+        sc_draft = build_script_storyboard(body_main, target_count)
+        if sc_draft is not None:
+            return json.dumps(sc_draft, ensure_ascii=False)
 
         sentences = [s.strip() for s in re.split(r"[\n。！？!?；;]+", body) if len(s.strip()) >= 1]
         if not sentences:
@@ -131,44 +151,72 @@ class OpenAICompatibleProvider:
         self.api_key = api_key
         self.model = model
 
-    def complete(self, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None) -> str:
-        payload = {
-            "model": self.model,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
+    def _send_chat(self, payload: dict, timeout_s: float | None) -> dict:
         req = urllib.request.Request(
             self.base_url + "/chat/completions",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {self.api_key}"},
             method="POST",
         )
+        with urllib.request.urlopen(req, timeout=timeout_s or settings.llm_timeout_s) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def complete(self, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None) -> str:
+        payload: dict = {
+            "model": self.model,
+            "temperature": 0.35,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s or settings.llm_timeout_s) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
+            for _ in range(3):
+                try:
+                    body = self._send_chat(payload, timeout_s)
+                    break
+                except urllib.error.HTTPError as exc:
+                    err_body = exc.read().decode("utf-8", "replace")[:500]
+                    low = err_body.lower()
+                    # Local servers (Ollama/LM Studio/llama.cpp) or reasoning-only models may reject response_format or temperature
+                    if exc.code == 400 and (
+                        "response_format" in payload and ("response_format" in low or "json_object" in low or "grammar" in low)
+                    ):
+                        payload.pop("response_format", None)
+                        continue
+                    if exc.code == 400 and "temperature" in low and "temperature" in payload:
+                        payload.pop("temperature", None)
+                        continue
+                    detail = redact_secret(err_body, [self.api_key]).replace("\n", " ")[:300]
+                    raise LLMError(f"LLM API 返回 HTTP {exc.code}：{detail}") from exc
+            else:  # pragma: no cover - defensive fallback after max degradations
+                raise LLMError("LLM 请求参数不被服务端接受（已尝试降级 response_format / temperature）")
             return body["choices"][0]["message"]["content"]
         except TimeoutError as exc:
-            raise LLMTimeoutError("LLM 请求超时") from exc
+            raise LLMTimeoutError("LLM 请求超时（模型推理较慢或网络不通，可调大 LLM_TIMEOUT_S）") from exc
         except urllib.error.URLError as exc:
-            reason = redact_secret(str(exc.reason))
+            reason = redact_secret(str(exc.reason), [self.api_key])
             if "timed out" in reason.lower():
                 raise LLMTimeoutError("LLM 请求超时") from exc
-            raise LLMError(f"LLM 网络错误：{reason}") from exc
+            raise LLMError(f"LLM 网络连接失败（{self.base_url}）：{reason}") from exc
+        except LLMError:
+            raise
         except (KeyError, IndexError, ValueError, TypeError) as exc:
             raise LLMResponseError(f"LLM 返回响应结构无法解析：{type(exc).__name__}") from exc
         except Exception as exc:  # Never leak raw exception strings that might contain API keys
             raise LLMError(f"LLM 请求异常：{redact_secret(str(exc), [self.api_key])}") from exc
 
 
-def get_llm_provider(name: str | None = None) -> LLMProvider:
-    provider_name = (name or settings.llm_provider or "mock").lower()
+def get_llm_provider(name: str | None = None, *, override: dict | None = None) -> LLMProvider:
+    eff = get_effective_llm_settings()
+    if override:
+        eff = {**eff, **{k: v for k, v in override.items() if v is not None}}
+    provider_name = (name or eff["provider"] or "mock").lower()
     if provider_name == "mock":
         return MockLLMProvider()
     if provider_name == "openai_compatible":
-        return OpenAICompatibleProvider(settings.llm_base_url, settings.llm_api_key, settings.llm_model)
+        return OpenAICompatibleProvider(eff["base_url"], eff["api_key"], eff["model"])
     raise LLMConfigError(f"不支持的 LLM Provider：{provider_name}")
 
 
@@ -185,3 +233,41 @@ def call_with_retry(provider: LLMProvider, system_prompt: str, user_prompt: str,
             continue
     assert last_err is not None
     raise last_err
+
+
+LLM_CONFIG_FILENAME = "llm_config.json"
+
+
+def _llm_config_path():
+    from pathlib import Path
+    return Path(__file__).resolve().parents[2] / "data" / LLM_CONFIG_FILENAME
+
+
+def load_saved_llm_config() -> dict:
+    p = _llm_config_path()
+    if p.is_file():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+    return {}
+
+
+def get_effective_llm_settings() -> dict:
+    saved = load_saved_llm_config()
+    return {
+        "provider": str(saved.get("provider") or settings.llm_provider or "mock"),
+        "base_url": str(saved.get("base_url") if saved.get("base_url") is not None else settings.llm_base_url),
+        "api_key": str(saved.get("api_key") if saved.get("api_key") is not None else settings.llm_api_key),
+        "model": str(saved.get("model") if saved.get("model") is not None else settings.llm_model),
+        "timeout_s": float(saved.get("timeout_s") or settings.llm_timeout_s or 30),
+    }
+
+
+def save_llm_config(cfg: dict) -> None:
+    import os
+    p = _llm_config_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)

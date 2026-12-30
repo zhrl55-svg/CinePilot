@@ -94,10 +94,16 @@ CI 配置位于 `.github/workflows/ci.yml`（后端 ruff+pytest，前端 build+v
 - 镜头版本历史：`GET /shots/{id}/revisions`、`POST /shots/{id}/revisions/{revision_no}/restore`（带 `expected_version` 乐观锁，恢复生成新的递增版本号，不覆写历史）
 - 能力证据：`GET/POST /model-versions/{id}/evidence`
 
-## LLM 配置与费用边界
-- **默认 `LLM_PROVIDER=mock`**：纯本地确定性分词与场景分桶模拟，不发起任何网络请求、不产生费用。
-- 启用真实 LLM 需显式在环境变量或 `.env` 配置 `LLM_PROVIDER=openai_compatible` 及 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，系统才会向该端点发送请求（可能产生第三方 API 费用，请自行确认额度）。日志与错误信息会对 API Key 做 `***REDACTED***` 脱敏。
-- 分镜生成先校验 JSON Schema 再落库：畸形 JSON / 超时会按 `LLM_MAX_RETRIES` 自动重试，最终失败仅把任务标记为 `failed` 并返回结构化错误，**绝不覆盖项目原有分镜**。
+## LLM 配置与费用边界（含界面一键配置与复杂剧本理解）
+- **界面一键配置（推荐）**：在「AI 导演 / 剧本」页顶部展开「🧠 分镜大模型（LLM）引擎」，可选快捷预设：
+  - **本地免费离线分镜（默认 `mock`）**：不发起任何网络请求、零费用。内置两套本地引擎：`mv_storyboard.py`（MV 歌词/意境画面拆解）与 `script_storyboard.py`（剧情/对话/动作剧本：识别「第X场 / 内景 / 外景」及简短地点标题切场；识别「林晚：…」「陈默低声说：…」「林晚追出门外：“…”」等台词并自动剥离说话副词；按「定场全景 → 过肩中景/近景正反打 → 细节特写 → 双人沉默收束」输出镜头；动作句按常见动词映射成具体英文动作短语）。所有镜头 `visual_prompt`（写入 `director_notes` 供视频生成使用）只含英文视觉描述与角色代称，**不含中文台词和角色汉字**（避免视频模型把文字渲染进画面），中文台词只保留在 `action` 与 `narrative_purpose` 中供阅读与配音参考。
+  - **本地 Ollama（免费）**：默认填好 `http://127.0.0.1:11434/v1` 与 `qwen2.5:7b-instruct`（只需本机先 `ollama run qwen2.5:7b-instruct` 拉取并运行模型，API Key 可留空）。
+  - **本地 LM Studio（免费）**：默认 `http://127.0.0.1:1234/v1`，模型名填 LM Studio 中已加载的模型名。
+  - **云端 DeepSeek / 火山方舟（豆包）/ 自定义 OpenAI 兼容接口**：填入你自己的 `base_url`、模型名与 API Key。
+- **配置持久化与密钥安全**：界面保存的配置写入本机 `backend/data/llm_config.json`（`data/` 已 gitignore，不入库、不进 git），优先于环境变量生效；读取接口只返回掩码（如 `sk-…1234`）与是否已配置，绝不回传明文 Key。日志与错误信息均会对 API Key 做脱敏。
+- **OpenAI 兼容客户端兼容性与费用边界**：客户端请求带 `response_format: {"type": "json_object"}` 提高 JSON 命中率；若本地服务不支持该参数返回 HTTP 400（报文含 `response_format` / `json_object` / `grammar`），会自动降级去掉该字段重试一次。启用外部 LLM 后分镜生成会向该端点发送剧本与项目 Bible 上下文（可能产生第三方 API 费用，请自行确认额度）。「测试连接」按钮只在用户主动点击时发送一条极简测试请求，保存配置本身不联网。
+- **导演级 System Prompt 与项目设定注入**：`SYSTEM_PROMPT` 内置电影语法规则（动作三拍拆解、正反打与 180° 轴线、景别避免跳切、各景别建议时长、台词与视觉提示分离）；生成时自动注入项目「视觉圣经」上下文（画幅、项目类型、角色外貌/服装/锁定字段、场景地点/光线设定），要求大模型严格保持角色外貌一致；返回结果中 `character_names` 与 `scene_label` 会自动匹配绑定到项目已有的 `Character` / `Scene` 卡片（只匹配已有卡，绝不批量制造重复卡片）。
+- **失败保护与时间线连续**：分镜生成先校验 JSON Schema 再落库，畸形 JSON / 超时会按 `LLM_MAX_RETRIES` 自动重试，最终失败仅把任务标记为 `failed` 并返回结构化错误，**绝不覆盖项目原有分镜**；导入草稿（追加/替换）时 `start_ms` 统一按前序镜头结束时间连续累加。
 
 ## 安全开关（默认本机单用户友好）
 - 默认 `AUTH_ENABLED=false`（本机免登录，保持本地工作台开箱即用体验），`RATE_LIMIT_ENABLED=true`（默认 600 次/分钟，`/health` 不计入）。

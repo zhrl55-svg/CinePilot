@@ -3,6 +3,7 @@ import { createApi } from './api';
 import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
+import { LlmSettingsPanel } from './LlmSettingsPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
 
 const PAGES: { key: Page; label: string; icon: string }[] = [
@@ -531,7 +532,9 @@ export function App({
         </section>
       </div>}
 
-      {page === 'script' && <section className="panel scriptPanel">
+      {page === 'script' && <>
+      <LlmSettingsPanel api={api} onNotice={setNotice} />
+      <section className="panel scriptPanel">
         <div className="row space"><h2>✦ AI 导演 / 剧本输入</h2><span className="tag">修订持久化 + LLM 分镜生成</span></div>
         <p className="hint">剧本保存为不可变修订版本。点击「生成 AI 分镜草稿」会调用后端分镜规划任务（默认使用本地内置 Mock Provider，零费用、不联网；也可由运维配置真实 LLM）。草稿生成后先预览，确认后才会导入当前项目，失败不会覆盖原分镜。</p>
         <label className="field">输入类型<select value={scriptType} onChange={e => setScriptType(e.target.value)}><option value="lyrics">歌词 MV</option><option value="script">故事 / 剧本</option><option value="advertisement">广告创意</option><option value="custom">自定义</option></select></label>
@@ -564,7 +567,8 @@ export function App({
             {j.status === 'succeeded' && j.result && <button onClick={() => setDraftJob(j)}>查看/导入草稿</button>}
           </div>)}
         </div>}
-      </section>}
+      </section>
+      </>}
 
       {page === 'storyboard' && <div className="workspace">
         <section className="panel shotList">

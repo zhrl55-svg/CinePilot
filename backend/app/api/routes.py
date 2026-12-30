@@ -564,6 +564,66 @@ def job_to_dict(job: AIJob, include_result: bool = True) -> dict:
     return d
 
 
+def _build_project_bible_context(db: Session, project_id: str) -> str:
+    p = get_project_or_404(db, project_id)
+    parts: list[str] = [f"画幅比例：{p.aspect_ratio}；项目类型：{p.project_type}"]
+    chars = list(db.scalars(select(Character).where(Character.project_id == project_id).order_by(Character.name)).all())
+    if chars:
+        c_lines = []
+        for c in chars:
+            lock_hint = f"（锁定不可更改：{'、'.join(c.locked_fields)}）" if c.locked_fields else ""
+            app_txt = "，".join(f"{k}={v}" for k, v in (c.appearance or {}).items() if v)
+            ward_txt = "，".join(f"{k}={v}" for k, v in (c.wardrobe or {}).items() if v)
+            desc = "；".join(x for x in (c.description, app_txt, ward_txt) if x)
+            c_lines.append(f"- 角色「{c.name}」：{desc}{lock_hint}")
+        parts.append("角色设定（visual_prompt 中需用英文复述对应外貌服装关键词以保持一致）：\n" + "\n".join(c_lines))
+    scenes = list(db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.name)).all())
+    if scenes:
+        s_lines = []
+        for s in scenes:
+            env = "，".join(f"{k}={v}" for k, v in (s.environment or {}).items() if v)
+            light = "，".join(f"{k}={v}" for k, v in (s.lighting or {}).items() if v)
+            desc = "；".join(x for x in (s.location, s.description, env, light) if x)
+            s_lines.append(f"- 场景（scene_label 优先命名为「{s.name}」）：{desc}")
+        parts.append("场景设定：\n" + "\n".join(s_lines))
+    return "\n".join(parts)
+
+
+def _bind_shot_assets(db: Session, shot: Shot, scene_label: str, character_names: list[str], draft_scenes: list[dict]) -> None:
+    """Best-effort bind existing project Character / Scene cards by name (never creates duplicates)."""
+    project_scenes = list(db.scalars(select(Scene).where(Scene.project_id == shot.project_id)).all())
+    scene_names_map = {str(sc.get("scene_label") or "").strip(): str(sc.get("summary") or "") for sc in draft_scenes if isinstance(sc, dict)}
+
+    matched_scene = None
+    sl = (scene_label or "").strip()
+    candidates = [sl] if sl else []
+    if sl in scene_names_map and scene_names_map[sl]:
+        candidates.append(scene_names_map[sl])
+    for cand in candidates:
+        for sc in project_scenes:
+            if cand and (cand == sc.name or cand in sc.name or (len(sc.name) >= 2 and sc.name in cand) or cand in (sc.location or "")):
+                matched_scene = sc
+                break
+        if matched_scene:
+            break
+    if matched_scene:
+        shot.scene_id = matched_scene.id
+
+    proj_chars = list(db.scalars(select(Character).where(Character.project_id == shot.project_id)).all())
+    matched_cids: list[str] = []
+    for nm in character_names:
+        clean_nm = nm.strip()
+        if not clean_nm:
+            continue
+        for ch in proj_chars:
+            if clean_nm == ch.name or (len(clean_nm) >= 2 and clean_nm in ch.name) or (len(ch.name) >= 2 and ch.name in clean_nm):
+                if ch.id not in matched_cids:
+                    matched_cids.append(ch.id)
+                break
+    if matched_cids:
+        set_shot_characters(db, shot, matched_cids)
+
+
 def run_storyboard_job(job_id: str, session_factory=None) -> None:
     """Execute a queued storyboard job. Only applies results to project after full validation succeeds.
 
@@ -593,6 +653,8 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
             return
 
         try:
+            from app.adapters.llm import get_effective_llm_settings
+            eff_llm = get_effective_llm_settings()
             provider = get_llm_provider(req.get("provider"))
 
             def _cancelled() -> bool:
@@ -602,8 +664,8 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
 
             draft = generate_storyboard_draft(
                 provider, script.content, int(req.get("target_shot_count", 12)),
-                timeout_s=float(settings.llm_timeout_s), max_retries=int(settings.llm_max_retries),
-                cancel_check=_cancelled,
+                timeout_s=float(eff_llm.get("timeout_s") or settings.llm_timeout_s), max_retries=int(settings.llm_max_retries),
+                cancel_check=_cancelled, context=_build_project_bible_context(db, job.project_id),
             )
         except InterruptedError:
             job.status = "cancelled"
@@ -650,6 +712,7 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
                 cursor_ms += dur
                 db.add(new_shot)
                 db.flush()
+                _bind_shot_assets(db, new_shot, s.get("scene_label", ""), s.get("character_names") or [], draft.get("scenes") or [])
                 record_shot_revision(db, new_shot, "storyboard_generate")
                 applied_count += 1
             proj = get_project_or_404(db, job.project_id)
@@ -814,6 +877,7 @@ def apply_job_draft(job_id: str, mode: str = Query(default="append", pattern="^(
         cursor_ms += dur
         db.add(ns)
         db.flush()
+        _bind_shot_assets(db, ns, s.get("scene_label", ""), s.get("character_names") or [], (job.result or {}).get("scenes") or [])
         record_shot_revision(db, ns, f"job_{job.id[:8]}")
         created.append(shot_to_dict(db, ns))
     get_project_or_404(db, job.project_id).revision += 1

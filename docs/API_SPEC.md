@@ -167,3 +167,8 @@
 - `GET /mv/renders/{task_id}`：查询合成任务状态、百分比进度、错误信息与成片下载地址 `download_url`。
 - `GET /projects/{project_id}/mv/renders`：列出该项目本次后端进程内的合成任务记录。
 - `GET /mv/renders/{task_id}/files/{filename}`：下载/流式播放合成好的 MP4（防路径穿越校验）。
+
+## 7. 分镜大模型（LLM）配置接口（`/api/v1/settings/llm`）
+- `GET /settings/llm`：返回当前生效的分镜 LLM 配置掩码视图 `{provider, base_url, model, timeout_s, api_key_configured, api_key_hint}`，绝不返回明文 API Key。
+- `PUT /settings/llm`（`{provider: "mock"|"openai_compatible", base_url?, model?, api_key?, clear_api_key?, timeout_s?}`）：保存到本机 `backend/data/llm_config.json`（原子替换）。`api_key` 为空且 `clear_api_key=false` 时沿用旧 Key；`openai_compatible` 缺 `base_url` 或 `model` 返回 422；无 Key 时自动填本地占位 `"ollama"`。保存操作本身不发网络请求。
+- `POST /settings/llm/test`（`{provider, base_url?, model?, api_key?}`）：仅在用户显式点击「测试连接」时，向目标接口发送一条最小 JSON 测试提示词，返回 `{ok, latency_s, preview?, message?}`；失败原因经过 API Key 脱敏。
