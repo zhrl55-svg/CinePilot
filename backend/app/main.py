@@ -7,6 +7,7 @@ from sqlalchemy.exc import OperationalError, ProgrammingError
 from app.api.comfy_routes import router as comfy_router
 from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
+from app.api.mv_routes import router as mv_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
 from app.api.tela_routes import router as tela_router
@@ -44,3 +45,4 @@ app.include_router(router)
 app.include_router(extra_router)
 app.include_router(comfy_router)
 app.include_router(tela_router)
+app.include_router(mv_router)

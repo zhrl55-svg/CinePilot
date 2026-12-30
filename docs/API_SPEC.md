@@ -160,3 +160,10 @@
 - `POST /comfyui/preflight`（`{template_id, shot_id?, overrides?, comfyui_base_url?}`）：预检模板对真实 `/object_info` 的适配性（缺失节点类型、不在可选列表中的模型/图片文件名、云端计费节点），不提交任何任务。
 - `POST /comfyui/upload-image`（`{file_path, comfyui_base_url?}`）：把本机 PNG/JPG/WEBP 图片上传到 ComfyUI `/upload/image`（`subfolder=cinepilot`），返回 `image_ref` 供提交时通过 `overrides.input_image` 注入到 `input_image` 槽位。
 - `GET /comfyui/presets` 与 `POST /comfyui/presets/{preset_key}/install?comfyui_base_url=...`：列出并一键安装内置预设模板（如 `ltx25_t2v`：基于本机 LTX-2.5 原生权重、8n+1 帧网格与音视频同步）。
+
+## 6. 本地 MV 成片合成接口（`/api/v1`，纯本地 ffmpeg）
+- `GET /projects/{project_id}/mv/plan`：返回每个镜头的字幕文本、时长与是否已关联到本地生成成功的视频文件（自动匹配 `tela_jobs` 与 `comfy_jobs` 中该镜头最新的成功结果），以及就绪数、缺失镜头列表与预计总时长。
+- `POST /projects/{project_id}/mv/render`（202，`{width?, height?, burn_subtitles?, use_score?}`，默认 `1280×720`）：异步后台合成完整 MP4（统一画幅与时长、xfade 交叉转场、片头片尾淡入淡出、中文 SRT 字幕烧录、本地五声音阶合成配乐）。无任何镜头素材就绪时返回 `409 MV_NO_SHOTS_READY`。
+- `GET /mv/renders/{task_id}`：查询合成任务状态、百分比进度、错误信息与成片下载地址 `download_url`。
+- `GET /projects/{project_id}/mv/renders`：列出该项目本次后端进程内的合成任务记录。
+- `GET /mv/renders/{task_id}/files/{filename}`：下载/流式播放合成好的 MP4（防路径穿越校验）。

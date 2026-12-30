@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createApi } from './api';
 import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
+import { MvRenderPanel } from './MvRenderPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
 
 const PAGES: { key: Page; label: string; icon: string }[] = [
@@ -678,7 +679,9 @@ export function App({
       {page === 'comfyui' && <ComfyPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
       {page === 'tela' && <TelaPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
 
-      {page === 'export' && <section className="panel">
+      {page === 'export' && <>
+      <MvRenderPanel api={api} project={project} shots={shots} onNotice={setNotice} />
+      <section className="panel">
         <h2>⇩ 导出中心（正式 ExportBundle v1.0.0）</h2>
         <p className="hint">由后端生成版本化制作包：JSON 含 schema_version 与镜头/剧本/角色/场景/编译提示词快照，支持重新导入生成新项目（不覆盖现有项目）；CSV 带 UTF-8 BOM 并做公式注入防护；Markdown 标注模型版本与验证状态。</p>
         <div className="row">
@@ -689,7 +692,8 @@ export function App({
         <hr style={{ borderColor: 'var(--border-divider)', margin: '24px 0' }} />
         <h2>重新导入 JSON 制作包</h2>
         <input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
-      </section>}
+      </section>
+      </>}
 
       {showFeedback && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} role="dialog" aria-modal="true" aria-label="提交试用反馈">
         <div className="panel" style={{ width: 'min(520px, 92vw)', maxHeight: '90vh', overflow: 'auto' }}>

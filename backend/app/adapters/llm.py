@@ -77,6 +77,11 @@ class MockLLMProvider:
         if m:
             target_count = max(1, min(100, int(m.group(1))))
 
+        from app.services.mv_storyboard import build_mv_storyboard
+        mv_draft = build_mv_storyboard(body, target_count)
+        if mv_draft is not None:
+            return json.dumps(mv_draft, ensure_ascii=False)
+
         sentences = [s.strip() for s in re.split(r"[\n。！？!?；;]+", body) if len(s.strip()) >= 1]
         if not sentences:
             sentences = [body or "人物望向远方"]

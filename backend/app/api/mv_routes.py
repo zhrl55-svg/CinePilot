@@ -1,0 +1,72 @@
+"""MV assembly and local music-driven export routes."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy.orm import Session
+
+from app.api.errors import ApiError
+from app.db.base import get_db
+from app.db.models import Project
+from app.services.mv_render import build_mv_plan, get_mv_task, list_project_mv_tasks, start_mv_render
+
+router = APIRouter(prefix="/api/v1")
+
+
+class MVRenderBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    width: int = 1280
+    height: int = 720
+    burn_subtitles: bool = True
+    use_score: bool = True
+
+
+@router.get("/projects/{project_id}/mv/plan")
+def mv_plan(project_id: str, db: Session = Depends(get_db)):
+    p = db.get(Project, project_id)
+    if not p:
+        raise ApiError(404, "PROJECT_NOT_FOUND")
+    return build_mv_plan(db, project_id)
+
+
+@router.post("/projects/{project_id}/mv/render", status_code=202)
+def mv_render(project_id: str, payload: MVRenderBody, db: Session = Depends(get_db)):
+    p = db.get(Project, project_id)
+    if not p:
+        raise ApiError(404, "PROJECT_NOT_FOUND")
+    w = max(160, min(1920, int(payload.width) // 2 * 2))
+    h = max(120, min(1920, int(payload.height) // 2 * 2))
+    import app.main as main_mod
+    return start_mv_render(
+        db, project_id, main_mod.SessionLocal, width=w, height=h,
+        burn_subtitles=payload.burn_subtitles, use_score=payload.use_score,
+    )
+
+
+@router.get("/projects/{project_id}/mv/renders")
+def list_mv_renders(project_id: str):
+    return {"items": sorted(list_project_mv_tasks(project_id), key=lambda x: x["task_id"], reverse=True)}
+
+
+@router.get("/mv/renders/{task_id}")
+def get_mv_render(task_id: str):
+    t = get_mv_task(task_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "MV 合成任务不存在（重启后端后内存任务记录清空，已生成的 MP4 文件仍保留在 data/mv_renders 目录中）")
+    return t
+
+
+@router.get("/mv/renders/{task_id}/files/{filename}")
+def serve_mv_file(task_id: str, filename: str):
+    t = get_mv_task(task_id)
+    if not t or t.get("status") != "succeeded" or not t.get("output_path"):
+        raise ApiError(404, "NOT_FOUND", "MV 视频尚未生成完成")
+    safe = os.path.basename(filename)
+    p = Path(t["output_path"])
+    if p.name != safe or not p.is_file():
+        raise ApiError(404, "NOT_FOUND", "MV 文件不存在")
+    return FileResponse(str(p), media_type="video/mp4", filename=safe)

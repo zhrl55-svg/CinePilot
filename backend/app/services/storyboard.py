@@ -101,11 +101,15 @@ def apply_shot_snapshot(db: Session, shot: Shot, snapshot: dict) -> None:
     normalize_order_and_timeline(list_project_shots(db, shot.project_id))
 
 
-def normalize_order_and_timeline(shots: list[Shot]) -> None:
-    """After create/patch, renumber order_index 0..n-1 and check timeline overlaps/gaps."""
+def normalize_order_and_timeline(shots: list[Shot], *, recalculate_timeline: bool = False) -> None:
+    """After create/apply, renumber order_index 0..n-1; optionally pack start_ms contiguously."""
     ordered = sorted(shots, key=lambda s: (s.order_index, s.id))
+    cursor_ms = 0
     for idx, s in enumerate(ordered):
         s.order_index = idx
+        if recalculate_timeline:
+            s.start_ms = cursor_ms
+            cursor_ms += s.duration_ms
 
 
 def timeline_issues(shots: list[Shot]) -> list[dict]:

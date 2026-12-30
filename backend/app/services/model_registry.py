@@ -403,18 +403,22 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
     angle_txt = ANGLE_LABELS.get(shot.camera_angle, shot.camera_angle)
     motion_txt = MOTION_LABELS.get(shot.camera_motion, shot.camera_motion)
 
+    # Prefer explicit English visual prompt stored by MV storyboard planner when present.
+    notes_trim = (shot.director_notes or "").strip()
+    english_visual = notes_trim if (len(notes_trim) >= 25 and notes_trim[0].isascii() and notes_trim[0].isalpha()) else ""
+
     parts = [f"{size_txt}, {angle_txt}, {motion_txt}."]
     if scene_part:
         parts.append(scene_part)
-    parts.append(shot.action.strip())
+    parts.append(english_visual or shot.action.strip())
     if char_desc:
         parts.append("Characters: " + "; ".join(char_desc) + ".")
-    if shot.narrative_purpose:
+    if shot.narrative_purpose and not english_visual:
         parts.append(f"Mood/intent: {shot.narrative_purpose}.")
 
     # Keep original director intent & constraints visible rather than silently dropping unsupported values.
     positive_prompt = " ".join(parts)
-    if shot.director_notes:
+    if shot.director_notes and not english_visual:
         positive_prompt += f" Director notes: {shot.director_notes.strip()}."
 
     issues = []

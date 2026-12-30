@@ -84,9 +84,16 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const currentShot = shots.find(s => s.id === selectedShotId);
 
   // When the shot changes, prefill the prompt box from the shot's action unless the user edited it.
+  // Prefer director-notes visual prompt (English cinematic prompt from MV planner) when available.
+  const shotDefaultPrompt = (s: Shot | undefined) => {
+    if (!s) return '';
+    const notes = (s.director_notes || '').trim();
+    if (notes.length >= 30 && /^[A-Za-z]/.test(notes)) return notes;
+    return s.action || '';
+  };
   useEffect(() => {
-    if (!promptDirty) setPromptText(currentShot?.action || '');
-  }, [currentShot?.id, currentShot?.action, promptDirty]);
+    if (!promptDirty) setPromptText(shotDefaultPrompt(currentShot));
+  }, [currentShot?.id, currentShot?.action, currentShot?.director_notes, promptDirty]);
 
   const startServer = async () => {
     setStarting(true);
@@ -125,7 +132,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const buildOverrides = () => {
     const o: Record<string, unknown> = { mode, audio, use_h3_template: useTemplate };
-    if (promptDirty && promptText.trim()) o.prompt = promptText.trim();
+    if (promptText.trim()) o.prompt = promptText.trim();
     if (mode === 'ref2va') {
       const refs = refsText.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
       if (refs.length) o.refs = refs;

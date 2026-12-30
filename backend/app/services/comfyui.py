@@ -297,7 +297,8 @@ def compute_frames_for_model(duration_ms: int, model_family: str) -> int:
 def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]) -> tuple[dict, str]:
     family = t.model_family
     overrides = dict(overrides or {})
-    positive = overrides.get("prompt") or shot.action.strip()
+    default_pos = (shot.director_notes or "").strip() if (shot.director_notes or "").strip() and (shot.director_notes or "").lstrip()[0].isascii() and (shot.director_notes or "").lstrip()[0].isalpha() else shot.action.strip()
+    positive = overrides.get("prompt") or default_pos
     negative = overrides.get("negative_prompt")
     width = overrides.get("width")
     height = overrides.get("height")

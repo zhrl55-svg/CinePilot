@@ -16,6 +16,7 @@ class PlannedShot(BaseModel):
     camera_angle: str = "eye_level"
     camera_motion: str = "static"
     action: str = Field(min_length=1, max_length=2000)
+    visual_prompt: str = Field(default="", max_length=3000)
     narrative_purpose: str = ""
     duration_ms: int = Field(default=5000, gt=0, le=600000)
 
@@ -92,6 +93,7 @@ def generate_storyboard_draft(
                     "camera_angle": s.camera_angle if s.camera_angle in ALLOWED_ANGLES else "eye_level",
                     "camera_motion": s.camera_motion if s.camera_motion in ALLOWED_MOTIONS else "static",
                     "action": s.action.strip(),
+                    "visual_prompt": s.visual_prompt.strip(),
                     "narrative_purpose": s.narrative_purpose,
                     "duration_ms": s.duration_ms,
                 })

@@ -183,7 +183,7 @@ def create_shot(project_id: str, payload: ShotCreate, db: Session = Depends(get_
     db.add(shot)
     db.flush()
     set_shot_characters(db, shot, [c.id for c in chars])
-    normalize_order_and_timeline(list_project_shots(db, project_id))
+    normalize_order_and_timeline(list_project_shots(db, project_id), recalculate_timeline=True)
     record_shot_revision(db, shot, "create")
     p.revision += 1
     db.commit()
@@ -638,12 +638,16 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
         if not preserve:
             # Replace existing shots atomically (existing rows' cascades clean shot_characters/revisions/prompts).
             db.execute(delete(Shot).where(Shot.project_id == job.project_id))
+            cursor_ms = 0
             for idx, s in enumerate(draft["shots"]):
+                dur = int(s["duration_ms"])
                 new_shot = Shot(
-                    project_id=job.project_id, order_index=idx, start_ms=idx * s["duration_ms"],
-                    duration_ms=s["duration_ms"], shot_size=s["shot_size"], camera_angle=s["camera_angle"],
+                    project_id=job.project_id, order_index=idx, start_ms=cursor_ms,
+                    duration_ms=dur, shot_size=s["shot_size"], camera_angle=s["camera_angle"],
                     camera_motion=s["camera_motion"], action=s["action"], narrative_purpose=s["narrative_purpose"],
+                    director_notes=str(s.get("visual_prompt") or "")[:2000],
                 )
+                cursor_ms += dur
                 db.add(new_shot)
                 db.flush()
                 record_shot_revision(db, new_shot, "storyboard_generate")
@@ -797,14 +801,17 @@ def apply_job_draft(job_id: str, mode: str = Query(default="append", pattern="^(
 
     created = []
     base_order = len(list_project_shots(db, job.project_id))
+    cursor_ms = sum(s.duration_ms for s in list_project_shots(db, job.project_id)) if mode == "append" else 0
     for offset, s in enumerate(draft_shots):
         order = base_order + offset
         dur = int(s.get("duration_ms", 5000))
         ns = Shot(
-            project_id=job.project_id, order_index=order, start_ms=order * dur, duration_ms=dur,
+            project_id=job.project_id, order_index=order, start_ms=cursor_ms, duration_ms=dur,
             shot_size=s.get("shot_size", "medium"), camera_angle=s.get("camera_angle", "eye_level"),
             camera_motion=s.get("camera_motion", "static"), action=s["action"], narrative_purpose=s.get("narrative_purpose", ""),
+            director_notes=str(s.get("visual_prompt") or "")[:2000],
         )
+        cursor_ms += dur
         db.add(ns)
         db.flush()
         record_shot_revision(db, ns, f"job_{job.id[:8]}")

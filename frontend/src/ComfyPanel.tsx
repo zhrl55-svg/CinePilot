@@ -46,6 +46,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [overrideHeight, setOverrideHeight] = useState('');
   const [overrideLength, setOverrideLength] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
+  const [overridePrompt, setOverridePrompt] = useState('');
   const [jobs, setJobs] = useState<ComfyJob[]>([]);
   const [localDir, setLocalDir] = useState('D:/Comfy-Desktop/工作流');
   const [localFiles, setLocalFiles] = useState<{ file_name: string; full_path: string; size_kb: number }[]>([]);
@@ -275,6 +276,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     if (overrideLength.trim()) o.length = Number(overrideLength);
     if (overrideSeed.trim()) o.seed = Number(overrideSeed);
     if (uploadedImageRef && mappingDraft.input_image) o.input_image = uploadedImageRef;
+    if (overridePrompt.trim()) o.prompt = overridePrompt.trim();
     return o;
   };
 
@@ -315,6 +317,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   };
 
   const currentShot = shots.find(s => s.id === selectedShotId);
+  const notesTrim = (currentShot?.director_notes || '').trim();
+  const defaultVisualPrompt = notesTrim.length >= 30 && /^[A-Za-z]/.test(notesTrim) ? notesTrim : (currentShot?.action || '');
 
   // Gather all widget inputs per node so user can map any field from dropdown
   const nodeFieldOptions: string[] = [];
@@ -470,7 +474,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       <h2>④ 选择镜头并提交本地生成</h2>
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}</select></label>
-        <div className="panel" style={{ background: 'var(--bg-inset)' }}><span className="hint">将注入的正向提示词预览：</span><p style={{ margin: '6px 0 0' }}>{currentShot?.action}</p></div>
+        <div className="panel insetBox"><span className="hint">将注入的正向提示词预览（优先使用镜头的英文视觉提示词，可在下方覆盖）：</span><p style={{ margin: '6px 0 0' }}>{defaultVisualPrompt}</p></div>
+        <label className="field">提示词覆盖（可选，留空使用上方默认提示词）<textarea rows={2} value={overridePrompt} onChange={e => setOverridePrompt(e.target.value)} placeholder="留空则自动使用上方提示词" /></label>
         <div className="grid two" style={{ marginTop: 10 }}>
           <label className="field">覆盖宽度（留空按镜头/模板默认）<input type="number" value={overrideWidth} onChange={e => setOverrideWidth(e.target.value)} placeholder="如 1344 或 768" /></label>
           <label className="field">覆盖高度（留空自动按画幅）<input type="number" value={overrideHeight} onChange={e => setOverrideHeight(e.target.value)} placeholder="如 768 或 1344" /></label>
