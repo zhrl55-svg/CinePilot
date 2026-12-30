@@ -21,6 +21,7 @@ from app.services.comfyui import (
     get_status,
     install_preset_template,
     job_to_dict,
+    pick_auto_input_image,
     preflight_workflow,
     prepare_submission,
     refresh_job_status,
@@ -317,6 +318,7 @@ def preview_comfy_workflow(payload: ComfyPreviewBody, db: Session = Depends(get_
         "preview_prompt_keys": sorted(wf.keys())[:10],
         "injected_slots": t.slot_mapping,
         "computed_length_frames_hint": compute_frames_for_model(s.duration_ms, t.model_family),
+        "auto_input_image": (lambda r: {"id": r.id, "name": r.original_name, "role": r.role} if r else None)(pick_auto_input_image(db, t, s, payload.overrides or {})),
     }
 
 

@@ -294,6 +294,16 @@ def compute_frames_for_model(duration_ms: int, model_family: str) -> int:
     return raw + ((1 - (raw % 8)) % 8)
 
 
+def pick_auto_input_image(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]):
+    """Shot reference image to upload into the template's input_image slot (first frame preferred), or None."""
+    if not (t.slot_mapping or {}).get("input_image") or overrides.get("input_image") not in (None, ""):
+        return None
+    from app.services.shot_refs import generation_refs
+    refs = generation_refs(db, shot)
+    picks = refs["first_frame"] or refs["all"]
+    return picks[0] if picks else None
+
+
 def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]) -> tuple[dict, str]:
     family = t.model_family
     overrides = dict(overrides or {})
@@ -353,12 +363,20 @@ def submit_job(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dic
     if not p or p.id != shot.project_id:
         raise ApiError(400, "CROSS_PROJECT_REFERENCE")
 
-    wf, positive_text = prepare_submission(db, t, shot, overrides)
+    prepare_submission(db, t, shot, overrides)  # validate everything before touching ComfyUI
     client = get_client(base_url)
     try:
         client.system_stats()  # verify reachable before creating job row
     except Exception as exc:
         raise ApiError(503, "COMFYUI_OFFLINE", f"无法连接到本地 ComfyUI（{client.base_url}）。请先启动 ComfyUI 后重试。", details={"base_url": client.base_url}) from exc
+    auto_ref = pick_auto_input_image(db, t, shot, overrides)
+    if auto_ref is not None:
+        try:
+            uploaded = upload_image_to_comfy(Path(auto_ref.stored_path).read_bytes(), auto_ref.original_name or Path(auto_ref.stored_path).name, base_url=base_url)
+        except Exception as exc:
+            raise ApiError(503, "COMFYUI_UPLOAD_FAILED", f"把镜头参考图「{auto_ref.original_name}」上传到 ComfyUI 失败：{str(exc)[:300]}") from exc
+        overrides = {**overrides, "input_image": uploaded["image_ref"]}
+    wf, positive_text = prepare_submission(db, t, shot, overrides)
 
     job = ComfyJob(
         project_id=shot.project_id, shot_id=shot.id, template_id=t.id, status="queued",

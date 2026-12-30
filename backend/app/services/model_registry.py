@@ -455,6 +455,11 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
         scene_part = f"Scene: {scene.name}{' (' + extras + ')' if extras else ''}. "
         required_assets.append({"type": "scene_reference", "id": scene.id, "name": scene.name})
 
+    from app.services.shot_refs import generation_refs
+    shot_refs = generation_refs(db, shot)["all"]
+    for r in shot_refs:
+        required_assets.append({"type": "shot_reference_image", "id": r.id, "name": r.original_name, "role": r.role, "local_path": r.stored_path})
+
     size_txt = SHOT_SIZE_LABELS.get(shot.shot_size, shot.shot_size)
     angle_txt = ANGLE_LABELS.get(shot.camera_angle, shot.camera_angle)
     motion_txt = MOTION_LABELS.get(shot.camera_motion, shot.camera_motion)
@@ -507,6 +512,7 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
             "base_required_assets": required_assets,
             "visual_en": english_visual, "characters_en": characters_en, "scene_en": scene_en,
             "asset_warnings": asset_warnings,
+            "reference_roles": [r.role for r in shot_refs],
         }
         caps_payload = {"capabilities": model.capabilities or {}, "constraints": model.constraints or {}, "_compat_issues": issues}
         compiled = adapter.compile(shot_ctx, caps_payload)

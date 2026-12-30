@@ -99,7 +99,14 @@ def _char_names(shot: dict) -> list[str]:
     return list(shot.get("character_names") or [])
 
 
+def _ref_images(shot: dict) -> list[dict]:
+    return [a for a in (shot.get("base_required_assets") or []) if a.get("type") == "shot_reference_image"]
+
+
 def _has_first_last_intent(shot: dict) -> bool:
+    roles = set(shot.get("reference_roles") or [])
+    if "first_frame" in roles and "last_frame" in roles:
+        return True
     text = (shot.get("action") or "") + " " + (shot.get("director_notes") or "")
     return any(k in text for k in ("首尾帧", "首帧和尾帧", "首帧与尾帧", "first and last frame", "first_frame+last_frame"))
 
@@ -184,7 +191,10 @@ class GeminiOmniFlashAdapter:
         if isinstance(fl_max, (int, float)) and _has_first_last_intent(shot) and dur > fl_max:
             warnings.append(f"[FIRST_LAST_FRAME_DURATION_LIMIT] 首尾帧插值最长支持 {fl_max / 1000:g} 秒，当前镜头 {dur / 1000:g} 秒超限（API 会返回 invalid argument），请缩短或改为单首帧参考")
         max_refs = constraints.get("reference_image_max_count")
-        if isinstance(max_refs, int) and len(_char_names(shot)) > max_refs:
+        n_imgs = len(_ref_images(shot))
+        if isinstance(max_refs, int) and n_imgs > max_refs:
+            warnings.append(f"[REFERENCE_IMAGE_COUNT_LIMIT] Omni 最多使用 {max_refs} 张参考图，该镜头有 {n_imgs} 张，请在分镜编辑器里精简或调整顺序")
+        elif isinstance(max_refs, int) and len(_char_names(shot)) > max_refs:
             warnings.append(f"[REFERENCE_IMAGE_COUNT_LIMIT] 参考图最多 {max_refs} 张，请精简引用角色")
         return warnings
 
@@ -231,10 +241,18 @@ class Seedance20Adapter:
 
         required_assets = list(shot.get("base_required_assets") or [])
         # Ark API uses content items with role: first_frame / last_frame / reference_image (mutually exclusive modes).
+        imgs = _ref_images(shot)
+        by_role = {r: next((a for a in imgs if a.get("role") == r), None) for r in ("first_frame", "last_frame")}
         if _has_first_last_intent(shot):
-            content.append({"type": "image_url", "role": "first_frame", "image_url": {"url": "<用户提供首帧图URL>"}})
-            content.append({"type": "image_url", "role": "last_frame", "image_url": {"url": "<用户提供尾帧图URL>"}})
+            for role in ("first_frame", "last_frame"):
+                a = by_role[role]
+                url = f"<上传镜头参考图「{a['name']}」后的图片 URL>" if a else f"<用户提供{'首' if role == 'first_frame' else '尾'}帧图URL>"
+                content.append({"type": "image_url", "role": role, "image_url": {"url": url}})
             suggested["content_mode"] = "首尾帧模式（content 中 role=first_frame / last_frame）"
+        elif imgs and caps.get("reference_images") is True:
+            for a in imgs:
+                content.append({"type": "image_url", "role": "reference_image", "image_url": {"url": f"<上传镜头参考图「{a['name']}」后的图片 URL>"}})
+            suggested["content_mode"] = f"参考图模式（content 中 {len(imgs)} 张 role='reference_image'，来自分镜编辑器的镜头参考图）"
         elif required_assets and caps.get("reference_images") is True:
             suggested["content_mode"] = f"全模态参考图模式（content 中图片 role='reference_image'，本镜头 {len(required_assets)} 项参考；注意不可与首尾帧角色混用）"
 

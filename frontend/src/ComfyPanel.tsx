@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
+import { useGpuConfirm } from './gpuConfirm';
 
 type SlotTarget = { node_id: string; field: string } | null;
 type ComfyTemplate = {
@@ -288,12 +289,16 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     if (preflight && !preflight.ok) {
       msg += `\n⚠️ 该工作流上次运行前预检未通过（${preflight.summary}），提交到 ComfyUI 大概率会失败！\n确认仍要尝试提交吗？`;
     }
-    if (activeTpl.cloud_risk_nodes.length > 0) {
+    const hasCloudRisk = activeTpl.cloud_risk_nodes.length > 0;
+    if (hasCloudRisk) {
       msg += `\n⚠️ 高危扣费警告：该工作流包含 ${activeTpl.cloud_risk_nodes.length} 个疑似云端计费节点（${activeTpl.cloud_risk_nodes.map(n => n.class_type).join('、')}），可能消耗云端 API 余额并产生真实扣费！\n确认你了解并自行承担这笔费用吗？`;
     } else {
       msg += '\n确认提交执行吗？';
     }
-    if (!cloudRiskConfirmed && !confirmFn(msg)) return;
+    if (!cloudRiskConfirmed) {
+      const ok = isTestMode ? confirmFn(msg) : await gpuConfirm.askGpuConfirm(msg, !hasCloudRisk);
+      if (!ok) return;
+    }
 
     setBusyLocal(true);
     try {
@@ -330,7 +335,11 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     }
   }
 
+  const gpuConfirm = useGpuConfirm('cinepilot_comfy_skip_gpu_confirm');
+  const isTestMode = Boolean(import.meta.env?.MODE === 'test');
+
   return <div>
+    {gpuConfirm.modal}
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="row space">
         <div>
@@ -462,7 +471,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         </ul>}
       </div>}
       {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: 'var(--bg-inset)' }}>
-        <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。若是图生视频，可选择一张本机图片上传到 ComfyUI 作为首帧：</div>
+        <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。<strong>默认优先使用「分镜编辑器 → 镜头参考图」里为目标镜头挂的「首帧」（没有则取第一张）并在提交时自动上传</strong>；若在这里手动上传了图片，则优先用你上传的这张：</div>
         <div className="row" style={{ marginTop: 6 }}>
           <input aria-label="首帧图片路径" style={{ flex: 1, minWidth: 220 }} placeholder="例如 D:/图片/first_frame.png" value={firstFramePath} onChange={e => setFirstFramePath(e.target.value)} />
           <button disabled={uploadingImage || !status?.online} onClick={() => void uploadFirstFrame()}>{uploadingImage ? '上传中…' : '上传到 ComfyUI'}</button>
@@ -483,6 +492,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           <label className="field">覆盖种子 seed（留空随机）<input type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="随机" /></label>
         </div>
         <button className="primary" disabled={busyLocal || status?.online === false} onClick={() => void submitLocal()}>{activeTpl.cloud_risk_nodes.length ? '⚠️ 承担风险并提交（含云端节点）' : '▶ 提交到 ComfyUI 生成（本地）'}</button>
+        {gpuConfirm.skipped && <span className="hint" style={{ marginLeft: 8 }}>已开启不再提醒（不含云端扣费节点）<button type="button" style={{ marginLeft: 6 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></span>}
         {status?.online === false && <span className="hint" style={{ marginLeft: 10 }}>ComfyUI 离线时不可提交</span>}
       </>}
     </section>}

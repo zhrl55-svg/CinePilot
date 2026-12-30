@@ -11,6 +11,7 @@ from app.api.llm_routes import router as llm_router
 from app.api.mv_routes import router as mv_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
+from app.api.shot_ref_routes import router as shot_ref_router
 from app.api.tela_routes import router as tela_router
 from app.db.base import SessionLocal
 from app.services.comfyui import ensure_local_model_seeds
@@ -48,3 +49,4 @@ app.include_router(comfy_router)
 app.include_router(tela_router)
 app.include_router(mv_router)
 app.include_router(llm_router)
+app.include_router(shot_ref_router)

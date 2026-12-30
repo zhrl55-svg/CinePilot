@@ -594,7 +594,16 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     characters = list(shot.characters or [])
     scene = shot.scene
     refs_raw = _split_refs(overrides.get("refs"))
-    mode = str(overrides.get("mode") or ("ref2va" if refs_raw else "t2va")).lower()
+    explicit_mode = str(overrides.get("mode") or "").lower()
+    refs_source = "overrides" if refs_raw else ""
+    shot_ref_paths: list[str] = []
+    if not refs_raw:
+        from app.services.shot_refs import generation_refs
+        shot_ref_paths = [r.stored_path for r in generation_refs(db, shot)["all"]]
+        if shot_ref_paths and explicit_mode in ("", "ref2va"):
+            refs_raw = shot_ref_paths
+            refs_source = "shot"
+    mode = str(explicit_mode or ("ref2va" if refs_raw else "t2va")).lower()
     if mode not in ("t2va", "ref2va"):
         raise ApiError(422, "VALIDATION_ERROR", "mode 只能是 t2va（文生视频）或 ref2va（参考图生视频）")
 
@@ -603,7 +612,9 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
 
     if mode == "ref2va":
         if not refs_raw:
-            raise ApiError(422, "TELA_REF_REQUIRED", "参考图生视频（Ref2VA）至少需要一张本机参考图路径（png/jpg/jpeg/webp）。")
+            raise ApiError(422, "TELA_REF_REQUIRED", "参考图生视频（Ref2VA）至少需要一张参考图：请先在「分镜编辑器」给该镜头添加参考图，或在此填写本机图片路径（png/jpg/jpeg/webp）。")
+        if len(refs_raw) > 3:
+            warnings.append(f"该镜头共有 {len(refs_raw)} 张参考图，MiniMax-H3 Ref2VA 一次最多使用前 3 张（可在分镜编辑器里调整顺序）。")
         refs = [_normalize_ref(r) for r in refs_raw[:3]]
         model = str(overrides.get("model") or REF_MODEL)
         lora = REF_LORA
@@ -613,6 +624,8 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
         refs = []
         model = str(overrides.get("model") or T2V_MODEL)
         lora = T2V_LORA
+        if shot_ref_paths:
+            warnings.append(f"该镜头在分镜编辑器里有 {len(shot_ref_paths)} 张参考图，但当前是文生视频（t2va）模式，参考图不会被使用；切换为「参考图生视频」即可自动带上。")
 
     size = str(overrides.get("size") or ASPECT_SIZES.get((project.aspect_ratio if project else "16:9") or "16:9", "1312x736"))
     validate_size(size)
@@ -657,7 +670,7 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
         body["refs"] = refs
     return {
         "mode": mode, "model": model, "lora": lora, "size": size, "frames": frames,
-        "seed": seed, "audio": audio, "prompt": prompt, "refs": refs,
+        "seed": seed, "audio": audio, "prompt": prompt, "refs": refs, "refs_source": refs_source,
         "body": body, "warnings": warnings,
     }
 

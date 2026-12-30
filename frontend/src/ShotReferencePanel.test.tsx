@@ -1,0 +1,84 @@
+import React from 'react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { ShotReferencePanel } from './ShotReferencePanel';
+import { createApi } from './api';
+import type { Shot, ShotReferenceImage } from './types';
+
+const SHOT: Shot = {
+  id: 's1', project_id: 'p1', scene_id: null, character_ids: [], order_index: 0, start_ms: 0, duration_ms: 4000,
+  shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'dolly_in', action: '测试镜头', narrative_purpose: '', director_notes: '', version: 1,
+};
+
+function makeItem(id: string, name: string, role: ShotReferenceImage['role'], order: number): ShotReferenceImage {
+  return {
+    id, project_id: 'p1', shot_id: 's1', role, role_label: role === 'first_frame' ? '首帧' : '参考图',
+    order_index: order, original_name: name, mime_type: 'image/png', size_bytes: 100, note: '',
+    file_url: `/api/v1/reference-images/${id}/file`, created_at: '2026-12-30T00:00:00Z',
+  };
+}
+
+describe('ShotReferencePanel', () => {
+  beforeEach(() => {
+    globalThis.URL.createObjectURL = vi.fn(() => 'blob:mock');
+    globalThis.URL.revokeObjectURL = vi.fn();
+  });
+
+  it('uploads multiple images, changes role, deletes and imports local path', async () => {
+    let items: ShotReferenceImage[] = [];
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).replace('/api/v1', '');
+      const method = init?.method || 'GET';
+      calls.push({ url, method, body: init?.body });
+      if (url.startsWith('/reference-images/') && url.endsWith('/file')) {
+        return new Response(new Blob([new Uint8Array([1, 2])], { type: 'image/png' }), { status: 200 });
+      }
+      if (method === 'GET' && url === '/shots/s1/reference-images') {
+        return new Response(JSON.stringify({ items }), { status: 200 });
+      }
+      if (method === 'POST' && url.startsWith('/shots/s1/reference-images?')) {
+        const u = new URL('http://x' + url);
+        items.push(makeItem('r' + (items.length + 1), u.searchParams.get('filename') || 'x.png', (u.searchParams.get('role') || 'reference') as ShotReferenceImage['role'], items.length));
+        return new Response(JSON.stringify(items[items.length - 1]), { status: 201 });
+      }
+      if (method === 'POST' && url === '/shots/s1/reference-images/import-local') {
+        const b = JSON.parse(String(init?.body));
+        items.push(makeItem('rl', b.file_path.split(/[\\/]/).pop(), b.role, items.length));
+        return new Response(JSON.stringify(items[items.length - 1]), { status: 201 });
+      }
+      if (method === 'PATCH' && url.startsWith('/reference-images/')) {
+        const b = JSON.parse(String(init?.body));
+        items = items.map(i => i.id === url.split('/').pop() ? { ...i, role: b.role ?? i.role } : i);
+        return new Response(JSON.stringify({ item: items[0], items }), { status: 200 });
+      }
+      if (method === 'DELETE' && url.startsWith('/reference-images/')) {
+        items = items.filter(i => i.id !== url.split('/').pop());
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const notices: string[] = [];
+    render(<ShotReferencePanel api={createApi()} shot={SHOT} onNotice={m => notices.push(m)} confirmFn={() => true} />);
+    await screen.findByText(/该镜头还没有参考图/);
+
+    const input = screen.getByLabelText('上传参考图') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['a'], 'hero.png', { type: 'image/png' }), new File(['b'], 'scene.png', { type: 'image/png' })] } });
+    await waitFor(() => expect(screen.getAllByTestId('ref-card')).toHaveLength(2));
+
+    await userEvent.selectOptions(screen.getByLabelText('参考图 1 角色'), 'first_frame');
+    await waitFor(() => expect(screen.getByLabelText('参考图 1 角色')).toHaveValue('first_frame'));
+
+    fireEvent.change(screen.getByLabelText('本机参考图路径'), { target: { value: 'D:/素材/costume.png' } });
+    await userEvent.click(screen.getByRole('button', { name: '导入' }));
+    await waitFor(() => expect(screen.getAllByTestId('ref-card')).toHaveLength(3));
+
+    const cards = screen.getAllByTestId('ref-card');
+    await userEvent.click(cards[2].querySelector('button[title="删除"]')!);
+    await waitFor(() => expect(screen.getAllByTestId('ref-card')).toHaveLength(2));
+    expect(calls.some(c => c.method === 'POST' && String(c.url).includes('import-local'))).toBe(true);
+    expect(notices.length).toBeGreaterThan(0);
+  });
+});

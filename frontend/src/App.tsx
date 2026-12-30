@@ -4,7 +4,8 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
-import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary } from './types';
+import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
+import { ShotReferencePanel } from './ShotReferencePanel';
 
 function englishTraits(a: Character | Scene): string[] {
   const dicts = 'appearance' in a ? [a.appearance, a.wardrobe] : [a.environment, a.lighting];
@@ -53,6 +54,7 @@ export function App({
   const [project, setProject] = useState<Project | null>(null);
   const [shots, setShots] = useState<Shot[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
+  const [refCounts, setRefCounts] = useState<Record<string, number>>({});
   const [name, setName] = useState('星空之约 MV');
   const [kind, setKind] = useState('music_video');
   const [ratio, setRatio] = useState('16:9');
@@ -130,6 +132,11 @@ export function App({
     const rows = await api<Shot[]>(`/projects/${id}/shots`);
     setShots(rows);
     setSelected(old => (rows.some(s => s.id === old) ? old : rows[0]?.id ?? null));
+    api<{ items: ShotReferenceImage[] }>(`/projects/${id}/reference-images`).then(r => {
+      const counts: Record<string, number> = {};
+      for (const it of r.items) counts[it.shot_id] = (counts[it.shot_id] || 0) + 1;
+      setRefCounts(counts);
+    }).catch(() => setRefCounts({}));
     return rows;
   }, [api]);
 
@@ -247,7 +254,7 @@ export function App({
 
   const applyDraft = async (jobId: string, mode: 'append' | 'replace') => {
     if (!project) return;
-    if (mode === 'replace' && !confirmFn('确定用草稿替换当前项目全部镜头吗？')) return;
+    if (mode === 'replace' && !confirmFn('确定用草稿替换当前项目全部镜头吗？（原镜头挂的参考图也会一并删除）')) return;
     setBusy(true);
     try {
       const r = await api<{ assets?: AssetSummary }>(`/jobs/${jobId}/apply?mode=${mode}`, { method: 'POST' });
@@ -313,7 +320,7 @@ export function App({
 
   const deleteShot = async () => {
     const current = shots.find(s => s.id === selected);
-    if (!current || !project || !confirmFn('确定删除当前镜头吗？')) return;
+    if (!current || !project || !confirmFn(refCounts[current.id] ? `确定删除当前镜头吗？它挂的 ${refCounts[current.id]} 张参考图也会一并删除。` : '确定删除当前镜头吗？')) return;
     setBusy(true);
     try {
       await api(`/shots/${current.id}`, { method: 'DELETE' });
@@ -626,7 +633,7 @@ export function App({
         <section className="panel shotList">
           <div className="row space"><h2>镜头列表</h2><span className="hint">({shots.length})</span></div>
           {shots.length === 0 ? <p className="hint">暂无镜头，点击下方按钮添加。</p> : shots.map((s, i) => <button className={'shotItem ' + (selected === s.id ? 'on' : '')} key={s.id} onClick={() => setSelected(s.id)}>
-            <span className="miniThumb">✦</span>
+            <span className="miniThumb" title={refCounts[s.id] ? `${refCounts[s.id]} 张参考图` : '暂无参考图'}>{refCounts[s.id] ? `🖼${refCounts[s.id]}` : '✦'}</span>
             <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{s.action.slice(0, 17)}</small></span>
             <small>{s.duration_ms / 1000}s</small>
           </button>)}
@@ -642,6 +649,9 @@ export function App({
             <button disabled={!current || busy} onClick={duplicate}>复制</button>
             <button disabled={!current || busy} onClick={deleteShot}>删除</button>
           </div>
+          {current && <ShotReferencePanel key={current.id} api={api} apiBase={apiBase} getAuthToken={getAuthToken} shot={current} disabled={busy}
+            onNotice={setNotice} confirmFn={confirmFn}
+            onChanged={items => setRefCounts(old => ({ ...old, [current.id]: items.length }))} />}
           {current && <div className="panel insetBox" style={{ marginTop: 14 }}>
             <h2>历史版本（F011）</h2>
             {revisions.length === 0 ? <p className="hint">暂无版本记录</p> : revisions.map(r => <div key={r.revision_no} className="row space" style={{ fontSize: 12, padding: '5px 0', borderBottom: '1px solid var(--border-divider)' }}>

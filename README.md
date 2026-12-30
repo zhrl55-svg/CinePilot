@@ -107,6 +107,17 @@ CI 配置位于 `.github/workflows/ci.yml`（后端 ruff+pytest，前端 build+v
 - **按所选模型编译英文视频提示词**：「模型适配」页编译时，每个模型都输出纯英文提示词，统一由「镜头英文视觉提示 + 角色卡英文外观服装 + 场景卡英文环境光线」组装，再按各模型的结构与限制调整：Gemini Omni（自然段落 + 原生音频说明）、Seedance 2.0（主体/动作/场景/运镜）、Runway Gen-4.5（运镜前置，限 1000 字符）、Kling 3.0（限 2500 字符）、本地 LTX-2.3/2.5（≤220 词单段落 + 负向提示词 + 8n+1 帧数与分辨率建议）、本地 MiniMax H3（ComfyUI / tela，17k+5 帧与原生画布）。镜头缺英文视觉提示、角色缺英文外观时会给出 `PROMPT_NOT_ENGLISH` / `CHARACTER_NO_ENGLISH` 警告。ComfyUI 默认提示词和 tela H3 六段式模板也用同一套英文设定（tela 面板只在你手动改过提示词时才覆盖后端编译结果）。
 - **失败保护与时间线连续**：分镜生成先校验 JSON Schema 再落库，畸形 JSON / 超时会按 `LLM_MAX_RETRIES` 自动重试，最终失败仅把任务标记为 `failed` 并返回结构化错误，**绝不覆盖项目原有分镜**；导入草稿（追加/替换）时 `start_ms` 统一按前序镜头结束时间连续累加。
 
+## 分镜编辑器参考图与「不再提醒」
+- **参考图前移到分镜编辑器**：打开「分镜编辑器」，选中任意镜头，在镜头预览下方「🖼 镜头参考图」面板可直接上传一张或多张图片（支持点选多选、拖拽，或粘贴本机路径导入；支持 PNG / JPG / WEBP，单张 ≤25MB，每镜头最多 9 张）。
+- **角色与排序**：每张图可设为「参考图 / 首帧 / 尾帧」、用 ← → 调整顺序（拖动或点击卡片可放大预览）。首帧和尾帧每个镜头各至多一张，新设首帧会自动把旧首帧降为参考图。
+- **出片与编译时自动使用**：
+  - **本地 tela H3（Ref2VA）**：未在 tela 页手动填写参考图路径时，自动使用该镜头挂的参考图（最多取前 3 张，超出会在预检提示中说明；手动填写路径则覆盖）。切换到 t2va 文生视频模式时给出「镜头参考图不会被使用」提示。
+  - **本地 ComfyUI 图生视频**：模板映射了 `input_image` 槽位且未手动上传图片时，提交时自动把该镜头的「首帧」（没有则取第一张）上传到 ComfyUI 并填入首帧槽位。
+  - **模型适配编译**：镜头参考图自动列入 `required_assets`（类型 `shot_reference_image`，含 `role`）；Seedance 同时有首帧和尾帧时自动切换为首尾帧模式，Gemini Omni 按 `reference_image_max_count` 提示参考图数量超限。
+- **数据与清理**：元数据存表 `shot_reference_images`（Alembic `0007`），文件存 `backend/data/shot_refs/<项目>/<镜头>/`（gitignore，不入库）。删除参考图会同时删除文件；删除镜头、替换分镜、删除项目会自动清理对应磁盘文件并清理孤儿目录。删除镜头或替换分镜的确认弹窗会提示参考图一并删除。
+- **提交本地视频「不再提醒」**：tela 与 ComfyUI 点「提交生成」时弹出确认框，勾选「**不再提醒**」并确认后，本机浏览器（localStorage）记住该选择，之后提交本地 GPU 任务不再弹窗；按钮旁出现「恢复提醒」可随时恢复。**安全红线：含云端计费节点的扣费风险确认不提供「不再提醒」，每次都必须单独确认。**
+- **接口**：`GET /projects/{id}/reference-images`、`GET/POST /shots/{id}/reference-images`（POST 直接传图片原始字节，`filename`/`role` 用 query）、`POST /shots/{id}/reference-images/import-local`（`{file_path, role}`）、`PATCH/DELETE /reference-images/{ref_id}`、`GET /reference-images/{ref_id}/file`。
+
 ## 安全开关（默认本机单用户友好）
 - 默认 `AUTH_ENABLED=false`（本机免登录，保持本地工作台开箱即用体验），`RATE_LIMIT_ENABLED=true`（默认 600 次/分钟，`/health` 不计入）。
 - 若需对外暴露，请设置 `AUTH_ENABLED=true` 与高强度 `API_AUTH_TOKEN`；后端要求 `Authorization: Bearer <token>`。前端开发时可通过 `VITE_API_TOKEN` 环境变量传入。

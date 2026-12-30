@@ -66,10 +66,14 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 )
 
         cl = request.headers.get("Content-Length")
-        if cl and cl.isdigit() and int(cl) > settings.max_body_bytes:
+        # Shot reference image uploads carry raw image bytes (validated again to <= 25MB in the route).
+        limit = settings.max_body_bytes
+        if request.method == "POST" and path.endswith("/reference-images"):
+            limit = max(limit, 25 * 1024 * 1024 + 1024)
+        if cl and cl.isdigit() and int(cl) > limit:
             return JSONResponse(
                 status_code=413,
-                content=error_payload("PAYLOAD_TOO_LARGE", "请求体超过大小上限", {"max_body_bytes": settings.max_body_bytes}, request_id),
+                content=error_payload("PAYLOAD_TOO_LARGE", "请求体超过大小上限", {"max_body_bytes": limit}, request_id),
             )
 
         return await call_next(request)

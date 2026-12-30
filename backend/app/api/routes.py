@@ -22,6 +22,7 @@ from app.db.models import (
     ScriptRevision,
     Shot,
     ShotCharacter,
+    ShotReferenceImage,
     ShotRevision,
 )
 from app.schemas.project import (
@@ -57,6 +58,7 @@ from app.services.draft_assets import bind_shot_to_assets, ensure_draft_assets
 from app.services.exporting import build_export_bundle, import_bundle, render_csv, render_markdown
 from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, model_to_dict
 from app.services.planner import generate_storyboard_draft
+from app.services.shot_refs import cleanup_orphan_files, remove_project_ref_dir
 from app.services.storyboard import (
     apply_shot_snapshot,
     get_project_or_404,
@@ -124,6 +126,7 @@ def delete_project(project_id: str, db: Session = Depends(get_db)):
         db.execute(delete(CompiledPrompt).where(CompiledPrompt.shot_id.in_(shot_ids)))
         db.execute(delete(ShotRevision).where(ShotRevision.shot_id.in_(shot_ids)))
         db.execute(delete(ShotCharacter).where(ShotCharacter.shot_id.in_(shot_ids)))
+    db.execute(delete(ShotReferenceImage).where(ShotReferenceImage.project_id == project_id))
     db.execute(delete(AIJob).where(AIJob.project_id == project_id))
     db.execute(delete(ScriptRevision).where(ScriptRevision.project_id == project_id))
     db.execute(delete(Shot).where(Shot.project_id == project_id))
@@ -131,6 +134,7 @@ def delete_project(project_id: str, db: Session = Depends(get_db)):
     db.execute(delete(Scene).where(Scene.project_id == project_id))
     db.delete(p)
     db.commit()
+    remove_project_ref_dir(project_id)
     return Response(status_code=204)
 
 
@@ -298,6 +302,7 @@ def delete_shot(shot_id: str, db: Session = Depends(get_db)):
     p = get_project_or_404(db, project_id)
     p.revision += 1
     db.commit()
+    cleanup_orphan_files(db, project_id)
     return Response(status_code=204)
 
 
@@ -665,6 +670,7 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
         applied_count = 0
         if not preserve:
             # Replace existing shots atomically (existing rows' cascades clean shot_characters/revisions/prompts).
+            db.execute(delete(ShotReferenceImage).where(ShotReferenceImage.project_id == job.project_id))
             db.execute(delete(Shot).where(Shot.project_id == job.project_id))
             assets = ensure_draft_assets(db, job.project_id, draft, create=bool(req.get("auto_create_assets", True)))
             draft["asset_summary"] = assets["summary"]
@@ -692,6 +698,8 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
         job.status = "succeeded"
         job.finished_at = datetime.now(UTC)
         db.commit()
+        if not preserve:
+            cleanup_orphan_files(db, job.project_id)
 
 
 @router.post("/projects/{project_id}/storyboard-jobs", status_code=202)
@@ -856,6 +864,8 @@ def apply_job_draft(
         created.append(shot_to_dict(db, ns))
     get_project_or_404(db, job.project_id).revision += 1
     db.commit()
+    if mode == "replace":
+        cleanup_orphan_files(db, job.project_id)
     return {"created_count": len(created), "mode": mode, "shots": created, "assets": assets["summary"]}
 
 

@@ -98,6 +98,25 @@ class Shot(Base):
     project: Mapped[Project] = relationship(back_populates="shots")
     scene: Mapped[Scene | None] = relationship()
     characters: Mapped[list["Character"]] = relationship("Character", secondary="shot_characters")
+    reference_images: Mapped[list["ShotReferenceImage"]] = relationship(
+        "ShotReferenceImage", cascade="all, delete-orphan", order_by="ShotReferenceImage.order_index",
+    )
+
+
+class ShotReferenceImage(Base):
+    """Per-shot reference images (one or many) used for image-conditioned generation and continuity."""
+    __tablename__ = "shot_reference_images"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(20), default="reference")  # reference | first_frame | last_frame
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    original_name: Mapped[str] = mapped_column(String(255), default="")
+    stored_path: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(String(40), default="image/png")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class ShotCharacter(Base):

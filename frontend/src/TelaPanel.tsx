@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
+import { useGpuConfirm } from './gpuConfirm';
 
 type TelaStatus = {
   online: boolean; ready?: boolean; base_url: string; source?: 'cinepilot_managed' | 'external' | 'offline';
@@ -168,7 +169,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       (status?.online ? '' : '\n服务当前未启动：提交时会自动在后台拉起 tela serve（无窗口、懒加载权重）。\n') +
       (preflight && !preflight.ok ? `\n⚠️ 上次预检未通过（${preflight.summary}），提交可能失败。\n` : '') +
       '\n确认提交生成吗？';
-    if (!confirmFn(msg)) return;
+    const okConfirm = isTestMode ? confirmFn(msg) : await gpuConfirm.askGpuConfirm(msg, true);
+    if (!okConfirm) return;
     setBusy(true);
     try {
       await api('/tela/jobs', {
@@ -188,7 +190,12 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     } catch (e) { onNotice(e instanceof Error ? e.message : String(e)); }
   };
 
+  const gpuConfirm = useGpuConfirm('cinepilot_tela_skip_gpu_confirm');
+  const isTestMode = Boolean(import.meta.env?.MODE === 'test');
+
   return <div>
+    {gpuConfirm.modal}
+    {gpuConfirm.skipped && <div className="hint" style={{ marginBottom: 8 }}>已开启「提交本地视频不再提醒」<button type="button" style={{ marginLeft: 8 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></div>}
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="row space">
         <div>
@@ -249,9 +256,12 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           用 MiniMax-H3 官方六段式模板编译（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；手动改写提示词时仍以你的文本为准）
         </label>
 
-        {mode === 'ref2va' && <label className="field">参考图路径（每行一张，png/jpg/jpeg/webp，最多 3 张；自动追加 :0.92mp 缩放）
-          <textarea value={refsText} onChange={e => { setRefsText(e.target.value); setPreflight(null); }} rows={2} placeholder="D:/图片/主角参考.png" aria-label="参考图路径" />
-        </label>}
+        {mode === 'ref2va' && <>
+          <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里为该镜头挂的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
+          <label className="field">手动参考图路径（可选覆盖；每行一张，png/jpg/jpeg/webp，最多 3 张；自动追加 :0.92mp 缩放）
+            <textarea value={refsText} onChange={e => { setRefsText(e.target.value); setPreflight(null); }} rows={2} placeholder="留空则自动使用分镜编辑器里挂的参考图；例如 D:/图片/主角参考.png" aria-label="参考图路径" />
+          </label>
+        </>}
 
         <div className="grid two">
           <label className="field">快速尺寸档位（点击填入下方覆盖尺寸）

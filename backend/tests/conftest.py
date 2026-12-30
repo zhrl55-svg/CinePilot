@@ -16,6 +16,8 @@ def _isolate_llm_config(tmp_path, monkeypatch):
     """Never read the developer's real backend/data/llm_config.json in tests (prevents real LLM calls)."""
     import app.adapters.llm as llm_mod
     monkeypatch.setattr(llm_mod, "_llm_config_path", lambda: tmp_path / "llm_config_isolated.json")
+    import app.services.shot_refs as refs_mod
+    monkeypatch.setattr(refs_mod, "refs_root", lambda: tmp_path / "shot_refs")
 
 
 @pytest.fixture()
