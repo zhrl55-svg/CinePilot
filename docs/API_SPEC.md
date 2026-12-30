@@ -1,0 +1,142 @@
+# CinePilot API 接口规范 v0.1
+
+> 状态：**MVP 已全部实现**（2026-12-30 更新）。下表 M2~M5 全部接口（含 `POST /projects/{id}/storyboard-jobs`、`GET /jobs/{id}`、`POST /jobs/{id}/cancel` 以及扩展的 `POST /jobs/{id}/apply`、`POST /jobs/{id}/run`、`GET/POST /shots/{id}/revisions...`、`GET/POST /model-versions/{id}/evidence`）均已实现并通过测试；另补充了 `GET /projects/{id}/scripts`（修订列表，空项目返回 `[]` 而非 404）与 `POST /projects/import`（JSON 往返导入新建项目、不覆盖现有项目）。MVP 只支持提示词导出，不调用第三方视频生成 API。
+>
+> 当前实现补充约定：
+> - `PUT /projects/{id}/shots/order` 支持可选 `recalculate_timeline`（默认 `true`，按新顺序紧凑重算 `start_ms`；设为 `false` 时保留原 `start_ms` 并在响应 `timeline_issues` 中报告重叠/空隙）。
+> - 角色/场景更新若修改 `locked_fields` 中的字段，需显式传 `force: true`，否则返回 `409 LOCKED_FIELD_CONFLICT`；删除被引用角色/场景返回 `409 CHARACTER_IN_USE` / `SCENE_IN_USE`，传 `?force=true` 时解除引用后删除。
+> - `GET /model-versions` 当前只内置两个**虚构测试模型**（`example_provider/fictional_video_alpha` 与 `fictional_video_beta`），能力未知处使用 `null` 并给出 `CAPABILITY_UNKNOWN` warning。
+
+## 1. 基础约定
+- Base URL：`/api/v1`；HTTPS（正式部署）；JSON 请求/响应，UTF-8。
+- ID：UUID 字符串；时间：UTC RFC3339；镜头时间：整数毫秒 `start_ms` / `duration_ms`。
+- 分页：`limit` 默认20，最大100；`cursor` 游标；响应 `items,next_cursor`。
+- 排序：镜头按 `order_index` 升序；修改顺序采用单次事务。
+- 创建：`201 Created`；读取/修改：`200 OK`；删除：`204 No Content`；异步提交：`202 Accepted`。
+- 失败：`400` 语法/业务参数、`401` 未认证、`403` 无权限、`404` 不存在、`409` 版本冲突、`413` 上传超限、`422` Schema校验失败、`429` 限流、`500` 内部错误、`503` 模型服务不可用。
+- 正式部署使用登录态或 Bearer Token；本地单用户模式可暂时免登录，但不得暴露在公网。
+- 写入请求携带 `X-Request-ID`（可选）；异步创建支持 `Idempotency-Key`（建议）。
+- 错误格式：
+```json
+{"error":{"code":"SHOT_VERSION_CONFLICT","message":"镜头已被其他修改更新","details":{"current_version":3},"request_id":"req-123"}}
+```
+
+## 2. API 一览
+| 方法 | 路径 | 功能 | 阶段 |
+|---|---|---|---|
+| GET | `/health` | 健康检查 | M1 |
+| POST | `/projects` | 创建项目 | M2 |
+| GET | `/projects` | 项目列表 | M2 |
+| GET | `/projects/{project_id}` | 项目详情 | M2 |
+| PATCH | `/projects/{project_id}` | 修改项目 | M2 |
+| DELETE | `/projects/{project_id}` | 删除项目 | M2 |
+| POST | `/projects/{project_id}/scripts` | 保存剧本新修订 | M2 |
+| GET | `/projects/{project_id}/scripts/latest` | 获取最新剧本 | M2 |
+| POST | `/projects/{project_id}/storyboard-jobs` | 异步生成分镜草稿 | M2 |
+| GET | `/jobs/{job_id}` | 查询生成任务 | M2 |
+| POST | `/jobs/{job_id}/cancel` | 取消任务 | M2 |
+| GET | `/projects/{project_id}/shots` | 列出镜头 | M2 |
+| POST | `/projects/{project_id}/shots` | 创建镜头 | M2 |
+| PATCH | `/shots/{shot_id}` | 更新镜头（乐观锁） | M2 |
+| DELETE | `/shots/{shot_id}` | 删除镜头 | M2 |
+| PUT | `/projects/{project_id}/shots/order` | 重排镜头 | M2 |
+| GET/POST | `/projects/{project_id}/characters` | 列出/创建角色 | M3 |
+| GET/PATCH/DELETE | `/characters/{character_id}` | 角色详情/修改/删除 | M3 |
+| GET/POST | `/projects/{project_id}/scenes` | 列出/创建场景 | M3 |
+| GET/PATCH/DELETE | `/scenes/{scene_id}` | 场景详情/修改/删除 | M3 |
+| POST | `/projects/{project_id}/consistency/check` | 一致性检查 | M3 |
+| GET | `/model-versions` | 模型版本注册表 | M4 |
+| GET | `/model-versions/{id}` | 能力、来源与验证状态 | M4 |
+| POST | `/compatibility/check` | 目标模型兼容性校验 | M4 |
+| POST | `/prompts/compile` | 生成模型专用提示词 | M4 |
+| GET | `/projects/{project_id}/export` | 导出项目制作包 | M5 |
+
+> 后续 API / ComfyUI 生成任务属于 P2 扩展，不在本规范 MVP 的对外能力承诺内。
+
+## 3. 关键接口契约
+### 3.1 创建项目
+`POST /api/v1/projects`
+```json
+{"name":"星空之约 MV","project_type":"music_video","aspect_ratio":"16:9","target_duration_ms":30000,"language":"zh-CN"}
+```
+`201`：
+```json
+{"id":"550e8400-e29b-41d4-a716-446655440000","name":"星空之约 MV","project_type":"music_video","aspect_ratio":"16:9","target_duration_ms":30000,"language":"zh-CN","status":"draft","created_at":"2026-12-30T00:00:00Z","updated_at":"2026-12-30T00:00:00Z"}
+```
+约束：名称1～80字符；时长1000～3600000ms；画幅首版 `16:9/9:16/1:1`。
+
+### 3.2 保存剧本
+`POST /api/v1/projects/{project_id}/scripts`
+```json
+{"input_type":"lyrics","content":"夜晚的城市，女孩走在雨中。\n她停下脚步，抬头望向天空。"}
+```
+`201`：`{"id":"<uuid>","project_id":"<uuid>","revision_no":2,"created_at":"2026-12-30T00:00:00Z"}`。服务端递增 `revision_no`；旧版本不可覆盖。
+
+### 3.3 异步分镜生成
+`POST /api/v1/projects/{project_id}/storyboard-jobs`
+```json
+{"script_revision_id":"<uuid>","strategy":"story_scene_shot","target_shot_count":12,"preserve_existing":true}
+```
+`202`：`{"job_id":"<uuid>","status":"queued"}`。
+- `preserve_existing=true`：生成草稿而不直接替换当前镜头；用户确认后才能导入。
+- AI 响应必须通过 SCHEMA 校验；不合规时任务失败且原镜头保持不变。
+- `GET /jobs/{id}` 返回 `status: queued|running|succeeded|failed|cancelled`，`result` 仅成功时出现，`error` 仅失败时出现。
+- 同一 `Idempotency-Key` 与相同请求体重复提交返回同一任务；键相同但请求体不同返回409。
+
+### 3.4 更新镜头
+`PATCH /api/v1/shots/{shot_id}`
+```json
+{"expected_version":2,"changes":{"duration_ms":5000,"shot_size":"wide","camera_angle":"low_angle","camera_motion":"slow_dolly_in","action":"人物抬头看向星空"}}
+```
+`200` 返回更新后的完整 `Shot`，其中 `version=3`。版本不匹配返回 `409 SHOT_VERSION_CONFLICT`，**不得静默覆盖**。
+
+### 3.5 镜头重排
+`PUT /api/v1/projects/{project_id}/shots/order`
+```json
+{"shot_ids":["<shot-uuid-1>","<shot-uuid-2>"],"expected_project_revision":4}
+```
+服务端校验列表包含项目全部现存镜头且不重复，原子更新 `order_index`，返回新 `project_revision`。注意项目修订号是 API 所需并发字段，数据库实现需在 `projects` 中增加 `revision INTEGER DEFAULT 1`（详见 SCHEMA）。
+
+### 3.6 模型兼容性检查
+`POST /api/v1/compatibility/check`
+```json
+{"shot_ids":["<shot-uuid-1>"],"model_version_ids":["<model-version-uuid-1>"]}
+```
+`200`：
+```json
+{"results":[{"shot_id":"<shot-uuid-1>","model_version_id":"<model-version-uuid-1>","verification_status":"unverified","issues":[{"severity":"warning","code":"CAPABILITY_UNKNOWN","field":"duration_ms","expected":null,"actual":5000,"explanation":"该版本时长限制尚未核实","proposed_action":"核对官方文档后再生成"}]}]}
+```
+未知能力只能返回 `unknown/warning`，不能擅自判断支持或不支持。
+
+### 3.7 编译提示词
+`POST /api/v1/prompts/compile`
+```json
+{"shot_ids":["<shot-uuid-1>"],"model_version_ids":["<model-version-uuid-1>"],"include_compatibility":true}
+```
+`200`：
+```json
+{"items":[{"shot_id":"<shot-uuid-1>","model_version_id":"<model-version-uuid-1>","template_version":"v1","positive_prompt":"Wide shot of a person looking up at a starry sky, slow dolly in.","negative_prompt":null,"required_assets":[],"suggested_parameters":{},"warnings":["模型版本能力尚未验证"],"verification_status":"unverified"}]}
+```
+编译不改变原始镜头。真实模型专用适配器只在对应版本的能力已验证后启用；否则只能返回通用草稿并明确标记。
+
+### 3.8 导出
+`GET /api/v1/projects/{project_id}/export?format=json|csv|md&include_prompts=true`
+- `200` 返回附件流，`Content-Disposition: attachment`。
+- JSON 含 `schema_version`、项目、剧本修订、角色、场景、镜头和已编译提示词快照。
+- CSV 为一镜头一行；UTF-8 BOM；防范电子表格公式注入（以 `= + - @` 开头的用户文本需安全转义）。
+- Markdown 包含模型版本与验证状态。
+
+## 4. 安全与约束
+- 用户只能访问自己的项目及关联资源；所有嵌套资源校验 `project_id` 一致性。
+- 不能在日志、导出中包含 API 密钥；第三方凭据由后端安全管理。
+- 限制剧本请求体大小（初版建议<=100KB）、镜头批量上限（建议<=100）。
+- 异步生成调用设置超时、重试上限、费用预算与取消入口。
+- 前端应区分 `pending / saved / error / conflict`；保存失败时保留本地编辑。
+
+## 5. 契约测试清单
+- 创建、列表、读取、更新、删除项目。
+- 版本冲突409、未知资源404、错误字段422。
+- 生成失败时原镜头不变；任务重复提交幂等。
+- 重排镜头时重复ID、跨项目ID被拒绝。
+- 未验证模型能力显示警告。
+- JSON导出符合 SCHEMA；CSV 可正确打开中文且避免公式注入。

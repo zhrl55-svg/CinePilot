@@ -1,0 +1,36 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import OperationalError, ProgrammingError
+
+from app.api.errors import register_error_handlers
+from app.api.routes import router
+from app.api.security import SecurityMiddleware
+from app.db.base import SessionLocal
+from app.services.model_registry import ensure_seed_models
+from app.settings import settings
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):  # noqa: ARG001
+    try:
+        with SessionLocal() as db:
+            ensure_seed_models(db)
+    except (OperationalError, ProgrammingError):
+        # Database not yet migrated (alembic upgrade head still pending): skip seed without blocking startup.
+        pass
+    yield
+
+
+app = FastAPI(title="CinePilot API", version="0.3.0", lifespan=lifespan)
+app.add_middleware(SecurityMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[x.strip() for x in settings.cors_origins.split(",")],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
+    allow_headers=["*"],
+)
+register_error_handlers(app)
+app.include_router(router)

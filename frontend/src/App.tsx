@@ -1,0 +1,655 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createApi } from './api';
+import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem } from './types';
+
+const PAGES: { key: Page; label: string; icon: string }[] = [
+  { key: 'projects', label: '项目中心', icon: '▦' },
+  { key: 'script', label: 'AI 导演 / 剧本', icon: '✦' },
+  { key: 'storyboard', label: '分镜编辑器', icon: '▤' },
+  { key: 'assets', label: '角色与场景', icon: '♧' },
+  { key: 'models', label: '模型适配', icon: '◈' },
+  { key: 'export', label: '导出中心', icon: '⇩' },
+];
+
+const STATUS_LABEL: Record<string, string> = { verified: '已验证', partial: '部分验证', unverified: '未验证', deprecated: '已弃用' };
+
+export function App({
+  apiBase = '/api/v1',
+  getAuthToken,
+  confirmFn = (msg: string) => window.confirm(msg),
+  alertFn = (msg: string) => window.alert(msg),
+  initialProjectId,
+}: {
+  apiBase?: string;
+  getAuthToken?: () => string;
+  confirmFn?: (msg: string) => boolean;
+  alertFn?: (msg: string) => void;
+  initialProjectId?: string;
+}) {
+  const [api] = useState(() => createApi(apiBase, getAuthToken));
+
+  const [page, setPage] = useState<Page>('projects');
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [project, setProject] = useState<Project | null>(null);
+  const [shots, setShots] = useState<Shot[]>([]);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [name, setName] = useState('星空之约 MV');
+  const [kind, setKind] = useState('music_video');
+  const [ratio, setRatio] = useState('16:9');
+  const [seconds, setSeconds] = useState(30);
+  const [script, setScript] = useState('');
+  const [scriptType, setScriptType] = useState('lyrics');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [models, setModels] = useState<ModelVersion[]>([]);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [compiledItems, setCompiledItems] = useState<CompiledItem[]>([]);
+  const [evidenceModel, setEvidenceModel] = useState<ModelVersion | null>(null);
+  const [evidenceItems, setEvidenceItems] = useState<Evidence[]>([]);
+
+  const [characters, setCharacters] = useState<Character[]>([]);
+  const [scenes, setScenes] = useState<Scene[]>([]);
+  const [legacyAssets, setLegacyAssets] = useState<{ type: string; name: string; description: string }[] | null>(null);
+  const [assetType, setAssetType] = useState<'characters' | 'scenes'>('characters');
+  const [assetName, setAssetName] = useState('');
+  const [assetDescription, setAssetDescription] = useState('');
+  const [assetLocked, setAssetLocked] = useState('');
+  const [consistencyText, setConsistencyText] = useState('');
+
+  // AI storyboard generation state
+  const [targetCount, setTargetCount] = useState(12);
+  const [draftJob, setDraftJob] = useState<JobInfo | null>(null);
+  const [jobHistory, setJobHistory] = useState<JobInfo[]>([]);
+  const [revisions, setRevisions] = useState<ShotRevisionItem[]>([]);
+
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const alertError = (e: unknown) => setNotice(e instanceof Error ? e.message : String(e));
+
+  const refreshProjects = useCallback(async () => {
+    try { setProjects(await api<Project[]>('/projects')); } catch (e) { alertError(e); }
+  }, [api]);
+
+  const refreshModels = useCallback(async () => {
+    try {
+      const r = await api<{ items: ModelVersion[] }>('/model-versions');
+      setModels(r.items);
+      setSelectedModels(old => old.length ? old.filter(id => r.items.some(m => m.id === id && m.verification_status !== 'deprecated')) : r.items.filter(m => m.verification_status !== 'deprecated' && !m.is_fictional_test_model).slice(0, 2).map(m => m.id));
+    } catch (e) { alertError(e); }
+  }, [api]);
+
+  const refreshShots = useCallback(async (id: string) => {
+    const rows = await api<Shot[]>(`/projects/${id}/shots`);
+    setShots(rows);
+    setSelected(old => (rows.some(s => s.id === old) ? old : rows[0]?.id ?? null));
+    return rows;
+  }, [api]);
+
+  const refreshBible = useCallback(async (id: string) => {
+    const [c, s] = await Promise.all([api<Character[]>(`/projects/${id}/characters`), api<Scene[]>(`/projects/${id}/scenes`)]);
+    setCharacters(c); setScenes(s);
+  }, [api]);
+
+  const refreshJobs = useCallback(async (pid: string) => {
+    const r = await api<{ items: JobInfo[] }>(`/projects/${pid}/jobs`);
+    setJobHistory(r.items);
+  }, [api]);
+
+  useEffect(() => {
+    void (async () => {
+      await refreshProjects();
+      await refreshModels();
+      if (initialProjectId) {
+        const p = await api<Project>(`/projects/${initialProjectId}`);
+        setProject(p);
+      }
+    })().catch(alertError);
+  }, [refreshProjects, refreshModels, initialProjectId, api]);
+
+  useEffect(() => {
+    if (!project) return;
+    void refreshShots(project.id).catch(alertError);
+    void refreshBible(project.id).catch(alertError);
+    void refreshJobs(project.id).catch(() => undefined);
+    api<{ content: string; input_type: string }[]>(`/projects/${project.id}/scripts`)
+      .then(rows => { if (rows[0]) { setScript(rows[0].content); setScriptType(rows[0].input_type); } else setScript(''); })
+      .catch(() => setScript(''));
+    try {
+      const raw = localStorage.getItem('cinepilot-assets-' + project.id);
+      if (raw) {
+        const data = JSON.parse(raw);
+        const legacy = [
+          ...(data.characters || []).map((a: { name: string; description: string }) => ({ type: 'characters', name: a.name, description: a.description || '' })),
+          ...(data.scenes || []).map((a: { name: string; description: string }) => ({ type: 'scenes', name: a.name, description: a.description || '' })),
+        ];
+        setLegacyAssets(legacy.length ? legacy : null);
+      } else setLegacyAssets(null);
+    } catch { setLegacyAssets(null); }
+    setCompiledItems([]);
+    setConsistencyText('');
+    setDraftJob(null);
+  }, [project?.id]);
+
+  useEffect(() => {
+    if (!project || !selected) { setRevisions([]); return; }
+    api<{ items: ShotRevisionItem[] }>(`/shots/${selected}/revisions`)
+      .then(r => setRevisions(r.items))
+      .catch(() => setRevisions([]));
+  }, [project?.id, selected, shots]);
+
+  const openProject = (p: Project) => { setProject(p); setPage('storyboard'); setNotice('已打开项目'); };
+
+  const createProject = async () => {
+    if (!name.trim() || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) { setNotice('请输入有效名称和 1～3600 秒的整数时长'); return; }
+    setBusy(true);
+    try {
+      const p = await api<Project>('/projects', { method: 'POST', body: JSON.stringify({ name: name.trim(), project_type: kind, aspect_ratio: ratio, target_duration_ms: seconds * 1000, language: 'zh-CN' }) });
+      await refreshProjects(); setProject(p); setPage('script'); setNotice('项目已创建');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const deleteProject = async (p: Project) => {
+    if (!confirmFn(`确定删除项目「${p.name}」及其剧本、镜头、角色场景？此操作不可撤销。`)) return;
+    setBusy(true);
+    try {
+      await api(`/projects/${p.id}`, { method: 'DELETE' });
+      if (project?.id === p.id) { setProject(null); setShots([]); }
+      await refreshProjects(); setNotice('项目已删除');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const saveScript = async () => {
+    if (!project) { setNotice('请先创建或选择项目'); return; }
+    if (!script.trim()) { setNotice('剧本不能为空'); return; }
+    if (new TextEncoder().encode(script).length > 100 * 1024) { setNotice('剧本超过 100KB 上限，请拆分后保存'); return; }
+    setBusy(true);
+    try {
+      await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: scriptType, content: script }) });
+      setNotice('剧本修订已保存到数据库（旧版本保留）');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const generateStoryboard = async (preserveExisting = true) => {
+    if (!project) { setNotice('请先选择项目'); return; }
+    setBusy(true);
+    try {
+      // Save latest script first so the planner uses exactly what is in the editor
+      if (script.trim()) {
+        await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: scriptType, content: script }) });
+      }
+      const idem = `ui-${project.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const job = await api<JobInfo>(`/projects/${project.id}/storyboard-jobs`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idem },
+        body: JSON.stringify({ target_shot_count: targetCount, preserve_existing: preserveExisting }),
+      });
+      await refreshJobs(project.id);
+      if (job.status === 'failed') {
+        setNotice(`生成失败：${job.error?.message || '未知错误'}（原分镜保持不变）`);
+      } else if (preserveExisting) {
+        setDraftJob(job);
+        setNotice(`已生成 ${job.result?.shots.length || 0} 个分镜草稿（未修改现有分镜，确认后再导入）`);
+      } else {
+        await refreshShots(project.id);
+        setProject(await api<Project>(`/projects/${project.id}`));
+        setNotice('已用新分镜替换项目分镜（历史任务快照已保留）');
+      }
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const applyDraft = async (jobId: string, mode: 'append' | 'replace') => {
+    if (!project) return;
+    if (mode === 'replace' && !confirmFn('确定用草稿替换当前项目全部镜头吗？')) return;
+    setBusy(true);
+    try {
+      await api(`/jobs/${jobId}/apply?mode=${mode}`, { method: 'POST' });
+      await refreshShots(project.id);
+      setProject(await api<Project>(`/projects/${project.id}`));
+      setDraftJob(null);
+      setNotice(`草稿已导入（${mode === 'replace' ? '替换' : '追加'}模式）`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const restoreRevision = async (revisionNo: number) => {
+    const current = shots.find(s => s.id === selected);
+    if (!current || !project) return;
+    if (!confirmFn(`确定将当前镜头恢复到历史版本 #${revisionNo} 吗？（当前版本会保留在版本记录中）`)) return;
+    setBusy(true);
+    try {
+      await api<Shot>(`/shots/${current.id}/revisions/${revisionNo}/restore`, { method: 'POST', body: JSON.stringify({ expected_version: current.version }) });
+      await refreshShots(project.id);
+      setNotice(`已恢复至版本 #${revisionNo} 的内容（新版本号已递增）`);
+    } catch (e) { alertError(e); await refreshShots(project.id).catch(() => undefined); } finally { setBusy(false); }
+  };
+
+  const addShot = async (action = '请填写镜头描述') => {
+    if (!project) { setNotice('请先创建项目'); return; }
+    setBusy(true);
+    try {
+      const start = shots.reduce((n, s) => Math.max(n, s.start_ms + s.duration_ms), 0);
+      const row = await api<Shot>(`/projects/${project.id}/shots`, {
+        method: 'POST',
+        body: JSON.stringify({ order_index: shots.length, start_ms: start, duration_ms: 5000, shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'static', action }),
+      });
+      await refreshShots(project.id);
+      setProject(await api<Project>(`/projects/${project.id}`));
+      setSelected(row.id); setPage('storyboard'); setNotice('镜头已创建');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const updateShot = async (changes: Record<string, unknown>) => {
+    const current = shots.find(s => s.id === selected);
+    if (!current || !project) return;
+    setBusy(true);
+    try {
+      const updated = await api<Shot>(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes }) });
+      setShots(old => old.map(s => (s.id === updated.id ? updated : s)));
+      setNotice('镜头已保存（版本 v' + updated.version + '）');
+    } catch (e) {
+      alertError(e);
+      await refreshShots(project.id).catch(() => undefined);
+    } finally { setBusy(false); }
+  };
+
+  const deleteShot = async () => {
+    const current = shots.find(s => s.id === selected);
+    if (!current || !project || !confirmFn('确定删除当前镜头吗？')) return;
+    setBusy(true);
+    try {
+      await api(`/shots/${current.id}`, { method: 'DELETE' });
+      await refreshShots(project.id);
+      setProject(await api<Project>(`/projects/${project.id}`));
+      setNotice('镜头已删除');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const duplicate = () => {
+    const current = shots.find(s => s.id === selected);
+    if (current) void addShot(current.action + '（副本）');
+  };
+
+  const move = async (delta: number) => {
+    const current = shots.find(s => s.id === selected);
+    if (!current || !project || busy) return;
+    const idx = shots.findIndex(s => s.id === current.id);
+    const target = idx + delta;
+    if (target < 0 || target >= shots.length) { setNotice('已到达列表边界'); return; }
+    setBusy(true);
+    try {
+      const freshProject = await api<Project>(`/projects/${project.id}`);
+      const ids = shots.map(s => s.id);
+      [ids[idx], ids[target]] = [ids[target], ids[idx]];
+      const res = await api<{ project_revision: number; shots: Shot[]; timeline_issues: Issue[] }>(`/projects/${project.id}/shots/order`, {
+        method: 'PUT', body: JSON.stringify({ shot_ids: ids, expected_project_revision: freshProject.revision }),
+      });
+      setShots(res.shots);
+      setProject({ ...freshProject, revision: res.project_revision });
+      setNotice(res.timeline_issues.length ? `顺序已保存；时间线提示：${res.timeline_issues.map(t => t.code).join(', ')}` : '镜头顺序已保存到数据库');
+    } catch (e) { alertError(e); await refreshShots(project.id).catch(() => undefined); } finally { setBusy(false); }
+  };
+
+  const saveAsset = async () => {
+    if (!project) { setNotice('请先选择项目'); return; }
+    if (!assetName.trim()) { setNotice('请填写名称'); return; }
+    setBusy(true);
+    try {
+      if (assetType === 'characters') {
+        await api(`/projects/${project.id}/characters`, {
+          method: 'POST',
+          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), wardrobe: assetLocked.trim() ? { top: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['wardrobe.top'] : [] }),
+        });
+      } else {
+        await api(`/projects/${project.id}/scenes`, {
+          method: 'POST',
+          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), lighting: assetLocked.trim() ? { style: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['lighting.style'] : [] }),
+        });
+      }
+      await refreshBible(project.id);
+      setAssetName(''); setAssetDescription(''); setAssetLocked('');
+      setNotice('设定已保存到后端数据库');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const removeAsset = async (id: string, nameItem: string) => {
+    if (!project) return;
+    const url = assetType === 'characters' ? `/characters/${id}` : `/scenes/${id}`;
+    try {
+      await api(url, { method: 'DELETE' });
+      await refreshBible(project.id); await refreshShots(project.id);
+      setNotice(`已删除「${nameItem}」`);
+    } catch (e) {
+      if ((e as { status?: number }).status === 409 && confirmFn(`「${nameItem}」正被镜头引用。是否确认解除引用并删除？`)) {
+        await api(url + '?force=true', { method: 'DELETE' });
+        await refreshBible(project.id); await refreshShots(project.id);
+        setNotice(`已解除引用并删除「${nameItem}」`);
+      } else alertError(e);
+    }
+  };
+
+  const migrateLegacyAssets = async () => {
+    if (!project || !legacyAssets) return;
+    setBusy(true);
+    try {
+      for (const item of legacyAssets) {
+        if (item.type === 'characters') await api(`/projects/${project.id}/characters`, { method: 'POST', body: JSON.stringify({ name: item.name, description: item.description }) });
+        else await api(`/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ name: item.name, description: item.description }) });
+      }
+      await refreshBible(project.id);
+      setLegacyAssets(null);
+      setNotice('旧浏览器设定已迁移到数据库（原 localStorage 数据未删除）');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const runConsistency = async () => {
+    if (!project) return;
+    setBusy(true);
+    try {
+      const r = await api<{ issue_count: number; results: { action: string; issues: Issue[] }[]; timeline_issues: Issue[] }>(`/projects/${project.id}/consistency/check`, { method: 'POST', body: JSON.stringify({}) });
+      const lines: string[] = [];
+      r.results.forEach((res, i) => {
+        if (res.issues.length) lines.push(`镜头 ${i + 1}「${res.action.slice(0, 16)}」：\n` + res.issues.map(iss => `  ⚠ [${iss.severity}] ${iss.explanation} → ${iss.proposed_action || ''}`).join('\n'));
+      });
+      if (r.timeline_issues.length) lines.push('时间线提示：\n' + r.timeline_issues.map(t => `  [${t.severity}] ${t.explanation}`).join('\n'));
+      setConsistencyText(lines.length ? lines.join('\n\n') : `一致性检查通过（共检查 ${r.results.length} 个镜头，无锁定属性冲突）。`);
+      setNotice('一致性检查完成');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const compile = async () => {
+    if (!shots.length || !selectedModels.length) { setNotice('需要至少一个镜头和一个目标模型版本'); return; }
+    setBusy(true);
+    try {
+      const r = await api<{ items: CompiledItem[] }>('/prompts/compile', { method: 'POST', body: JSON.stringify({ shot_ids: shots.map(s => s.id), model_version_ids: selectedModels, include_compatibility: true }) });
+      setCompiledItems(r.items);
+      setNotice(`已为 ${shots.length} 个镜头 × ${selectedModels.length} 个模型版本生成编译快照（未验证参数已标注警告）`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const showEvidence = async (m: ModelVersion) => {
+    setEvidenceModel(m);
+    try {
+      const r = await api<{ items: Evidence[] }>(`/model-versions/${m.id}/evidence`);
+      setEvidenceItems(r.items);
+    } catch (e) { alertError(e); setEvidenceItems([]); }
+  };
+
+  const download = async (ext: 'json' | 'csv' | 'md') => {
+    if (!project) { setNotice('请先创建或选择项目'); return; }
+    setBusy(true);
+    try {
+      const headers: Record<string, string> = {};
+      const tok = getAuthToken?.();
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      const res = await fetch(`${apiBase}/projects/${project.id}/export?format=${ext}&include_prompts=true`, { headers });
+      if (!res.ok) { const b = await res.json().catch(() => null); throw new Error(b?.error?.message || `导出失败 HTTP ${res.status}`); }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${project.name.replace(/[\\/:*?"<>|]/g, '_')}.${ext}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(`已从后端导出正式 ${ext.toUpperCase()} 制作包（schema_version 1.0.0）`);
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const importJson = async (file: File) => {
+    setBusy(true);
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      const r = await api<{ project: { id: string }; shots_created: number }>('/projects/import', { method: 'POST', body: JSON.stringify(data) });
+      await refreshProjects();
+      const p = await api<Project>(`/projects/${r.project.id}`);
+      setProject(p); setPage('storyboard');
+      setNotice(`导入成功：新建项目「${p.name}」（${r.shots_created} 个镜头），未覆盖原项目`);
+    } catch (e) { alertError(e); } finally { setBusy(false); if (fileRef.current) fileRef.current.value = ''; }
+  };
+
+  const current = shots.find(s => s.id === selected);
+
+  return <div className="app">
+    <aside className="sidebar">
+      <div className="brand"><span className="brandIcon">▶</span><span>CinePilot<small>AI Director Studio</small></span></div>
+      <nav>{PAGES.map(p => <button key={p.key} className={page === p.key ? 'active' : ''} onClick={() => setPage(p.key)}><span className="navIcon">{p.icon}</span>{p.label}</button>)}</nav>
+      <div className="sidebarFoot"><span>◉</span><div>Creator<small>本地开发版本 · v0.5</small></div></div>
+    </aside>
+    <main className="main">
+      <header className="topbar">
+        <div>
+          <div className="breadcrumb">我的项目　›　{project?.name || '尚未选择项目'}</div>
+          <div className="projectLine">
+            <div className="projectAvatar">✦</div>
+            <div><h1>{project?.name || 'CinePilot Studio'}</h1><span className="meta">{project ? `时长：${project.target_duration_ms / 1000}秒　画幅：${project.aspect_ratio}` : '多模型 AI 视频创作工作台'}</span></div>
+            {project && <span className="tag">{project.project_type === 'music_video' ? 'MV' : project.project_type}</span>}
+          </div>
+        </div>
+        <div className="row">
+          {project && <button onClick={() => setPage('projects')}>切换项目</button>}
+          <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
+        </div>
+      </header>
+      <div className="tabs">{PAGES.map(p => <button key={p.key} className={page === p.key ? 'selected' : ''} onClick={() => setPage(p.key)}>{p.label}</button>)}</div>
+      <p className="notice" role="status" aria-live="polite">{busy ? '正在处理… ' : ''}{notice}</p>
+
+      {page === 'projects' && <div className="grid two">
+        <section className="panel">
+          <h2>＋ 创建新项目</h2>
+          <label className="field">项目名称<input value={name} maxLength={80} onChange={e => setName(e.target.value)} /></label>
+          <label className="field">项目类型<select value={kind} onChange={e => setKind(e.target.value)}><option value="music_video">音乐 MV</option><option value="advertisement">广告短片</option><option value="short_film">剧情短片</option></select></label>
+          <div className="grid two">
+            <label className="field">画幅<select value={ratio} onChange={e => setRatio(e.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option></select></label>
+            <label className="field">时长（秒）<input type="number" min="1" max="3600" value={seconds} onChange={e => setSeconds(Number(e.target.value))} /></label>
+          </div>
+          <div className="row">
+            <button className="primary" disabled={busy} onClick={createProject}>✦ 创建项目</button>
+            <button disabled={busy} onClick={() => fileRef.current?.click()}>导入 JSON 制作包</button>
+            <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
+          </div>
+        </section>
+        <section className="panel">
+          <h2>我的项目</h2>
+          {projects.length === 0 ? <div className="empty">暂无项目，创建一个开始创作。</div> : <div className="projectGrid">{projects.map(p => <div className="assetCard" key={p.id}>
+            <button className="projectCard" style={{ width: '100%', border: 'none', background: 'transparent', padding: 0 }} onClick={() => openProject(p)}><strong>{p.name}</strong><span>{p.aspect_ratio} · {p.target_duration_ms / 1000}秒</span><small>打开项目 →</small></button>
+            <div className="row" style={{ marginTop: 10 }}><button onClick={() => { setProject(p); setPage('script'); }}>编辑信息</button><button onClick={() => void deleteProject(p)}>删除</button></div>
+          </div>)}</div>}
+          {project && <ProjectEdit key={project.id} project={project} onSaved={p => { setProject(p); void refreshProjects(); setNotice('项目信息已更新'); }} onError={alertError} api={api} />}
+        </section>
+      </div>}
+
+      {page === 'script' && <section className="panel scriptPanel">
+        <div className="row space"><h2>✦ AI 导演 / 剧本输入</h2><span className="tag">修订持久化 + LLM 分镜生成</span></div>
+        <p className="hint">剧本保存为不可变修订版本。点击「生成 AI 分镜草稿」会调用后端分镜规划任务（默认使用本地内置 Mock Provider，零费用、不联网；也可由运维配置真实 LLM）。草稿生成后先预览，确认后才会导入当前项目，失败不会覆盖原分镜。</p>
+        <label className="field">输入类型<select value={scriptType} onChange={e => setScriptType(e.target.value)}><option value="lyrics">歌词 MV</option><option value="script">故事 / 剧本</option><option value="advertisement">广告创意</option><option value="custom">自定义</option></select></label>
+        <label className="field">故事 / 歌词<textarea className="large" value={script} onChange={e => setScript(e.target.value)} placeholder="夜晚，城市灯光倒映在雨后的街道上。女主站在窗前，缓缓抬头望向天空……" /></label>
+        <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
+        <div className="row">
+          <button disabled={busy || !project} onClick={saveScript}>▣ 保存剧本修订</button>
+          <button className="primary" disabled={!project || busy} onClick={() => void generateStoryboard(true)}>✦ 生成 AI 分镜草稿（保留现有）</button>
+          <button disabled={!project || busy} onClick={() => void generateStoryboard(false)}>直接生成并替换分镜</button>
+          <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
+        </div>
+
+        {draftJob?.result && <div className="panel" style={{ marginTop: 16, background: '#152038' }}>
+          <div className="row space"><h2>分镜草稿预览（任务 {draftJob.job_id.slice(0, 8)}）</h2><span className="tag">{draftJob.result.shots.length} 个镜头</span></div>
+          <p className="hint">{draftJob.result.story_summary}</p>
+          <div style={{ maxHeight: 260, overflow: 'auto' }}>
+            {draftJob.result.shots.map((s, i) => <div key={i} className="assetCard" style={{ marginBottom: 8 }}><strong>S{String(i + 1).padStart(3, '0')}</strong> [{s.shot_size} · {s.camera_motion} · {(s.duration_ms / 1000).toFixed(1)}s] {s.action}<div className="hint">{s.narrative_purpose}</div></div>)}
+          </div>
+          <div className="row" style={{ marginTop: 12 }}>
+            <button className="primary" onClick={() => void applyDraft(draftJob.job_id, 'append')}>追加导入到当前项目</button>
+            <button onClick={() => void applyDraft(draftJob.job_id, 'replace')}>替换当前项目分镜</button>
+            <button onClick={() => setDraftJob(null)}>放弃草稿</button>
+          </div>
+        </div>}
+
+        {jobHistory.length > 0 && <div style={{ marginTop: 18 }}>
+          <h2>最近生成任务</h2>
+          {jobHistory.slice(0, 5).map(j => <div key={j.job_id} className="row space" style={{ padding: '6px 0', borderBottom: '1px solid #283654', fontSize: 12 }}>
+            <span>任务 {j.job_id.slice(0, 8)} · 状态 {j.status}{j.error ? ` · 失败原因：${j.error.message}` : j.result ? ` · ${j.result.shots.length} 个镜头` : ''}</span>
+            {j.status === 'succeeded' && j.result && <button onClick={() => setDraftJob(j)}>查看/导入草稿</button>}
+          </div>)}
+        </div>}
+      </section>}
+
+      {page === 'storyboard' && <div className="workspace">
+        <section className="panel shotList">
+          <div className="row space"><h2>镜头列表</h2><span className="hint">({shots.length})</span></div>
+          {shots.length === 0 ? <p className="hint">暂无镜头，点击下方按钮添加。</p> : shots.map((s, i) => <button className={'shotItem ' + (selected === s.id ? 'on' : '')} key={s.id} onClick={() => setSelected(s.id)}>
+            <span className="miniThumb">✦</span>
+            <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{s.action.slice(0, 17)}</small></span>
+            <small>{s.duration_ms / 1000}s</small>
+          </button>)}
+          <button className="wideButton" disabled={!project || busy} onClick={() => void addShot()}>＋ 添加镜头</button>
+        </section>
+        <section className="panel centerPanel">
+          <div className="row space"><h2>{current ? `镜头预览（顺序 #${current.order_index + 1}）` : '镜头预览'}</h2><span className="hint">{current ? `v${current.version}` : '0 / 0'}</span></div>
+          <div className="preview"><div className="star">✦</div><p>{current?.action || '选择左侧镜头，查看镜头描述'}</p><small>{current ? `开始 ${current.start_ms / 1000}s · 时长 ${current.duration_ms / 1000}s` : '概念画面占位'}</small></div>
+          <div className="filmstrip">{shots.map((s, i) => <button key={s.id} className={'frame ' + (selected === s.id ? 'on' : '')} onClick={() => setSelected(s.id)}><span>✦　✧</span><small>S{String(i + 1).padStart(3, '0')} · {s.duration_ms / 1000}s</small></button>)}</div>
+          <div className="row actions">
+            <button disabled={!current || busy} onClick={() => void move(-1)}>↑ 上移</button>
+            <button disabled={!current || busy} onClick={() => void move(1)}>↓ 下移</button>
+            <button disabled={!current || busy} onClick={duplicate}>复制</button>
+            <button disabled={!current || busy} onClick={deleteShot}>删除</button>
+          </div>
+          {current && <div className="panel" style={{ marginTop: 14, background: '#121a30' }}>
+            <h2>历史版本（F011）</h2>
+            {revisions.length === 0 ? <p className="hint">暂无版本记录</p> : revisions.map(r => <div key={r.revision_no} className="row space" style={{ fontSize: 12, padding: '5px 0', borderBottom: '1px solid #283654' }}>
+              <span>#{r.revision_no} · {r.snapshot.action?.slice(0, 14) || ''}（{r.change_reason}）</span>
+              <button disabled={busy || r.revision_no === current.version} onClick={() => void restoreRevision(r.revision_no)}>恢复此版本</button>
+            </div>)}
+          </div>}
+        </section>
+        <section className="panel inspector">
+          <div className="row space"><h2>镜头设置</h2><button disabled={!project} onClick={runConsistency}>一致性检查</button></div>
+          {current
+            ? <ShotInspector key={current.id + '-' + current.version} shot={current} characters={characters} scenes={scenes} disabled={busy} onSave={updateShot} alertFn={alertFn} />
+            : <p className="hint">选择镜头后可编辑时长、景别、机位、运镜、场景与角色引用。</p>}
+          {consistencyText && <pre className="output" style={{ marginTop: 14 }}>{consistencyText}</pre>}
+        </section>
+      </div>}
+
+      {page === 'assets' && <div>
+        {legacyAssets && <div className="panel" style={{ marginBottom: 14 }}>
+          <div className="row space"><span>检测到本项目有 {legacyAssets.length} 条早期保存在浏览器 localStorage 的角色/场景草稿。</span><button onClick={migrateLegacyAssets}>迁移到后端数据库（保留本地原数据）</button></div>
+        </div>}
+        <div className="grid two">
+          <section className="panel">
+            <h2>♧ 角色与场景库（数据库持久化）</h2>
+            <div className="row"><button className={assetType === 'characters' ? 'primary' : ''} onClick={() => setAssetType('characters')}>角色库 ({characters.length})</button><button className={assetType === 'scenes' ? 'primary' : ''} onClick={() => setAssetType('scenes')}>场景库 ({scenes.length})</button></div>
+            <div className="assetGrid" style={{ marginTop: 14 }}>
+              {(assetType === 'characters' ? characters : scenes).map(a => <div className="assetCard" key={a.id}>
+                <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
+                <strong>{a.name}</strong>
+                <p>{a.description || '暂无描述'}</p>
+                <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
+                <div className="row" style={{ marginTop: 8 }}><button onClick={() => void removeAsset(a.id, a.name)}>删除</button></div>
+              </div>)}
+            </div>
+          </section>
+          <section className="panel">
+            <h2>＋ 新增{assetType === 'characters' ? '角色' : '场景'}</h2>
+            <p className="hint">锁定字段会进入一致性检查：镜头文本与锁定设定冲突时给出警告；修改角色锁定属性需显式确认。被镜头引用的卡删除时会提示确认。</p>
+            <label className="field">名称<input value={assetName} onChange={e => setAssetName(e.target.value)} /></label>
+            <label className="field">外貌 / 服装 / 环境描述<textarea value={assetDescription} onChange={e => setAssetDescription(e.target.value)} /></label>
+            <label className="field">{assetType === 'characters' ? '锁定服装（如 white shirt，可留空）' : '锁定光线风格（如 moonlit / night，可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} placeholder={assetType === 'characters' ? 'white shirt' : 'moonlit'} /></label>
+            <button className="primary" disabled={busy} onClick={saveAsset}>保存设定</button>
+          </section>
+        </div>
+      </div>}
+
+      {page === 'models' && <div>
+        <div className="grid two">
+          <section className="panel">
+            <h2>◈ 选择目标模型版本（注册表）</h2>
+            <p className="hint">包含<strong>已按官方公开文档核实（2026-12-30）的真实版本</strong>（Gemini Omni 1.2 Flash、Seedance 2.0）与两个虚构测试模型。Veo 3.1 Preview 官方已停服，标为「已弃用」不默认勾选。点击模型可查看能力来源证据。</p>
+            <div className="modelGrid">{models.map(m => <div key={m.id} className={'modelCard ' + (selectedModels.includes(m.id) ? 'on' : '')} style={{ opacity: m.verification_status === 'deprecated' ? 0.6 : 1 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input type="checkbox" checked={selectedModels.includes(m.id)} onChange={e => setSelectedModels(old => e.target.checked ? [...old, m.id] : old.filter(x => x !== m.id))} />
+                <strong>{m.model_key}</strong>
+              </label>
+              <small>{m.version_label} · {m.provider}</small>
+              <small>验证状态：{STATUS_LABEL[m.verification_status] || m.verification_status}{m.is_fictional_test_model ? '（虚构测试）' : ''}</small>
+              <small>时长限制：{Array.isArray(m.constraints.durations_ms) ? m.constraints.durations_ms.map(x => Number(x) / 1000 + 's').join('/') : Array.isArray(m.constraints.duration_ms_range) ? `${Number(m.constraints.duration_ms_range[0]) / 1000}~${Number(m.constraints.duration_ms_range[1]) / 1000}s` : '未知 (null)'}</small>
+              <button style={{ padding: '5px 8px', fontSize: 12 }} onClick={() => void showEvidence(m)}>查看证据与来源</button>
+            </div>)}</div>
+            <button className="primary" disabled={busy || !shots.length} onClick={compile}>✦ 生成适配草稿（后端编译）</button>
+          </section>
+          <section className="panel">
+            <h2>模型提示词对照（{compiledItems.length} 条快照）</h2>
+            {!compiledItems.length ? <p className="hint">请选择模型版本并点击「生成适配草稿」。已核实模型将使用专用适配器生成符合官方 API 结构的参数建议。</p> : compiledItems.map(cp => <div className="assetCard" style={{ marginBottom: 12 }} key={cp.id}>
+              <div className="row space"><strong>{cp.model_label}</strong><span className="tag">{STATUS_LABEL[cp.verification_status] || cp.verification_status}</span></div>
+              <small className="hint">适配器：{cp.adapter_used || 'generic'} · 模板 {cp.template_version || 'v1'}</small>
+              <pre className="output" style={{ marginTop: 8, maxHeight: 140 }}>{cp.positive_prompt}</pre>
+              {cp.warnings.length > 0 && <ul style={{ color: '#ffd08a', fontSize: 12, paddingLeft: 18 }}>{cp.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+              <small className="hint">参数建议：{JSON.stringify(cp.suggested_parameters).slice(0, 260)}</small>
+            </div>)}
+          </section>
+        </div>
+        {evidenceModel && <section className="panel" style={{ marginTop: 16 }}>
+          <div className="row space"><h2>能力证据：{evidenceModel.provider}/{evidenceModel.model_key}</h2><button onClick={() => setEvidenceModel(null)}>关闭</button></div>
+          <p className="hint">文档链接：{evidenceModel.documentation_url || '未提供'}（能力值保持 null 表示未知/未核实，绝不当作 false）</p>
+          {evidenceItems.length === 0 ? <p className="hint">暂无证据记录</p> : evidenceItems.map(e => <div key={e.id} className="assetCard" style={{ marginBottom: 8 }}>
+            <div className="row space"><strong>{e.capability_key}</strong><a href={e.source_url} target="_blank" rel="noreferrer" style={{ color: '#9db4ff', fontSize: 12 }}>{e.source_url}</a></div>
+            <p style={{ margin: '6px 0 0', fontSize: 13 }}>{e.notes}</p>
+          </div>)}
+        </section>}
+      </div>}
+
+      {page === 'export' && <section className="panel">
+        <h2>⇩ 导出中心（正式 ExportBundle v1.0.0）</h2>
+        <p className="hint">由后端生成版本化制作包：JSON 含 schema_version 与镜头/剧本/角色/场景/编译提示词快照，支持重新导入生成新项目（不覆盖现有项目）；CSV 带 UTF-8 BOM 并做公式注入防护；Markdown 标注模型版本与验证状态。</p>
+        <div className="row">
+          <button className="primary" disabled={!project || busy} onClick={() => void download('json')}>下载 JSON</button>
+          <button disabled={!project || busy} onClick={() => void download('csv')}>下载 CSV 分镜表</button>
+          <button disabled={!project || busy} onClick={() => void download('md')}>下载 Markdown 制作单</button>
+        </div>
+        <hr style={{ borderColor: '#283654', margin: '24px 0' }} />
+        <h2>重新导入 JSON 制作包</h2>
+        <input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
+      </section>}
+    </main>
+  </div>;
+}
+
+function ProjectEdit({ project, onSaved, onError, api }: { project: Project; onSaved: (p: Project) => void; onError: (e: unknown) => void; api: ReturnType<typeof createApi> }) {
+  const [pname, setPname] = useState(project.name);
+  const [pratio, setPratio] = useState(project.aspect_ratio);
+  return <div style={{ marginTop: 20, borderTop: '1px solid #283654', paddingTop: 14 }}>
+    <h2>修改当前项目：{project.name}</h2>
+    <label className="field">名称<input value={pname} maxLength={80} onChange={e => setPname(e.target.value)} /></label>
+    <label className="field">画幅<select value={pratio} onChange={e => setPratio(e.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option></select></label>
+    <button onClick={async () => { try { onSaved(await api<Project>(`/projects/${project.id}`, { method: 'PATCH', body: JSON.stringify({ name: pname.trim() || project.name, aspect_ratio: pratio }) })); } catch (e) { onError(e); } }}>保存项目修改</button>
+  </div>;
+}
+
+function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn }: { shot: Shot; characters: Character[]; scenes: Scene[]; disabled: boolean; onSave: (changes: Record<string, unknown>) => Promise<void>; alertFn: (msg: string) => void }) {
+  const [duration, setDuration] = useState(shot.duration_ms / 1000);
+  const [size, setSize] = useState(shot.shot_size);
+  const [angle, setAngle] = useState(shot.camera_angle);
+  const [motion, setMotion] = useState(shot.camera_motion);
+  const [action, setAction] = useState(shot.action);
+  const [sceneId, setSceneId] = useState(shot.scene_id || '');
+  const [charIds, setCharIds] = useState<string[]>(shot.character_ids || []);
+  const [purpose, setPurpose] = useState(shot.narrative_purpose);
+  const [notes, setNotes] = useState(shot.director_notes);
+
+  const submit = () => {
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 600) { alertFn('镜头时长必须在 0～600 秒之间'); return; }
+    if (!action.trim()) { alertFn('镜头描述不能为空'); return; }
+    void onSave({ duration_ms: Math.round(duration * 1000), shot_size: size, camera_angle: angle, camera_motion: motion, action: action.trim(), scene_id: sceneId || null, character_ids: charIds, narrative_purpose: purpose, director_notes: notes });
+  };
+  return <>
+    <label className="field">时长（秒）<input type="number" min="0.1" max="600" step="0.1" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
+    <label className="field">场景<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">未指定场景</option>{scenes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+    <div className="field">引用角色（可多选）<div className="row">{characters.length === 0 && <small className="hint">暂无角色，请先在「角色与场景」页创建</small>}{characters.map(c => <label key={c.id} style={{ fontSize: 12 }}><input type="checkbox" checked={charIds.includes(c.id)} onChange={e => setCharIds(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.name}</label>)}</div></div>
+    <label className="field">景别<select value={size} onChange={e => setSize(e.target.value)}><option value="extreme_wide">大远景</option><option value="wide">远景</option><option value="medium">中景</option><option value="close_up">特写</option><option value="extreme_close_up">大特写</option></select></label>
+    <label className="field">机位 / 角度<select value={angle} onChange={e => setAngle(e.target.value)}><option value="eye_level">平视</option><option value="low_angle">仰视</option><option value="high_angle">俯视</option><option value="overhead">顶视</option><option value="dutch">倾斜机位</option></select></label>
+    <label className="field">运镜<select value={motion} onChange={e => setMotion(e.target.value)}><option value="static">固定</option><option value="dolly_in">缓慢推进</option><option value="dolly_out">拉远</option><option value="pan">横摇</option><option value="tilt">俯仰摇镜</option><option value="tracking">跟拍</option><option value="handheld">手持</option></select></label>
+    <label className="field">镜头描述<textarea value={action} onChange={e => setAction(e.target.value)} /></label>
+    <label className="field">叙事目的<input value={purpose} onChange={e => setPurpose(e.target.value)} /></label>
+    <label className="field">导演备注<input value={notes} onChange={e => setNotes(e.target.value)} /></label>
+    <button className="primary" disabled={disabled || !action.trim()} onClick={submit}>▣ 保存镜头修改</button>
+  </>;
+}

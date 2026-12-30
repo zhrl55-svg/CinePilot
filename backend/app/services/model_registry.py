@@ -1,0 +1,411 @@
+"""Model registry (fictional seed models only), compatibility checks and prompt compilation."""
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.adapters.video_models import get_model_adapter
+from app.api.errors import ApiError
+from app.db.models import Character, CompiledPrompt, ModelCapabilityEvidence, ModelVersion, Scene, Shot
+from app.services.storyboard import shot_character_ids
+
+CHECKED_DATE = datetime(2026, 12, 30, tzinfo=UTC)
+OMNI_DOC_URL = "https://ai.google.dev/gemini-api/docs/omni"
+VEO_DOC_URL = "https://ai.google.dev/gemini-api/docs/video"
+SEEDANCE_DOC_URL = "https://www.volcengine.com/docs/82379/1520757"
+
+# Verified strictly from official documentation on 2026-12-30. Unknown/unlisted capabilities stay None.
+REAL_MODEL_SEEDS = [
+    {
+        "model": {
+            "provider": "google_gemini", "model_key": "gemini-omni-1.2-flash", "version_label": "1.2-flash (2026-12 verified)",
+            "support_level": "prompt_export", "verification_status": "partial",  # partial: durations/aspect/res/refs verified; other nuances unlisted
+            "documentation_url": OMNI_DOC_URL,
+            "capabilities": {
+                "text_to_video": True, "image_to_video": True, "first_frame": True, "last_frame": True,
+                "reference_images": True, "native_audio": True,
+            },
+            "constraints": {
+                "durations_ms": None,  # discrete fixed list not limited to 5 steps; use duration_ms_range + whole seconds rule
+                "duration_ms_range": [3000, 15000],
+                "duration_whole_seconds_only": True,
+                "aspect_ratios": ["16:9", "9:16"],
+                "resolutions": ["360p", "720p", "1080p", "4k"],
+                "first_last_frame_max_duration_ms": 10000,
+                "reference_image_max_count": 6,
+            },
+            "verified_at": CHECKED_DATE,
+        },
+        "evidence": [
+            ("text_to_video", OMNI_DOC_URL, "官方文档 Text to video generation 章节：支持文本提示词生成带音频视频"),
+            ("durations_ms_range", OMNI_DOC_URL, "官方 Control video duration：response_format.duration 支持任意 3 到 15 整秒（默认 10s，即 3000-15000ms 整秒）"),
+            ("aspect_ratios", OMNI_DOC_URL, "官方 Control aspect ratio 示例注释 Supported values: '9:16', '16:9'，默认 16:9"),
+            ("resolutions", OMNI_DOC_URL, "官方 Output resolution 表格：360p、720p(default)、1080p(upscaled)、4k(upscaled)"),
+            ("first_last_frame", OMNI_DOC_URL, "官方 First and last frame interpolation：input 传两张图实现首尾帧插值，时长限 3~10 秒；单图生成最长 15 秒"),
+            ("reference_images", OMNI_DOC_URL, "官方说明：最多支持 6 张参考图保持角色/物体一致性（每个角色最多 3 张、最多 2 个角色共 6 张）"),
+            ("native_audio", OMNI_DOC_URL, "官方说明：generate synchronized video and native audio"),
+        ],
+    },
+    {
+        "model": {
+            "provider": "volcengine_ark", "model_key": "doubao-seedance-2-0-260128", "version_label": "260128 (2026-12 verified)",
+            "support_level": "prompt_export", "verification_status": "partial",
+            "documentation_url": SEEDANCE_DOC_URL,
+            "capabilities": {
+                "text_to_video": True, "image_to_video": True, "first_frame": True, "last_frame": True,
+                "reference_images": True, "native_audio": True,
+            },
+            "constraints": {
+                "durations_ms": None,
+                "duration_ms_range": [4000, 15000],
+                "duration_whole_seconds_only": True,
+                "aspect_ratios": ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"],  # + adaptive (文生视频等常规模式)
+                "resolutions": ["480p", "720p", "1080p", "4k"],
+                "reference_image_max_count": 9,
+            },
+            "verified_at": CHECKED_DATE,
+        },
+        "evidence": [
+            ("model_id", SEEDANCE_DOC_URL, "官方创建视频生成任务 API 文档示例模型 ID：doubao-seedance-2-0-260128"),
+            ("duration_ms_range", SEEDANCE_DOC_URL, "官方 duration integer 参数：Seedance-2.0 系列取值范围 [4, 15] 秒，或 -1 智能选择"),
+            ("aspect_ratios", SEEDANCE_DOC_URL, "官方 ratio 参数：可选 16:9、4:3、1:1、3:4、9:16、21:9、adaptive（首尾帧/编辑等任务类型有限制，详见文档）"),
+            ("resolutions", SEEDANCE_DOC_URL, "官方 resolution 参数：Seedance-2.0 可选 480p、720p(default)、1080p、4k"),
+            ("first_last_frame_and_reference_images", SEEDANCE_DOC_URL, "官方 content.role：首帧 role=first_frame（1 张），首尾帧 first_frame + last_frame（2 张且 role 必填），参考图 role=reference_image（Seedance-2.0 系列 0-9 张）。首/尾帧模式与全模态参考模式互斥不可混用"),
+            ("native_audio", SEEDANCE_DOC_URL, "官方 generate_audio boolean：默认 true 生成有声视频（双声道）"),
+        ],
+    },
+]
+
+SHOT_SIZE_LABELS = {
+    "extreme_wide": "Extreme wide shot", "wide": "Wide shot", "medium": "Medium shot",
+    "close_up": "Close-up shot", "extreme_close_up": "Extreme close-up shot", "custom": "Custom framing",
+}
+ANGLE_LABELS = {
+    "eye_level": "eye-level camera", "low_angle": "low-angle camera", "high_angle": "high-angle view",
+    "overhead": "overhead top-down view", "dutch": "dutch-angle tilt", "custom": "custom camera angle",
+}
+MOTION_LABELS = {
+    "static": "static camera", "pan": "panning camera", "tilt": "tilting camera",
+    "dolly_in": "slow dolly in", "dolly_out": "dolly out", "tracking": "tracking shot",
+    "handheld": "handheld camera movement", "custom": "custom camera movement",
+}
+
+SEED_MODELS = [
+    {
+        "provider": "example_provider",
+        "model_key": "fictional_video_alpha",
+        "version_label": "v1.0-fictional",
+        "support_level": "prompt_export",
+        "verification_status": "partial",
+        "documentation_url": "https://example.invalid/docs/fictional_video_alpha",
+        "capabilities": {
+            "text_to_video": True, "image_to_video": True, "first_frame": True,
+            "last_frame": None, "reference_images": True, "native_audio": None,
+        },
+        "constraints": {
+            "durations_ms": [3000, 5000, 8000, 10000],
+            "aspect_ratios": ["16:9", "9:16"],
+            "resolutions": ["720p", "1080p"],
+        },
+    },
+    {
+        "provider": "example_provider",
+        "model_key": "fictional_video_beta",
+        "version_label": "v0.9-fictional",
+        "support_level": "prompt_export",
+        "verification_status": "unverified",
+        "documentation_url": None,
+        "capabilities": {
+            "text_to_video": None, "image_to_video": None, "first_frame": None,
+            "last_frame": None, "reference_images": None, "native_audio": None,
+        },
+        "constraints": {"durations_ms": None, "aspect_ratios": None, "resolutions": None},
+    },
+]
+
+
+def ensure_seed_models(db: Session) -> None:
+    for seed in SEED_MODELS:
+        exists = db.scalar(select(ModelVersion).where(
+            ModelVersion.provider == seed["provider"],
+            ModelVersion.model_key == seed["model_key"],
+            ModelVersion.version_label == seed["version_label"],
+        ))
+        if not exists:
+            db.add(ModelVersion(**seed))
+
+    # Verified real model versions + official documentation evidence rows
+    for entry in REAL_MODEL_SEEDS:
+        data = entry["model"]
+        mv = db.scalar(select(ModelVersion).where(
+            ModelVersion.provider == data["provider"],
+            ModelVersion.model_key == data["model_key"],
+            ModelVersion.version_label == data["version_label"],
+        ))
+        if not mv:
+            mv = ModelVersion(**data)
+            db.add(mv)
+            db.flush()
+        for cap_key, url, notes in entry["evidence"]:
+            dup = db.scalar(select(ModelCapabilityEvidence).where(
+                ModelCapabilityEvidence.model_version_id == mv.id,
+                ModelCapabilityEvidence.capability_key == cap_key,
+                ModelCapabilityEvidence.source_url == url,
+            ))
+            if not dup:
+                db.add(ModelCapabilityEvidence(
+                    model_version_id=mv.id, capability_key=cap_key, source_url=url,
+                    source_type="official_doc", checked_at=CHECKED_DATE, notes=notes,
+                ))
+
+    # Record Veo 3.1 Preview shutdown notice from official doc so users never rely on a dead model ID.
+    veo = db.scalar(select(ModelVersion).where(
+        ModelVersion.provider == "google_gemini", ModelVersion.model_key == "veo-3.1-generate-preview",
+        ModelVersion.version_label == "preview-deprecated-20261022",
+    ))
+    if not veo:
+        veo = ModelVersion(
+            provider="google_gemini", model_key="veo-3.1-generate-preview", version_label="preview-deprecated-20261022",
+            support_level="prompt_export", verification_status="deprecated", documentation_url=VEO_DOC_URL,
+            verified_at=CHECKED_DATE,
+            capabilities={k: None for k in ["text_to_video", "image_to_video", "first_frame", "last_frame", "reference_images", "native_audio"]},
+            constraints={"durations_ms": None, "aspect_ratios": None, "resolutions": None},
+        )
+        db.add(veo)
+        db.flush()
+        db.add(ModelCapabilityEvidence(
+            model_version_id=veo.id, capability_key="lifecycle_status", source_url=VEO_DOC_URL,
+            source_type="official_doc", checked_at=CHECKED_DATE,
+            notes="Gemini API 官方视频文档 noscript 正文明确：Veo 3.1 Preview（veo-3.1-generate-preview / fast / lite）已于 2026-10-22 停服，请迁移至 Gemini Omni Flash (gemini-omni-1.2-flash) 或企业平台 GA 模型。因此所有能力参数保持 null 不沿用旧值。",
+        ))
+
+    db.commit()
+
+
+def model_to_dict(m: ModelVersion) -> dict:
+    return {
+        "id": m.id,
+        "provider": m.provider,
+        "model_key": m.model_key,
+        "version_label": m.version_label,
+        "support_level": m.support_level,
+        "verification_status": m.verification_status,
+        "verified_at": m.verified_at.isoformat() if m.verified_at else None,
+        "documentation_url": m.documentation_url,
+        "capabilities": m.capabilities or {},
+        "constraints": m.constraints or {},
+        "is_fictional_test_model": m.provider == "example_provider",
+    }
+
+
+def get_model_or_404(db: Session, model_version_id: str) -> ModelVersion:
+    m = db.get(ModelVersion, model_version_id)
+    if not m:
+        raise ApiError(404, "MODEL_VERSION_NOT_FOUND")
+    return m
+
+
+def check_compatibility(shot: Shot, project_aspect_ratio: str, model: ModelVersion, char_count: int = 0) -> list[dict]:
+    issues: list[dict] = []
+    constraints = model.constraints or {}
+    caps = model.capabilities or {}
+
+    if model.verification_status in ("unverified", "partial"):
+        issues.append({
+            "severity": "warning", "code": "MODEL_VERIFICATION_STATUS",
+            "field": "verification_status", "expected": "verified", "actual": model.verification_status,
+            "explanation": f"模型版本 {model.provider}/{model.model_key} ({model.version_label}) 验证状态为 {model.verification_status}",
+            "proposed_action": "核对官方文档确认具体版本能力后再用于正式制作",
+        })
+
+    durations = constraints.get("durations_ms")
+    dur_range = constraints.get("duration_ms_range")
+    if isinstance(dur_range, list) and len(dur_range) == 2:
+        if not (dur_range[0] <= shot.duration_ms <= dur_range[1]):
+            issues.append({
+                "severity": "warning", "code": "DURATION_OUT_OF_RANGE", "field": "duration_ms",
+                "expected": dur_range, "actual": shot.duration_ms,
+                "explanation": f"镜头时长 {shot.duration_ms}ms 超出该模型已核实的时长区间 {dur_range[0]}~{dur_range[1]}ms（不会自动修改原镜头）",
+                "proposed_action": "在平台允许的时长内调整，或保持原值并在目标平台确认",
+            })
+        elif constraints.get("duration_whole_seconds_only") and shot.duration_ms % 1000 != 0:
+            issues.append({
+                "severity": "warning", "code": "DURATION_NOT_WHOLE_SECOND", "field": "duration_ms",
+                "expected": "整千毫秒（整数秒）", "actual": shot.duration_ms,
+                "explanation": f"模型时长参数仅接受整数秒，当前 {shot.duration_ms}ms 非整秒",
+                "proposed_action": "导出后在平台指定整数秒时长",
+            })
+    elif durations is None:
+        issues.append({
+            "severity": "warning", "code": "CAPABILITY_UNKNOWN", "field": "duration_ms",
+            "expected": None, "actual": shot.duration_ms,
+            "explanation": "该版本支持的时长范围尚未核实（unknown，非不限时长）",
+            "proposed_action": "核对官方资料确认时长限制",
+        })
+    elif isinstance(durations, list) and shot.duration_ms not in durations:
+        issues.append({
+            "severity": "warning", "code": "DURATION_NOT_IN_SUPPORTED_LIST", "field": "duration_ms",
+            "expected": durations, "actual": shot.duration_ms,
+            "explanation": f"模型声明时长档位为 {durations}ms，当前镜头 {shot.duration_ms}ms 不在列表内（不会自动修改原镜头）",
+            "proposed_action": "在目标平台手动确认或调整时长，或改用支持该时长的版本",
+        })
+
+    ratios = constraints.get("aspect_ratios")
+    if ratios is None:
+        issues.append({
+            "severity": "warning", "code": "CAPABILITY_UNKNOWN", "field": "aspect_ratio",
+            "expected": None, "actual": project_aspect_ratio,
+            "explanation": "该版本支持的画幅比例尚未核实",
+            "proposed_action": "核对官方资料确认画幅限制",
+        })
+    elif isinstance(ratios, list) and project_aspect_ratio not in ratios:
+        issues.append({
+            "severity": "warning", "code": "ASPECT_RATIO_UNSUPPORTED", "field": "aspect_ratio",
+            "expected": ratios, "actual": project_aspect_ratio,
+            "explanation": f"项目画幅 {project_aspect_ratio} 不在模型声明的画幅 {ratios} 内",
+            "proposed_action": "导出时标注该限制，由用户在生成平台确认或改画幅",
+        })
+
+    if char_count > 0:
+        ref_cap = caps.get("reference_images")
+        if ref_cap is None:
+            issues.append({
+                "severity": "info", "code": "CAPABILITY_UNKNOWN", "field": "reference_images",
+                "expected": None, "actual": "引用角色设定图", "explanation": "角色参考图输入能力未验证",
+                "proposed_action": "确认平台是否支持参考图，必要时手动上传",
+            })
+        elif ref_cap is False:
+            issues.append({
+                "severity": "warning", "code": "REFERENCE_IMAGES_UNSUPPORTED", "field": "reference_images",
+                "expected": True, "actual": False, "explanation": "镜头引用了角色，但该版本声明不支持参考图输入",
+                "proposed_action": "依赖文字描述保持一致性，并人工核对角色外观",
+            })
+    return issues
+
+
+def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_compatibility: bool = True) -> tuple[dict, list[dict]]:
+    char_ids = shot_character_ids(db, shot.id)
+    chars = [db.get(Character, cid) for cid in char_ids]
+    char_desc = []
+    required_assets: list[dict] = []
+    for c in chars:
+        if not c:
+            continue
+        traits = []
+        for src in (c.appearance or {}, c.wardrobe or {}):
+            traits.extend(str(v) for v in src.values() if v)
+        desc = ", ".join(traits) if traits else (c.description or c.name)
+        char_desc.append(f"{c.name} ({desc})")
+        required_assets.append({"type": "character_reference", "id": c.id, "name": c.name})
+
+    scene_part = ""
+    if shot.scene_id:
+        scene = db.get(Scene, shot.scene_id)
+        if scene:
+            env = ", ".join(str(v) for v in (scene.environment or {}).values() if v)
+            light = ", ".join(str(v) for v in (scene.lighting or {}).values() if v)
+            extras = ", ".join(x for x in [env, light] if x)
+            scene_part = f"Scene: {scene.name}{' (' + extras + ')' if extras else ''}. "
+            required_assets.append({"type": "scene_reference", "id": scene.id, "name": scene.name})
+
+    size_txt = SHOT_SIZE_LABELS.get(shot.shot_size, shot.shot_size)
+    angle_txt = ANGLE_LABELS.get(shot.camera_angle, shot.camera_angle)
+    motion_txt = MOTION_LABELS.get(shot.camera_motion, shot.camera_motion)
+
+    parts = [f"{size_txt}, {angle_txt}, {motion_txt}."]
+    if scene_part:
+        parts.append(scene_part)
+    parts.append(shot.action.strip())
+    if char_desc:
+        parts.append("Characters: " + "; ".join(char_desc) + ".")
+    if shot.narrative_purpose:
+        parts.append(f"Mood/intent: {shot.narrative_purpose}.")
+
+    # Keep original director intent & constraints visible rather than silently dropping unsupported values.
+    positive_prompt = " ".join(parts)
+    if shot.director_notes:
+        positive_prompt += f" Director notes: {shot.director_notes.strip()}."
+
+    issues = []
+    proj = shot.project if shot.project else None
+    proj_ratio = proj.aspect_ratio if proj else "16:9"
+    if include_compatibility:
+        issues = check_compatibility(shot, proj_ratio, model, len(char_ids))
+
+    # Dispatch to model-specific adapter ONLY when the model version is not deprecated/unverified
+    # and an adapter has been explicitly verified & registered for this exact (provider, model_key).
+    adapter = get_model_adapter(model.provider, model.model_key)
+    base_warnings = [f"[{i['code']}] {i['explanation']}" for i in issues if i["severity"] in ("warning", "error")]
+    use_adapter = adapter is not None and model.verification_status in ("verified", "partial")
+
+    extra: dict[str, Any] = {"adapter_used": "generic/unverified-fallback:v1"}
+    if use_adapter:
+        scene = db.get(Scene, shot.scene_id) if shot.scene_id else None
+        shot_ctx = {
+            "shot_size": shot.shot_size, "camera_angle": shot.camera_angle, "camera_motion": shot.camera_motion,
+            "action": shot.action, "narrative_purpose": shot.narrative_purpose, "director_notes": shot.director_notes,
+            "duration_ms": shot.duration_ms, "aspect_ratio": proj_ratio, "scene_name": scene.name if scene else "",
+            "character_names": [c.name for c in chars if c],
+            "base_required_assets": required_assets,
+        }
+        caps_payload = {"capabilities": model.capabilities or {}, "constraints": model.constraints or {}, "_compat_issues": issues}
+        compiled = adapter.compile(shot_ctx, caps_payload)
+        positive_prompt = compiled["positive_prompt"]
+        negative_prompt = compiled["negative_prompt"]
+        suggested_params = compiled["suggested_parameters"]
+        warnings = [f"模型版本验证状态为 {model.verification_status}（部分能力已核实，完整参数请结合官方文档确认）", *compiled["warnings"]]
+        template_version = adapter.template_version
+        extra["adapter_used"] = compiled["adapter_used"]
+    else:
+        if model.verification_status != "verified":
+            base_warnings.insert(0, f"模型版本能力尚未验证或已停用（{model.verification_status}），输出为通用提示词草稿")
+        warnings = base_warnings
+        negative_prompt = None
+        template_version = "v1"
+        suggested_params: dict[str, Any] = {}
+        durations = (model.constraints or {}).get("durations_ms")
+        if isinstance(durations, list) and shot.duration_ms in durations:
+            suggested_params["duration_ms"] = shot.duration_ms
+        ratios = (model.constraints or {}).get("aspect_ratios")
+        if isinstance(ratios, list) and proj_ratio in ratios:
+            suggested_params["aspect_ratio"] = proj_ratio
+
+    snapshot = {
+        "id": shot.id, "version": shot.version, "action": shot.action,
+        "shot_size": shot.shot_size, "camera_angle": shot.camera_angle,
+        "camera_motion": shot.camera_motion, "duration_ms": shot.duration_ms,
+        "narrative_purpose": shot.narrative_purpose, "director_notes": shot.director_notes,
+        "aspect_ratio": proj_ratio, "character_ids": char_ids, "scene_id": shot.scene_id,
+    }
+    record = CompiledPrompt(
+        shot_id=shot.id,
+        model_version_id=model.id,
+        template_version=template_version,
+        shot_snapshot=snapshot,
+        positive_prompt=positive_prompt,
+        negative_prompt=negative_prompt,
+        required_assets=required_assets,
+        suggested_parameters=suggested_params,
+        warnings=list(dict.fromkeys(warnings)),
+    )
+    db.add(record)
+    db.flush()
+
+    item = {
+        "id": record.id,
+        "shot_id": shot.id,
+        "model_version_id": model.id,
+        "model_label": f"{model.provider}/{model.model_key} ({model.version_label})",
+        "template_version": template_version,
+        "shot_snapshot": record.shot_snapshot,
+        "positive_prompt": positive_prompt,
+        "negative_prompt": negative_prompt,
+        "required_assets": required_assets,
+        "suggested_parameters": suggested_params,
+        "warnings": record.warnings,
+        "verification_status": model.verification_status,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        **extra,
+    }
+    return item, issues

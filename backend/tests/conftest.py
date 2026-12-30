@@ -1,0 +1,43 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import sessionmaker
+
+from app.db import models  # noqa: F401
+from app.db.base import Base, get_db
+from app.main import app
+from app.services.model_registry import ensure_seed_models
+
+
+@pytest.fixture()
+def db_session_factory(tmp_path):
+    db_file = tmp_path / "test.db"
+    engine = create_engine("sqlite:///" + str(db_file), connect_args={"check_same_thread": False})
+
+    @event.listens_for(engine, "connect")
+    def _fk(conn, _rec):
+        cur = conn.cursor()
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    with factory() as s:
+        ensure_seed_models(s)
+    yield factory
+    engine.dispose()
+
+
+@pytest.fixture()
+def client(db_session_factory, monkeypatch):
+    import app.main as main_mod
+    monkeypatch.setattr(main_mod, "SessionLocal", db_session_factory)
+
+    def override_get_db():
+        with db_session_factory() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = override_get_db
+    with TestClient(app) as c:
+        yield c
+    app.dependency_overrides.clear()
