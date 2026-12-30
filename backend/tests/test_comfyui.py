@@ -7,7 +7,7 @@ import uuid
 
 import pytest
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
 # Minimal 1x1 valid PNG and a small dummy MP4 payload returned by mock /view
@@ -18,6 +18,7 @@ def build_mock_comfy_app(record: dict) -> FastAPI:
     app = FastAPI()
     record.setdefault("submitted", [])
     record.setdefault("interrupted", 0)
+    record.setdefault("uploaded_images", [])
 
     @app.get("/system_stats")
     def sys_stats():
@@ -28,11 +29,17 @@ def build_mock_comfy_app(record: dict) -> FastAPI:
 
     @app.get("/object_info")
     def obj_info():
-        return {
+        return record.get("object_info_override") or {
             "MiniMaxH3ImageToVideo": {"input": {"required": {"prompt": ["STRING", {}], "width": ["INT", {}], "height": ["INT", {}], "length": ["INT", {}]}}},
             "CLIPTextEncode": {"input": {"required": {"text": ["STRING", {}], "clip": ["CLIP", {}]}}},
             "EmptyLTXVLatentVideo": {"input": {"required": {"width": ["INT", {}], "height": ["INT", {}], "length": ["INT", {}], "batch_size": ["INT", {}]}}},
         }
+
+    @app.post("/upload/image")
+    async def upload_image(request: Request):
+        body = await request.body()
+        record["uploaded_images"].append({"bytes_len": len(body), "content_type": request.headers.get("content-type")})
+        return {"name": "cinepilot_uploaded.png", "subfolder": "cinepilot", "type": "input"}
 
     @app.get("/queue")
     def queue():
@@ -228,3 +235,140 @@ def test_full_comfy_workflow_via_mock_server(client, mock_comfy_server, tmp_path
 
     # Original user project shots unaffected (verify new test project only)
     assert client.get(f"/api/v1/projects/{pid}/shots").json()[0]["action"] == "女主站在雨后的霓虹街头抬头望天"
+
+
+def test_prune_orphan_nodes_with_output_node_info():
+    from app.adapters.comfyui import canvas_to_api
+
+    canvas = {
+        "nodes": [
+            {"id": 1, "type": "UNETLoader", "mode": 0, "inputs": [], "widgets_values": ["model_a.safetensors"]},
+            {"id": 2, "type": "MiniMaxH3ImageToVideo", "mode": 0, "inputs": [
+                {"name": "model", "type": "MODEL", "link": 1},
+                {"name": "prompt", "type": "STRING", "widget": {"name": "prompt"}},
+                {"name": "width", "type": "INT", "widget": {"name": "width"}},
+                {"name": "height", "type": "INT", "widget": {"name": "height"}},
+                {"name": "length", "type": "INT", "widget": {"name": "length"}},
+            ], "widgets_values": ["hi", 640, 384, 22]},
+            {"id": 3, "type": "VHS_VideoCombine", "mode": 0, "inputs": [
+                {"name": "images", "type": "IMAGE", "link": 2},
+            ], "widgets_values": {"frame_rate": 24}},
+            {"id": 99, "type": "MarkdownNote", "mode": 0, "inputs": [], "widgets_values": ["just a note"]},
+        ],
+        "links": [[1, 1, 0, 2, 0, "MODEL"], [2, 2, 0, 3, 0, "IMAGE"]],
+    }
+    oinfo = {
+        "UNETLoader": {"output_node": False, "input": {"required": {"unet_name": [["model_a.safetensors"], {}]}}},
+        "MiniMaxH3ImageToVideo": {"output_node": False, "input": {"required": {"prompt": ["STRING", {}], "width": ["INT", {}], "height": ["INT", {}], "length": ["INT", {}]}}},
+        "VHS_VideoCombine": {"output_node": True, "input": {"required": {"frame_rate": ["INT", {}]}}},
+    }
+    wf = canvas_to_api(canvas, oinfo)
+    assert set(wf.keys()) == {"1", "2", "3"}  # MarkdownNote 99 pruned
+    assert wf["3"]["inputs"]["images"] == ["2", 0]
+
+
+def test_preflight_and_input_image_upload(client, mock_comfy_server, tmp_path, monkeypatch):
+    base_url, record = mock_comfy_server
+    from app.settings import settings
+    monkeypatch.setattr(settings, "comfyui_output_dir", str(tmp_path / "out"))
+
+    record["object_info_override"] = {
+        "UNETLoader": {"output_node": False, "input": {"required": {"unet_name": [["good.safetensors"], {}]}}},
+        "MiniMaxH3ImageToVideo": {"output_node": False, "input": {"required": {"prompt": ["STRING", {}], "width": ["INT", {}], "height": ["INT", {}], "length": ["INT", {}]}}},
+        "LoadImage": {"output_node": False, "input": {"required": {"image": [["first.png"], {}]}}},
+        "VHS_VideoCombine": {"output_node": True, "input": {"required": {"frame_rate": ["INT", {}]}}},
+    }
+    api_wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "missing_model.safetensors"}},
+        "2": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"clip": ["1", 0], "prompt": "cat", "width": 512, "height": 288, "length": 22}},
+        "4": {"class_type": "LoadImage", "inputs": {"image": "first.png"}},
+        "3": {"class_type": "VHS_VideoCombine", "inputs": {"frame_rate": 24, "images": ["2", 0]}},
+    }
+    imp = client.post("/api/v1/comfyui/templates/import", json={
+        "name": "预检测试模板", "model_family": "minimax_h3", "workflow": api_wf, "comfyui_base_url": base_url,
+    })
+    assert imp.status_code == 201
+    tpl = imp.json()["template"]
+    assert tpl["slot_mapping"]["input_image"] == {"node_id": "4", "field": "image"}
+
+    pf = client.post("/api/v1/comfyui/preflight", json={"template_id": tpl["id"], "comfyui_base_url": base_url}).json()
+    assert pf["ok"] is False
+    assert any(c["value"] == "missing_model.safetensors" for c in pf["invalid_combo_values"])
+
+    # Fix model name in workflow via mapping override? Directly test good workflow + upload-image injection
+    good_wf = dict(api_wf)
+    good_wf["1"] = {"class_type": "UNETLoader", "inputs": {"unet_name": "good.safetensors"}}
+    imp2 = client.post("/api/v1/comfyui/templates/import", json={
+        "name": "好模型模板", "model_family": "minimax_h3", "workflow": good_wf, "comfyui_base_url": base_url,
+    }).json()["template"]
+    pf2 = client.post("/api/v1/comfyui/preflight", json={"template_id": imp2["id"], "comfyui_base_url": base_url}).json()
+    assert pf2["ok"] is True, pf2
+
+    # Upload local png to mock ComfyUI and inject via overrides.input_image
+    p = tmp_path / "frame.png"
+    p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+    up = client.post("/api/v1/comfyui/upload-image", json={"file_path": str(p), "comfyui_base_url": base_url})
+    assert up.status_code == 200, up.text
+    image_ref = up.json()["image_ref"]
+
+    # Use a fake shot in DB to run preview? Create a project + shot via API
+    proj = client.post("/api/v1/projects", json={"name": "首帧测试", "aspect_ratio": "16:9"}).json()
+    shot = client.post(f"/api/v1/projects/{proj['id']}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 2000, "action": "首帧测试"}).json()
+    prev_res = client.post("/api/v1/comfyui/preview", json={
+        "template_id": imp2["id"], "shot_id": shot["id"],
+        "overrides": {"input_image": image_ref, "width": 512, "height": 288, "length": 22},
+    })
+    # preview does not return full workflow, verify through submit on mock
+    job = client.post("/api/v1/comfyui/jobs", json={
+        "template_id": imp2["id"], "shot_id": shot["id"], "confirm_local_gpu": True, "comfyui_base_url": base_url,
+        "overrides": {"input_image": image_ref, "width": 512, "height": 288, "length": 22},
+    }).json()
+    assert prev_res.status_code == 200 and job["status"] in ("running", "queued", "succeeded")
+    sent = record["submitted"][-1]["prompt"]
+    assert sent["4"]["inputs"]["image"] == image_ref
+    assert sent["2"]["inputs"]["width"] == 512 and sent["2"]["inputs"]["length"] == 22
+
+
+def test_background_process_ownership_guards(monkeypatch):
+    from app.services import comfyui_process as cp
+
+    class FakeProc:
+        def __init__(self, pid):
+            self.pid = pid
+            self.returncode = None
+            self.terminated = False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    fake_p = FakeProc(424242)
+    with cp._LOCK:
+        cp._MANAGED[424242] = {"pid": 424242, "base_url": "http://127.0.0.1:18199", "process": fake_p, "log_path": "x.log", "command": [], "install_dir": "x", "started_at": "2026-12-30"}
+    try:
+        # Refusing to stop an unknown PID (simulating a user's own external process)
+        with pytest.raises(Exception) as ei:
+            cp.stop_background(pid=999999)
+        assert "999999" in str(ei.value)
+        assert fake_p.terminated is False
+
+        # Stopping a managed PID whose base_url does not match the requested one does not kill it
+        res_other = cp.stop_background(base_url="http://127.0.0.1:9998")
+        assert res_other["stopped_pids"] == [] and fake_p.terminated is False
+
+        # Stopping with matching base_url stops and unregisters it
+        res = cp.stop_background(base_url="http://127.0.0.1:18199")
+        assert res["stopped_pids"] == [424242] and fake_p.terminated is True
+        assert cp.managed_status()["managed_running"] is False
+    finally:
+        with cp._LOCK:
+            cp._MANAGED.pop(424242, None)

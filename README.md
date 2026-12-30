@@ -151,9 +151,27 @@ cd backend
 
 CinePilot 现在可以把分镜直接提交给**你本机运行的 ComfyUI** 跑视频生成，并自动把生成的视频/图片下载回 CinePilot 关联到对应镜头。**只连本地/内网 ComfyUI（默认 `http://127.0.0.1:8188`），绝不自动提交、绝不静默调用云端计费节点。**
 
-### 第一步：启动你本机的 ComfyUI
-- 你的机器上安装的是 ComfyUI Desktop，安装目录在 `D:\Comfy-Desktop\ComfyUI-Installs\` 下。直接打开 **ComfyUI Desktop 应用** 启动服务（默认监听 `127.0.0.1:8188`）。
-- 启动后进入 CinePilot 左侧导航「🎬 本地 ComfyUI」，点「刷新状态」，右上角徽标变绿显示「● 在线」并能看到你的显卡和空闲显存。
+### 第一步：让 ComfyUI 在后台运行（无需打开桌面窗口！）
+ComfyUI 的后端本身就是纯 Python HTTP 服务，**完全可以不打开 ComfyUI Desktop 窗口、在后台无界面（Headless）运行**。CinePilot 内置了一键后台启动管理：
+
+- **方式 A（推荐，一键后台拉起）**：在 CinePilot 左侧进入「🎬 本地 ComfyUI」，当显示 `○ 离线` 时，点击顶部紫色按钮 **「▶ 后台启动 ComfyUI（无窗口）」**。CinePilot 会自动完成：
+  1. 自动探测本机 ComfyUI 安装（读取 `%APPDATA%/Comfy Desktop/installations.json` 和 `settings.json` 中的安装路径、共享模型目录与输入/输出目录；本机实测会自动选中插件更全的 `D:/Comfy-Desktop/ComfyUI-Installs/comfyui (2)/ComfyUI`，也可在页面下拉框切换另一个安装）。
+  2. 用该安装自带的 Python 解释器（`ComfyUI/.venv/Scripts/python.exe main.py`）在隐藏控制台窗口下执行，并带上：
+     - `--listen 127.0.0.1 --port 8188 --disable-auto-launch`（不弹控制台窗口、不自动打开浏览器）
+     - `--user-directory <ComfyUI/user>`、`--extra-model-paths-config <instance-model-paths/*.yaml>`（Desktop 生成的共享模型配置，只读引用，绝不修改 Desktop 自身的配置文件）
+     - `--input-directory` / `--output-directory`（指向 Desktop 的共享输入/输出目录）
+  3. 后台轮询 `/system_stats` 直至服务就绪（默认最长等待 180 秒；首次加载插件约 40 秒左右），日志写入 `backend/data/logs/comfyui-headless-8188-*.log`，界面可点「查看后台日志」查看。
+- **进程归属与安全边界**：
+  - 状态栏会明确区分两种徽标：**「CinePilot 后台进程 (PID xxxx)」**（本次由 CinePilot 拉起的无头服务）和 **「外部已运行的 ComfyUI」**（你自己打开的 Desktop 或手动启动的服务）。
+  - 如果 8188 已经有外部 ComfyUI 在运行，点后台启动会直接复用，不会重复启动第二个实例。
+  - 只有显示「CinePilot 后台进程」时才会出现 **「■ 停止后台 ComfyUI」** 按钮；后端严格校验进程白名单，**绝不会杀掉你自己启动的 ComfyUI 进程**。
+- **方式 B（命令行手动后台拉起，不用 CinePilot 托管也可）**：在终端运行（路径替换为你自己的安装目录）：
+
+  ```bat
+  "D:\Comfy-Desktop\ComfyUI-Installs\comfyui (2)\ComfyUI\.venv\Scripts\python.exe" "D:\Comfy-Desktop\ComfyUI-Installs\comfyui (2)\ComfyUI\main.py" --listen 127.0.0.1 --port 8188 --disable-auto-launch --user-directory "D:\Comfy-Desktop\ComfyUI-Installs\comfyui (2)\ComfyUI\user" --extra-model-paths-config "%APPDATA%\Comfy Desktop\instance-model-paths\inst-1790051627425.yaml" --input-directory "D:\Comfy-Desktop\ComfyUI-Shared\input" --output-directory "D:\Comfy-Desktop\ComfyUI-Shared\output"
+  ```
+
+- **自定义路径**：如果你的 ComfyUI 不在默认位置，可在 `.env` 中设置 `COMFYUI_INSTALL_DIR`、`COMFYUI_PYTHON_PATH`、`COMFYUI_EXTRA_MODEL_PATHS`（见 `.env.example`）。
 
 ### 第二步：导入你的工作流（画布 JSON 直接导，无需手动 Save API Format）
 CinePilot 的连接器**同时支持 ComfyUI 普通画布格式（含 `nodes`/`links`）和 API 格式**——它会在后端自动解析连线、对齐 `widgets_values` 并转换成 ComfyUI 能执行的 API 格式。
@@ -168,6 +186,8 @@ CinePilot 的连接器**同时支持 ComfyUI 普通画布格式（含 `nodes`/`l
 - `MiniMax H3`（模型系列选 `minimax_h3`）：按官方 Comfy 教程的 **24fps、17k+5 帧网格**自动把镜头毫秒数换算成帧数（例如 5 秒镜头自动换算为 **124 帧**，官方原生推荐画布 1344×768，训练区间约 124~362 帧）。
 - `LTX-2.3`（模型系列选 `ltx23`）：按 LTX 通用 **24fps、8n+1 帧网格**换算（例如 5 秒换算为 **121 帧**）。
 - 你也可以在提交前手动填写「覆盖宽度 / 覆盖高度 / 覆盖帧数 length / 覆盖种子 seed」覆盖自动值。
+
+**运行前预检（强烈建议每次提交前点一下）**：在「③ 槽位映射与提交」点击「🔍 运行前预检（查节点与模型文件）」，CinePilot 会对照真实 ComfyUI `/object_info` 检查所有节点类型是否已安装、模型/VAE/输入图片文件名是否在当前搜索目录的可选列表中。预检未通过时会把具体缺哪个节点、缺哪个模型文件逐条列出来（不消耗 GPU、绝不自动提交）。若工作流含 `LoadImage` 首帧图槽位，还可以在页面上直接输入本机一张图片路径上传到 ComfyUI `/upload/image`，提交时自动填入首帧。
 
 ### 第三步：选择镜头并提交生成
 1. 先在 CinePilot 里打开一个项目，确认里面有镜头（没有可去「分镜编辑器」添加或 AI 生成）。

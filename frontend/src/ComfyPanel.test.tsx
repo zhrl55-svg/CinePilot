@@ -60,4 +60,58 @@ describe('ComfyPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: '▣ 保存映射设置' }));
     await waitFor(() => expect(mappingSaved).toBe(true));
   });
+
+  it('supports background headless start, ownership badge, managed-only stop and preflight report', async () => {
+    let serverOnline = false;
+    const managed = { pid: 4321, base_url: 'http://127.0.0.1:8188' };
+    mockFetch({
+      'GET /comfyui/status': () => serverOnline
+        ? { online: true, base_url: 'http://127.0.0.1:8188', source: 'cinepilot_managed', managed_pid: 4321, message: '在线', gpus: [{ name: 'RTX', vram_free_mb: 9000, vram_total_mb: 12288 }], queue: { running: 0, pending: 0 } }
+        : { online: false, base_url: 'http://127.0.0.1:8188', source: 'offline', message: '未连接到 8188' },
+      'GET /comfyui/server/installations': { installations: [{ install_dir: 'D:/Comfy-Desktop/ComfyUI-Installs/comfyui (2)/ComfyUI', custom_nodes_count: 18, python_found: true }], managed: { managed_running: false } },
+      'GET /comfyui/server/logs': { managed_running: true, lines: ['To see the GUI go to: http://127.0.0.1:8188'] },
+      'POST /comfyui/server/start': () => {
+        serverOnline = true;
+        return { started: true, online: true, managed: true, message: '后台启动成功' };
+      },
+      'POST /comfyui/server/stop': (b: unknown) => {
+        if (!(b as { comfyui_base_url?: string }).comfyui_base_url) throw new Error('should target url');
+        serverOnline = false;
+        return { stopped_pids: [4321], message: '已停止后台进程' };
+      },
+      'GET /comfyui/templates': {
+        items: [{
+          id: 't1', name: 'H3 预检流', model_family: 'minimax_h3', source_format: 'canvas', node_count: 1,
+          slot_mapping: { prompt: { node_id: '3', field: 'prompt' }, input_image: null }, cloud_risk_nodes: [], is_preset: false,
+          workflow_json: { '3': { class_type: 'MiniMaxH3ImageToVideo', inputs: { prompt: 'hi' } } },
+        }],
+      },
+      'GET /comfyui/jobs': { items: [] },
+      'POST /comfyui/preflight': {
+        ok: false, summary: '预检未通过：1 处模型/媒体文件在本机找不到。', checked_node_count: 12,
+        missing_node_types: [],
+        invalid_combo_values: [{ node_id: '1', class_type: 'UNETLoader', field: 'unet_name', value: 'missing.safetensors', is_model_file: true, sample_choices: ['a.safetensors'], choices_count: 1 }],
+        cloud_risk_nodes: [],
+      },
+    });
+
+    render(<ComfyPanel api={createApi()} project={null} shots={[]} confirmFn={() => true} onNotice={() => {}} />);
+    await screen.findByRole('button', { name: /后台启动 ComfyUI（无窗口）/ });
+    expect(screen.queryByRole('button', { name: /停止后台 ComfyUI/ })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /后台启动 ComfyUI（无窗口）/ }));
+    await screen.findByText(/CinePilot 后台进程/);
+    expect(screen.getByRole('button', { name: /停止后台 ComfyUI/ })).toBeInTheDocument();
+
+    // Select template and run preflight against mocked 8188
+    await userEvent.click(await screen.findByText('H3 预检流'));
+    await userEvent.click(await screen.findByRole('button', { name: /运行前预检/ }));
+    await screen.findByText(/missing.safetensors/);
+    expect(screen.getByText('⚠️ 预检发现问题（检查 12 个节点）')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /停止后台 ComfyUI/ }));
+    await screen.findByRole('button', { name: /后台启动 ComfyUI（无窗口）/ });
+    expect(serverOnline).toBe(false);
+    expect(managed.pid).toBe(4321);
+  });
 });

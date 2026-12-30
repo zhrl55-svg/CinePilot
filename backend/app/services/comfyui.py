@@ -56,7 +56,11 @@ def get_client(base_url: str | None = None, timeout_s: float | None = None) -> C
 
 
 def get_status(base_url: str | None = None) -> dict:
+    from app.services.comfyui_process import managed_status
+
     client = get_client(base_url, timeout_s=4.0)
+    ms = managed_status(client.base_url)
+    src = "cinepilot_managed" if ms["managed_running"] and ms["managed_process"] and ms["managed_process"]["base_url"].rstrip("/") == client.base_url else "external"
     try:
         stats = client.system_stats()
         q = client.queue()
@@ -65,24 +69,105 @@ def get_status(base_url: str | None = None) -> dict:
         devices = stats.get("devices") or []
         return {
             "online": True, "base_url": client.base_url,
+            "source": src,
+            "managed_pid": ms["managed_process"]["pid"] if (src == "cinepilot_managed" and ms["managed_process"]) else None,
             "system": stats.get("system", {}),
             "gpus": [{"name": d.get("name"), "vram_total_mb": round((d.get("vram_total") or 0) / 1024 / 1024), "vram_free_mb": round((d.get("vram_free") or 0) / 1024 / 1024)} for d in devices],
             "queue": {"running": running, "pending": pending},
-            "message": "已连接到本地 ComfyUI",
+            "message": "已连接到由 CinePilot 拉起的后台 ComfyUI" if src == "cinepilot_managed" else "已连接到外部已运行的本地 ComfyUI",
         }
     except Exception as exc:
         return {
-            "online": False, "base_url": client.base_url, "queue": None,
-            "message": f"未连接到 {client.base_url}。请先启动 ComfyUI Desktop（或运行 python main.py --listen 127.0.0.1 --port 8188），启动后点击「刷新状态」。",
+            "online": False, "base_url": client.base_url, "source": "offline", "queue": None,
+            "message": f"未连接到 {client.base_url}。可点击「后台启动 ComfyUI」由 CinePilot 直接在后台无界面拉起，或手动打开 ComfyUI 后点「刷新状态」。",
             "error_detail": str(exc)[:200],
         }
 
 
 def fetch_object_info_safe(base_url: str | None = None) -> dict:
     try:
-        return get_client(base_url, timeout_s=15.0).object_info()
+        return get_client(base_url, timeout_s=30.0).object_info()
     except Exception:
         return {}
+
+
+def preflight_workflow(workflow: dict[str, dict], object_info: dict) -> dict:
+    """Check compiled API workflow against live ComfyUI /object_info before any GPU run.
+
+    Verifies:
+    1. Every node class_type exists in local /object_info.
+    2. Every non-linked COMBO widget value is one of the currently valid choices
+       (this catches missing model files / missing VAE / nonexistent input images).
+    3. Cloud billing risk nodes.
+    """
+    missing_types: list[dict] = []
+    invalid_combos: list[dict] = []
+    cloud_risk = detect_cloud_risk(workflow)
+    obj_keys = set(object_info.keys())
+
+    for nid, node in workflow.items():
+        ct = str(node.get("class_type", ""))
+        if ct not in obj_keys:
+            missing_types.append({"node_id": str(nid), "class_type": ct})
+            continue
+        spec = object_info.get(ct, {}).get("input", {})
+        fields = {}
+        fields.update(spec.get("required") or {})
+        fields.update(spec.get("optional") or {})
+        for field, val in (node.get("inputs") or {}).items():
+            if isinstance(val, list):
+                continue  # linked from upstream node output; validated dynamically by ComfyUI
+            fs = fields.get(field)
+            if isinstance(fs, list) and fs and isinstance(fs[0], list) and len(fs[0]) > 0:
+                # COMBO list of allowed string/number choices (skip non-string option types)
+                opts = fs[0]
+                if all(isinstance(o, (str, int, float)) for o in opts) and val not in opts:
+                    # Filter obvious non-model/auxiliary numeric combos only if string mismatch
+                    if isinstance(val, str):
+                        modelish = field.endswith("_name") or field in ("image", "ckpt_name", "audio", "file_path")
+                        invalid_combos.append({
+                            "node_id": str(nid), "class_type": ct, "field": field, "value": val[:120],
+                            "is_model_file": modelish,
+                            "sample_choices": [str(o) for o in opts[:5]],
+                            "choices_count": len(opts),
+                        })
+                    elif isinstance(fs[0], list):
+                        invalid_combos.append({
+                            "node_id": str(nid), "class_type": ct, "field": field, "value": val,
+                            "is_model_file": False, "sample_choices": opts[:5], "choices_count": len(opts),
+                        })
+
+    ok = not missing_types and not invalid_combos and not cloud_risk
+    parts = []
+    if missing_types:
+        parts.append(f"缺失 {len(missing_types)} 种节点类型（未安装对应自定义节点包）")
+    if invalid_combos:
+        model_miss = [c for c in invalid_combos if c["is_model_file"]]
+        other_miss = [c for c in invalid_combos if not c["is_model_file"]]
+        if model_miss:
+            parts.append(f"{len(model_miss)} 处模型/媒体文件在本机找不到")
+        if other_miss:
+            parts.append(f"{len(other_miss)} 处下拉选项值已失效")
+    if cloud_risk:
+        parts.append(f"含 {len(cloud_risk)} 个疑似云端计费节点")
+    summary = "预检通过：节点与模型/资源文件在本机均可找到，且无云端计费节点。" if ok else "预检未通过：" + "；".join(parts) + "。"
+    return {
+        "ok": ok,
+        "checked_node_count": len(workflow),
+        "missing_node_types": missing_types,
+        "invalid_combo_values": invalid_combos,
+        "cloud_risk_nodes": cloud_risk,
+        "summary": summary,
+    }
+
+
+def upload_image_to_comfy(file_bytes: bytes, filename: str, base_url: str | None = None) -> dict:
+    client = get_client(base_url, timeout_s=60.0)
+    res = client.upload_image(file_bytes, filename, subfolder="cinepilot")
+    name = str(res.get("name", filename))
+    sub = str(res.get("subfolder", "cinepilot")).strip("/\\")
+    full_ref = f"{sub}/{name}" if sub else name
+    return {"image_ref": full_ref, "name": name, "subfolder": sub, "raw": res}
 
 
 def template_to_dict(t: ComfyWorkflowTemplate) -> dict:
@@ -174,6 +259,7 @@ def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overri
     height = overrides.get("height")
     length = overrides.get("length")
     seed = overrides.get("seed")
+    input_image = overrides.get("input_image")
 
     if width is None and (t.slot_mapping or {}).get("width"):
         ratio = shot.project.aspect_ratio if shot.project else "16:9"
@@ -187,6 +273,8 @@ def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overri
     values: dict[str, Any] = {"prompt": positive}
     if negative is not None:
         values["negative_prompt"] = negative
+    if input_image is not None and (t.slot_mapping or {}).get("input_image"):
+        values["input_image"] = input_image
     for k, v in (("width", width), ("height", overrides.get("height", height)), ("length", length), ("seed", seed if seed is not None else random.randint(1, 2**31 - 1))):
         if v is not None and (t.slot_mapping or {}).get(k):
             values[k] = v

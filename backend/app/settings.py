@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     comfyui_base_url: str = "http://127.0.0.1:8188"
     comfyui_timeout_s: float = 10.0
     comfyui_output_dir: str = "data/comfyui_outputs"
+    # Headless background ComfyUI service launch settings (leave blank for auto-detection)
+    comfyui_install_dir: str = ""       # e.g. D:\Comfy-Desktop\ComfyUI-Installs\comfyui (2)\ComfyUI
+    comfyui_python_path: str = ""       # defaults to <install_dir>\.venv\Scripts\python.exe
+    comfyui_extra_model_paths: str = "" # comma-separated extra_model_paths.yaml files
+    comfyui_input_dir: str = ""
+    comfyui_output_dir_native: str = "" # native ComfyUI --output-directory (optional)
+    comfyui_launch_extra_args: str = ""
+    comfyui_start_timeout_s: float = 180.0
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

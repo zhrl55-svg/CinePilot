@@ -152,3 +152,10 @@
 - `POST /comfyui/jobs`：提交生成（强制要求 `confirm_local_gpu: true`；含云端计费节点时还需 `confirm_cloud_risk: true`，否则 409 `CLOUD_NODE_RISK`）。
 - `GET /comfyui/jobs`、`GET /comfyui/jobs/{id}`：查询任务与轮询同步状态（完成时自动下载结果到 `COMFYUI_OUTPUT_DIR/<project_id>/<job_id>/`）。
 - `POST /comfyui/jobs/{id}/cancel`：取消队列项并中断执行；`GET /comfyui/jobs/{id}/files/{filename}`：本地结果文件下载/播放（basename 白名单防路径穿越）。
+- `GET /comfyui/server/installations`：列出自动探测到的本机 ComfyUI 安装目录、Python 解释器、插件数量与默认启动计划。
+- `POST /comfyui/server/start`（`{comfyui_base_url?, install_dir?, extra_args?, timeout_s?}`）：在后台无界面拉起本地 ComfyUI（带 `--disable-auto-launch`、隐藏控制台窗口、日志写入本地文件），并轮询 `/system_stats` 直到在线或超时。若目标地址已有外部 ComfyUI 在运行则直接复用。
+- `POST /comfyui/server/stop`（`{comfyui_base_url?, pid?}`）：**仅停止由当前 CinePilot 实例拉起的后台 ComfyUI 进程**（非托管 PID 或外部进程返回 409 `COMFYUI_NOT_MANAGED`）。
+- `GET /comfyui/server/logs?comfyui_base_url=...`：返回 CinePilot 托管后台进程的日志尾部内容。
+- `GET /comfyui/status` 返回中新增 `source`（`cinepilot_managed` / `external` / `offline`）与 `managed_pid`。
+- `POST /comfyui/preflight`（`{template_id, shot_id?, overrides?, comfyui_base_url?}`）：预检模板对真实 `/object_info` 的适配性（缺失节点类型、不在可选列表中的模型/图片文件名、云端计费节点），不提交任何任务。
+- `POST /comfyui/upload-image`（`{file_path, comfyui_base_url?}`）：把本机 PNG/JPG/WEBP 图片上传到 ComfyUI `/upload/image`（`subfolder=cinepilot`），返回 `image_ref` 供提交时通过 `overrides.input_image` 注入到 `input_image` 槽位。

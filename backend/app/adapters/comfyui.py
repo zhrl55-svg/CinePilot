@@ -63,16 +63,32 @@ def canvas_to_api(data: dict, object_info: dict | None = None) -> dict[str, dict
     links_by_id = {lk[0]: lk for lk in data.get("links", []) if isinstance(lk, list) and len(lk) >= 6}
     object_info = object_info or {}
 
-    # BFS traversal starting from non-muted non-bypassed sink nodes (output/save/preview)
-    active: set[Any] = set()
-    queue: list[Any] = []
-    for nid, n in nodes.items():
+    # Seed traversal from output/save nodes (nodes whose object_info declares output_node=True).
+    # ComfyUI executes only the upstream graph of output nodes; orphan nodes and floating note nodes
+    # are excluded. When object_info is unavailable, fall back to all non-muted nodes.
+    def _is_output_node(n: dict) -> bool:
         if n.get("mode", 0) in (2, 4):
-            continue
-        queue.append(nid)
-        active.add(nid)
+            return False
+        return bool(object_info.get(n.get("type", ""), {}).get("output_node"))
 
-    # Follow upstream links; skip paths that cross muted/bypassed nodes (mode 2=bypass passes through though)
+    if object_info:
+        seeds = [nid for nid, n in nodes.items() if _is_output_node(n)]
+        if not seeds:
+            seeds = [nid for nid, n in nodes.items() if n.get("mode", 0) not in (2, 4)]
+    else:
+        seeds = [nid for nid, n in nodes.items() if n.get("mode", 0) not in (2, 4)]
+
+    # Resolve rgthree/krg SetNode -> GetNode implicit links for reachable check
+    set_by_name = {}
+    for n in nodes.values():
+        if str(n.get("type", "")).lower().endswith("setnode") and n.get("mode", 0) not in (2, 4):
+            for sv in (n.get("widgets_values") or []):
+                if isinstance(sv, str):
+                    set_by_name.setdefault(sv, n)
+                    break
+
+    active: set[Any] = set(seeds)
+    queue: list[Any] = list(seeds)
     visited: set[Any] = set()
     while queue:
         cur = queue.pop(0)
@@ -86,17 +102,34 @@ def canvas_to_api(data: dict, object_info: dict | None = None) -> dict[str, dict
             if not isinstance(inp, dict):
                 continue
             lid = inp.get("link")
-            if lid is None or lid not in links_by_id:
+            src_id = None
+            if lid is not None and lid in links_by_id:
+                src_id = links_by_id[lid][1]
+            elif str(n.get("type", "")).lower().endswith("getnode"):
+                # GetNode feeds via implicit name lookup from matching SetNode
+                for wv in (n.get("widgets_values") or []):
+                    if isinstance(wv, str) and wv in set_by_name:
+                        src_id = set_by_name[wv]["id"]
+                        break
+            if src_id is None:
                 continue
-            src_id = links_by_id[lid][1]
             src = nodes.get(src_id)
             if not src:
                 continue
-            smode = src.get("mode", 0)
-            if smode == 4:  # muted: do not pass through or include
+            if src.get("mode", 0) == 4:  # muted: drop
                 continue
-            # bypassed (mode 2) reroutes pass-through: still follow upstream
+            if src.get("mode") == 2 and not str(src.get("type", "")).lower().endswith("setnode"):
+                # Bypassed node: follow its first linked input directly for traversal connectivity
+                for binp in src.get("inputs") or []:
+                    blid = binp.get("link") if isinstance(binp, dict) else None
+                    if blid in links_by_id:
+                        bsrc = links_by_id[blid][1]
+                        if bsrc not in visited:
+                            queue.append(bsrc)
+                            active.add(bsrc)
+                continue
             queue.append(src_id)
+            active.add(src_id)
 
     result: dict[str, dict] = {}
     for nid in sorted(active, key=lambda x: (str(type(x)), x)):
@@ -104,9 +137,7 @@ def canvas_to_api(data: dict, object_info: dict | None = None) -> dict[str, dict
         mode = n.get("mode", 0)
         if mode == 4:  # muted -> drop node
             continue
-        if mode == 2:  # bypassed node: reroute pass-through where possible, or drop if not passthrough
-            # Drop bypassed nodes (most bypassed nodes in user workflows are enhancers/reroutes)
-            # If consumers had links to this bypassed node, remap below in post-pass.
+        if mode == 2:  # bypassed node: drop (pass-through links already rerouted below if simple passthrough)
             continue
 
         ct = n.get("type", "")
@@ -188,7 +219,35 @@ def canvas_to_api(data: dict, object_info: dict | None = None) -> dict[str, dict
         if n.get("title"):
             result[str(nid)]["_meta"] = {"title": n["title"]}
 
-    # Handle VHS_VideoCombine dict-style widgets_values (already handled above)
+    # Rewire links pointing to dropped bypassed nodes to their first connected upstream input
+    def _resolve_bypass(src_id: str, visited_bp: set[Any]) -> tuple[str, int] | None:
+        if src_id in visited_bp:
+            return None
+        visited_bp.add(src_id)
+        n = nodes.get(src_id)
+        if not n:
+            return None
+        for binp in n.get("inputs") or []:
+            if not isinstance(binp, dict) or not binp.get("widget"):
+                blid = binp.get("link") if isinstance(binp, dict) else None
+                if blid in links_by_id:
+                    bsrc = str(links_by_id[blid][1])
+                    bslot = int(links_by_id[blid][2])
+                    if bsrc in nodes and nodes[bsrc].get("mode") == 2:
+                        return _resolve_bypass(bsrc, visited_bp)
+                    return bsrc, bslot
+        return None
+
+    for node in result.values():
+        ins = node["inputs"]
+        for fname, val in list(ins.items()):
+            if isinstance(val, list) and len(val) == 2 and val[0] not in result:
+                resolved = _resolve_bypass(str(val[0]), set()) if nodes.get(val[0], {}).get("mode") == 2 else None
+                if resolved and str(resolved[0]) in result:
+                    ins[fname] = [str(resolved[0]), resolved[1]]
+                else:
+                    ins.pop(fname, None)
+
     return result
 
 
@@ -236,6 +295,8 @@ def detect_slots(workflow: dict[str, dict]) -> dict[str, list[dict]]:
         for field, val in ins.items():
             fl = field.lower()
             if isinstance(val, str):
+                if fl == "image" and "loadimage" in ct:
+                    slots["input_image"].append({"node_id": str(nid), "field": field, "current_value": val, "label": f"{nid}.{ct}.image={val}"})
                 if fl in SKIP_TEXT_FIELDS:
                     continue
                 # For CLIPTextEncode with unlinked text in inputs
@@ -268,7 +329,7 @@ def detect_slots(workflow: dict[str, dict]) -> dict[str, list[dict]]:
                 slots["seed"].append({"node_id": str(nid), "field": field, "current_value": val, "label": f"{nid}.{ct}.{field}"})
             if fl in ("fps", "frame_rate") and isinstance(val, (int, float)):
                 slots["fps"].append({"node_id": str(nid), "field": field, "current_value": val, "label": f"{nid}.{ct}.{field}={val}"})
-            if fl == "image" and isinstance(val, str):
+            if fl == "image" and isinstance(val, str) and "loadimage" in ct:
                 slots["input_image"].append({"node_id": str(nid), "field": field, "current_value": val, "label": f"{nid}.{ct}.image={val}"})
 
     text_candidates.sort(key=lambda x: -x[0])
@@ -371,3 +432,13 @@ class ComfyUIClient:
         r = httpx.get(f"{self.base_url}/view", params={"filename": filename, "subfolder": subfolder, "type": folder_type}, timeout=max(self.timeout_s * 6, 60.0))
         r.raise_for_status()
         return r.content
+
+    def upload_image(self, file_bytes: bytes, filename: str, subfolder: str = "cinepilot", overwrite: bool = True) -> dict:
+        r = httpx.post(
+            f"{self.base_url}/upload/image",
+            files={"image": (filename, file_bytes)},
+            data={"subfolder": subfolder, "overwrite": "true" if overwrite else "false"},
+            timeout=max(self.timeout_s * 3, 60.0),
+        )
+        r.raise_for_status()
+        return r.json()

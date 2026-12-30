@@ -19,12 +19,22 @@ from app.services.comfyui import (
     fetch_object_info_safe,
     get_status,
     job_to_dict,
+    preflight_workflow,
     prepare_submission,
     refresh_job_status,
     save_template_from_json,
     submit_job,
     template_to_dict,
     update_template_mapping,
+    upload_image_to_comfy,
+)
+from app.services.comfyui_process import (
+    build_launch_plan,
+    detect_installations,
+    logs_for_managed,
+    managed_status,
+    start_background,
+    stop_background,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -74,6 +84,112 @@ def comfyui_status(comfyui_base_url: str | None = Query(default=None)):
         obj_keys_count = len(info)
     st["registered_node_types"] = obj_keys_count
     return st
+
+
+class ServerStartBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comfyui_base_url: str | None = None
+    install_dir: str | None = None
+    extra_args: list[str] | None = None
+    timeout_s: float | None = Field(default=None, gt=5, le=600)
+
+
+class ServerStopBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    comfyui_base_url: str | None = None
+    pid: int | None = None
+
+
+@router.get("/comfyui/server/installations")
+def comfyui_server_installations(comfyui_base_url: str | None = Query(default=None)):
+    installs = detect_installations()
+    plan_preview = None
+    plan_error = None
+    try:
+        plan_preview = build_launch_plan(install_dir=None, base_url=comfyui_base_url)
+    except ApiError as exc:
+        plan_error = exc.message
+    return {
+        "installations": installs,
+        "default_plan": plan_preview,
+        "default_plan_error": plan_error,
+        "managed": managed_status(comfyui_base_url),
+    }
+
+
+@router.post("/comfyui/server/start")
+def comfyui_server_start(payload: ServerStartBody):
+    """Start a headless ComfyUI process in the background (never opens GUI or browser)."""
+    return start_background(
+        base_url=payload.comfyui_base_url, install_dir=payload.install_dir,
+        extra_args=payload.extra_args, timeout_s=payload.timeout_s,
+    )
+
+
+@router.post("/comfyui/server/stop")
+def comfyui_server_stop(payload: ServerStopBody):
+    """Stop ONLY a ComfyUI process that CinePilot itself launched."""
+    return stop_background(base_url=payload.comfyui_base_url, pid=payload.pid)
+
+
+@router.get("/comfyui/server/logs")
+def comfyui_server_logs(comfyui_base_url: str | None = Query(default=None)):
+    return logs_for_managed(comfyui_base_url)
+
+
+class PreflightBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    template_id: str
+    shot_id: str | None = None
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    comfyui_base_url: str | None = None
+
+
+@router.post("/comfyui/preflight")
+def comfyui_preflight(payload: PreflightBody, db: Session = Depends(get_db)):
+    """Offline-by-ComfyUI check: verifies nodes & model files exist in live /object_info. Never submits a job."""
+    t = db.get(ComfyWorkflowTemplate, payload.template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    info = fetch_object_info_safe(payload.comfyui_base_url)
+    if not info:
+        raise ApiError(503, "COMFYUI_OFFLINE", f"无法从 {payload.comfyui_base_url or '默认 ComfyUI 地址'} 获取 /object_info，请先启动 ComfyUI。")
+    overrides = dict(payload.overrides or {})
+    overrides["confirm_cloud_risk"] = True  # let preflight collect cloud_risk_nodes for reporting instead of raising
+    if payload.shot_id:
+        s = db.get(Shot, payload.shot_id)
+        if not s:
+            raise ApiError(404, "SHOT_NOT_FOUND")
+        wf, _ = prepare_submission(db, t, s, overrides)
+    else:
+        from app.adapters.comfyui import apply_slot_values
+        wf = apply_slot_values(t.workflow_json or {}, t.slot_mapping or {}, {}, override_links=True)
+    return preflight_workflow(wf, info)
+
+
+class UploadImageBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    file_path: str = Field(min_length=1, max_length=800)
+    comfyui_base_url: str | None = None
+
+
+@router.post("/comfyui/upload-image")
+def comfyui_upload_image(payload: UploadImageBody):
+    """Upload a local first-frame image (given by path) to ComfyUI /upload/image."""
+    p = Path(payload.file_path).expanduser().resolve()
+    if not p.is_file():
+        raise ApiError(422, "VALIDATION_ERROR", f"图片文件不存在：{p}")
+    ext = p.suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ApiError(422, "VALIDATION_ERROR", "仅支持 png / jpg / jpeg / webp 图片文件")
+    size = p.stat().st_size
+    if not size or size > 25 * 1024 * 1024:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", "图片为空或超过 25MB 上限")
+    try:
+        res = upload_image_to_comfy(p.read_bytes(), p.name, base_url=payload.comfyui_base_url)
+    except Exception as exc:
+        raise ApiError(503, "COMFYUI_UPLOAD_FAILED", f"上传图片到 ComfyUI 失败：{str(exc)[:300]}") from exc
+    return {"image_ref": res["image_ref"], "filename": p.name}
 
 
 @router.get("/comfyui/local-workflows")
@@ -207,7 +323,7 @@ def create_comfy_job(payload: ComfySubmitBody, db: Session = Depends(get_db)):
 
 
 @router.get("/comfyui/jobs")
-def list_comfy_jobs(project_id: str | None = Query(default=None), shot_id: str | None = Query(default=None), db: Session = Depends(get_db)):
+def list_comfy_jobs(project_id: str | None = Query(default=None), shot_id: str | None = Query(default=None), comfyui_base_url: str | None = Query(default=None), db: Session = Depends(get_db)):
     q = select(ComfyJob).order_by(ComfyJob.created_at.desc()).limit(100)
     if project_id:
         q = q.where(ComfyJob.project_id == project_id)
@@ -219,7 +335,7 @@ def list_comfy_jobs(project_id: str | None = Query(default=None), shot_id: str |
     for r in rows:
         if r.status in ("queued", "running"):
             try:
-                r = refresh_job_status(db, r)
+                r = refresh_job_status(db, r, base_url=comfyui_base_url)
             except Exception:
                 pass
         out.append(job_to_dict(r))
@@ -227,20 +343,20 @@ def list_comfy_jobs(project_id: str | None = Query(default=None), shot_id: str |
 
 
 @router.get("/comfyui/jobs/{job_id}")
-def get_comfy_job(job_id: str, db: Session = Depends(get_db)):
+def get_comfy_job(job_id: str, comfyui_base_url: str | None = Query(default=None), db: Session = Depends(get_db)):
     j = db.get(ComfyJob, job_id)
     if not j:
         raise ApiError(404, "NOT_FOUND", "ComfyUI 生成记录不存在")
-    j = refresh_job_status(db, j)
+    j = refresh_job_status(db, j, base_url=comfyui_base_url)
     return job_to_dict(j)
 
 
 @router.post("/comfyui/jobs/{job_id}/cancel")
-def cancel_comfy_job(job_id: str, db: Session = Depends(get_db)):
+def cancel_comfy_job(job_id: str, comfyui_base_url: str | None = Query(default=None), db: Session = Depends(get_db)):
     j = db.get(ComfyJob, job_id)
     if not j:
         raise ApiError(404, "NOT_FOUND", "ComfyUI 生成记录不存在")
-    return job_to_dict(cancel_job(db, j))
+    return job_to_dict(cancel_job(db, j, base_url=comfyui_base_url))
 
 
 @router.get("/comfyui/jobs/{job_id}/files/{filename}")

@@ -15,8 +15,16 @@ type ComfyJob = {
 };
 type StatusInfo = {
   online: boolean; base_url: string; message: string; registered_node_types?: number;
+  source?: 'cinepilot_managed' | 'external' | 'offline';
+  managed_pid?: number | null;
   gpus?: { name: string; vram_total_mb: number; vram_free_mb: number }[];
   queue?: { running: number; pending: number } | null;
+};
+type PreflightResult = {
+  ok: boolean; summary: string; checked_node_count: number;
+  missing_node_types: { node_id: string; class_type: string }[];
+  invalid_combo_values: { node_id: string; class_type: string; field: string; value: string; is_model_file: boolean; sample_choices: string[]; choices_count: number }[];
+  cloud_risk_nodes: { node_id: string; class_type: string }[];
 };
 
 const SLOT_LABELS: Record<string, string> = {
@@ -46,6 +54,17 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [importName, setImportName] = useState('');
   const [family, setFamily] = useState('auto');
   const [busyLocal, setBusyLocal] = useState(false);
+  const [startingServer, setStartingServer] = useState(false);
+  const [stoppingServer, setStoppingServer] = useState(false);
+  const [installs, setInstalls] = useState<{ install_dir: string; custom_nodes_count: number; python_found: boolean }[]>([]);
+  const [chosenInstallDir, setChosenInstallDir] = useState('');
+  const [serverLogs, setServerLogs] = useState<string[]>([]);
+  const [showServerLogs, setShowServerLogs] = useState(false);
+  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  const [preflightBusy, setPreflightBusy] = useState(false);
+  const [firstFramePath, setFirstFramePath] = useState('');
+  const [uploadedImageRef, setUploadedImageRef] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => {
@@ -67,8 +86,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       setTemplates(t.items);
     } catch { /* handled via notice on user actions */ }
     try {
-      const j = await api<{ items: ComfyJob[] }>('/comfyui/jobs' + (project ? `?project_id=${project.id}` : ''));
-      setJobs(j.items);
+      const j = await api<{ items: ComfyJob[] }>('/comfyui/jobs' + (project ? `?project_id=${project.id}&` : '?') + `comfyui_base_url=${encodeURIComponent(requestedUrl)}`);
+      if (latestBaseUrl.current === requestedUrl) setJobs(j.items);
     } catch { /* ignore */ }
   }, [api, baseUrl, project?.id]);
 
@@ -85,8 +104,92 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     if (!selectedShotId && shots[0]) setSelectedShotId(shots[0].id);
   }, [shots, selectedShotId]);
 
+  const loadInstalls = useCallback(async () => {
+    try {
+      const r = await api<{ installations: { install_dir: string; custom_nodes_count: number; python_found: boolean }[] }>('/comfyui/server/installations');
+      setInstalls(r.installations.filter(i => i.python_found));
+    } catch { /* ignore */ }
+  }, [api]);
+
+  useEffect(() => { void loadInstalls(); }, [loadInstalls]);
+
+  const startBackgroundServer = async () => {
+    setStartingServer(true);
+    onNotice('正在后台无界面启动 ComfyUI，首次加载自定义节点可能需要 30~90 秒，请稍候…');
+    try {
+      const r = await api<{ message: string; online: boolean; managed?: boolean }>('/comfyui/server/start', {
+        method: 'POST',
+        body: JSON.stringify({ comfyui_base_url: baseUrl, install_dir: chosenInstallDir || null, timeout_s: 180 }),
+      });
+      onNotice(r.message);
+      await refreshAll();
+      if (r.managed) {
+        const lg = await api<{ lines: string[] }>(`/comfyui/server/logs?comfyui_base_url=${encodeURIComponent(baseUrl)}`).catch(() => ({ lines: [] }));
+        setServerLogs(lg.lines);
+      }
+    } catch (e) {
+      onNotice('后台启动失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally { setStartingServer(false); }
+  };
+
+  const stopBackgroundServer = async () => {
+    if (!confirmFn('确认停止由 CinePilot 在后台拉起的 ComfyUI 进程吗？（只会停止 CinePilot 自己启动的进程，绝不影响你自己打开的 ComfyUI）')) return;
+    setStoppingServer(true);
+    try {
+      const r = await api<{ message: string }>('/comfyui/server/stop', {
+        method: 'POST', body: JSON.stringify({ comfyui_base_url: baseUrl }),
+      });
+      onNotice(r.message);
+      await refreshAll();
+    } catch (e) { onNotice('停止失败：' + (e instanceof Error ? e.message : String(e))); } finally { setStoppingServer(false); }
+  };
+
+  const toggleLogs = async () => {
+    const next = !showServerLogs;
+    setShowServerLogs(next);
+    if (next) {
+      try {
+        const lg = await api<{ lines: string[] }>(`/comfyui/server/logs?comfyui_base_url=${encodeURIComponent(baseUrl)}`);
+        setServerLogs(lg.lines);
+      } catch { setServerLogs([]); }
+    }
+  };
+
+  const runPreflight = async () => {
+    if (!activeTpl) { onNotice('请先选择一个工作流模板'); return; }
+    setPreflightBusy(true);
+    try {
+      const r = await api<PreflightResult>('/comfyui/preflight', {
+        method: 'POST',
+        body: JSON.stringify({
+          template_id: activeTpl.id, shot_id: selectedShotId || null,
+          overrides: uploadedImageRef ? { input_image: uploadedImageRef } : {}, comfyui_base_url: baseUrl,
+        }),
+      });
+      setPreflight(r);
+      onNotice(r.summary);
+    } catch (e) {
+      setPreflight(null);
+      onNotice('预检失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally { setPreflightBusy(false); }
+  };
+
+  const uploadFirstFrame = async () => {
+    if (!firstFramePath.trim()) { onNotice('请输入首帧图片的本机完整路径（如 .png / .jpg）'); return; }
+    setUploadingImage(true);
+    try {
+      const r = await api<{ image_ref: string }>('/comfyui/upload-image', {
+        method: 'POST', body: JSON.stringify({ file_path: firstFramePath.trim(), comfyui_base_url: baseUrl }),
+      });
+      setUploadedImageRef(r.image_ref);
+      onNotice(`首帧图已上传到 ComfyUI（${r.image_ref}），提交时会自动写入「首帧图字段」`);
+    } catch (e) { onNotice('上传失败：' + (e instanceof Error ? e.message : String(e))); } finally { setUploadingImage(false); }
+  };
+
   const openTemplate = (t: ComfyTemplate) => {
     setActiveTpl(t);
+    setPreflight(null);
+    setUploadedImageRef('');
     const draft: Record<string, string> = {};
     for (const [slot, target] of Object.entries(t.slot_mapping || {})) {
       draft[slot] = target ? `${target.node_id}::${target.field}` : '';
@@ -156,6 +259,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     if (overrideHeight.trim()) o.height = Number(overrideHeight);
     if (overrideLength.trim()) o.length = Number(overrideLength);
     if (overrideSeed.trim()) o.seed = Number(overrideSeed);
+    if (uploadedImageRef && mappingDraft.input_image) o.input_image = uploadedImageRef;
     return o;
   };
 
@@ -164,6 +268,9 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     const shot = shots.find(s => s.id === selectedShotId);
     const targetLabel = shot ? `「${shot.action.slice(0, 24)}」` : selectedShotId;
     let msg = `即将把镜头 ${targetLabel} 提交到本地 ComfyUI（${baseUrl}）执行，会占用本机 GPU 算力。\n`;
+    if (preflight && !preflight.ok) {
+      msg += `\n⚠️ 该工作流上次运行前预检未通过（${preflight.summary}），提交到 ComfyUI 大概率会失败！\n确认仍要尝试提交吗？`;
+    }
     if (activeTpl.cloud_risk_nodes.length > 0) {
       msg += `\n⚠️ 高危扣费警告：该工作流包含 ${activeTpl.cloud_risk_nodes.length} 个疑似云端计费节点（${activeTpl.cloud_risk_nodes.map(n => n.class_type).join('、')}），可能消耗云端 API 余额并产生真实扣费！\n确认你了解并自行承担这笔费用吗？`;
     } else {
@@ -187,7 +294,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const cancelJob = async (id: string) => {
     try {
-      await api(`/comfyui/jobs/${id}/cancel`, { method: 'POST' });
+      await api(`/comfyui/jobs/${id}/cancel?comfyui_base_url=${encodeURIComponent(baseUrl)}`, { method: 'POST' });
       onNotice('已发送取消指令'); await refreshAll();
     } catch (e) { onNotice(e instanceof Error ? e.message : String(e)); }
   };
@@ -211,15 +318,29 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           <h2 style={{ marginBottom: 6 }}>🎬 本地 ComfyUI 连接状态</h2>
           <div className="hint">默认地址 127.0.0.1:8188，仅连接本地/内网 ComfyUI。ComfyUI 未启动时不会影响其他页面使用。</div>
         </div>
-        <span className="tag" style={{ background: status?.online ? '#1f6e4a' : '#6e3a3a' }}>{status?.online ? '● 在线' : '○ 离线'}</span>
+        <div className="row">
+          {status?.online && <span className="tag" style={{ background: status.source === 'cinepilot_managed' ? '#245a8a' : '#3b5e37' }}>
+            {status.source === 'cinepilot_managed' ? `CinePilot 后台进程 (PID ${status.managed_pid})` : '外部已运行的 ComfyUI'}
+          </span>}
+          <span className="tag" style={{ background: status?.online ? '#1f6e4a' : '#6e3a3a' }}>{status?.online ? '● 在线' : '○ 离线'}</span>
+        </div>
       </div>
       <div className="row" style={{ marginTop: 10 }}>
         <input style={{ maxWidth: 300 }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8188" aria-label="ComfyUI 地址" />
-        <button onClick={() => void refreshAll()}>刷新状态</button>
-        {status?.online && status.gpus?.map((g, i) => <span key={i} className="hint">{g.name}（空闲显存 {g.vram_free_mb} MB）</span>)}
-        {status?.online && status.queue && <span className="hint">队列：运行 {status.queue.running} / 排队 {status.queue.pending}</span>}
+        <button onClick={() => void refreshAll()}>刷新状态 / 健康检查</button>
+        {!status?.online && <button className="primary" disabled={startingServer} onClick={() => void startBackgroundServer()}>{startingServer ? '后台启动中（最长 3 分钟）…' : '▶ 后台启动 ComfyUI（无窗口）'}</button>}
+        {status?.online && status.source === 'cinepilot_managed' && <button disabled={stoppingServer} onClick={() => void stopBackgroundServer()}>{stoppingServer ? '停止中…' : '■ 停止后台 ComfyUI'}</button>}
+        {status?.source === 'cinepilot_managed' && <button onClick={() => void toggleLogs()}>{showServerLogs ? '收起后台日志' : '查看后台日志'}</button>}
       </div>
+      {!status?.online && installs.length > 0 && <div className="row" style={{ marginTop: 8 }}>
+        <label className="hint">选择后台使用的安装目录：</label>
+        <select aria-label="ComfyUI 安装目录" style={{ maxWidth: 420 }} value={chosenInstallDir} onChange={e => setChosenInstallDir(e.target.value)}>
+          <option value="">自动选择最完整的安装（默认）</option>
+          {installs.map(i => <option key={i.install_dir} value={i.install_dir}>{i.install_dir}（{i.custom_nodes_count} 个插件包）</option>)}
+        </select>
+      </div>}
       {status && !status.online && <p className="hint" style={{ color: '#ffd08a', marginTop: 8 }}>{status.message}</p>}
+      {showServerLogs && <pre style={{ maxHeight: 220, overflow: 'auto', background: '#0b1120', padding: 10, borderRadius: 8, fontSize: 12, marginTop: 10 }}>{serverLogs.join('\n') || '暂无后台日志'}</pre>}
     </div>
 
     <div className="grid two" style={{ marginBottom: 14 }}>
@@ -300,7 +421,28 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           </select>
         </label>)}
       </div>
-      <div className="row" style={{ marginTop: 6 }}><button onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button></div>
+      <div className="row" style={{ marginTop: 6 }}>
+        <button onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
+        <button className="primary" disabled={preflightBusy || !status?.online} onClick={() => void runPreflight()}>{preflightBusy ? '预检中…' : '🔍 运行前预检（查节点与模型文件）'}</button>
+      </div>
+      {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? '#12291f' : '#2b2112' }}>
+        <strong style={{ color: preflight.ok ? '#7ce8a8' : '#ffd08a' }}>{preflight.ok ? '✅ 预检通过' : '⚠️ 预检发现问题'}（检查 {preflight.checked_node_count} 个节点）</strong>
+        <p style={{ fontSize: 13, margin: '6px 0' }}>{preflight.summary}</p>
+        {preflight.missing_node_types.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18 }}>
+          {Array.from(new Set(preflight.missing_node_types.map(m => m.class_type))).map(ct => <li key={ct} style={{ color: '#ffb4b4' }}>缺失节点类型：<code>{ct}</code>（需在 ComfyUI 安装对应插件包）</li>)}
+        </ul>}
+        {preflight.invalid_combo_values.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, maxHeight: 150, overflow: 'auto' }}>
+          {preflight.invalid_combo_values.map(c => <li key={`${c.node_id}.${c.field}`} style={{ color: '#ffd08a' }}>节点 {c.node_id}（{c.class_type}）的 <code>{c.field}</code> 值「{c.value}」在本机找不到（当前可用 {c.choices_count} 项，例如：{c.sample_choices.slice(0, 2).join('、')}）</li>)}
+        </ul>}
+      </div>}
+      {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: '#10172b' }}>
+        <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。若是图生视频，可选择一张本机图片上传到 ComfyUI 作为首帧：</div>
+        <div className="row" style={{ marginTop: 6 }}>
+          <input aria-label="首帧图片路径" style={{ flex: 1, minWidth: 220 }} placeholder="例如 D:/图片/first_frame.png" value={firstFramePath} onChange={e => setFirstFramePath(e.target.value)} />
+          <button disabled={uploadingImage || !status?.online} onClick={() => void uploadFirstFrame()}>{uploadingImage ? '上传中…' : '上传到 ComfyUI'}</button>
+        </div>
+        {uploadedImageRef && <div className="hint" style={{ marginTop: 4, color: '#7ce8a8' }}>已就绪首帧：{uploadedImageRef}</div>}
+      </div>}
 
       <hr style={{ borderColor: '#283654', margin: '18px 0' }} />
       <h2>④ 选择镜头并提交本地生成</h2>
