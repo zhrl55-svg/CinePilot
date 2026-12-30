@@ -165,11 +165,11 @@ cd backend
 3. **参数默认值**：尺寸按项目画幅（16:9→1312x736，9:16→736x1312，1:1→1024x1024，均满足 H3 的 32 倍数要求）；帧数按镜头时长 24fps、`17k+5` 网格换算（3s→73 帧、5s→124 帧），**低于 73 帧自动提升到 73 帧**（本机实测 5/22 帧会在 mp4 封装阶段报 ffmpeg broken pipe）；音频默认 `generate`（32kHz 立体声），可改 `none` 静音。
 4. **运行前预检（不占 GPU）**：检查服务是否在线就绪、目标底模是否在 `/v1/models` 中、参考图文件是否存在、尺寸/帧数/种子/提示词是否合法。
 5. **提交生成**：弹窗确认占用本机 GPU（3 秒 0.92MP 约 110~150 秒）后提交。若服务未启动且 `TELA_AUTO_START=true`，会自动在后台拉起再提交。
-6. **进度与产物**：页面每 4 秒轮询 `GET /v1/videos/{id}` 显示进度百分比；完成后自动下载 mp4 到 `backend/data/tela_outputs/<项目ID>/<任务ID>/`，记录里可直接播放（`GET /api/v1/tela/jobs/{id}/files/{文件名}`），并清理 tela 远端任务记录。
+6. **进度与产物**：页面每 4 秒轮询 `GET /v1/videos/{id}` 显示进度百分比；完成后自动下载 mp4 到 `<tela输出目录>/<项目ID>/<任务ID>/`（默认本机为 `D:\tela\output\<项目ID>\<任务ID>`，也可用 `TELA_OUTPUT_DIR` 自定义），记录里可直接播放（`GET /api/v1/tela/jobs/{id}/files/{文件名}`），并清理 tela 远端任务记录。
 
 ### 接口清单（Base URL `/api/v1`）
 - `GET /tela/status?tela_base_url=`：在线状态、GPU、显存、权重是否已加载、队列、可用底模、本机路径诊断
-- `POST /tela/server/start` / `POST /tela/server/stop` / `GET /tela/server/logs`：后台启动（无窗口、`--start-free`、`--ram-budget 4gb`）/ 停止托管进程 / 查看日志
+- `POST /tela/server/start` / `POST /tela/server/stop` / `GET /tela/server/logs`：后台启动（无窗口、`--start-free`、`--ram-budget`（默认 6gb，可配置 `TELA_RAM_BUDGET`））/ 停止托管进程 / 查看日志
 - `POST /tela/preflight`：`{shot_id, overrides}` → 检查项列表、编译后的完整提示词、请求预览（绝不提交）
 - `POST /tela/jobs`：`{shot_id, overrides, confirm_local_gpu: true}` → 201 任务记录（`confirm_local_gpu` 缺失返回 400）
 - `GET /tela/jobs?project_id=&shot_id=`、`GET /tela/jobs/{id}`、`POST /tela/jobs/{id}/cancel`、`GET /tela/jobs/{id}/files/{filename}`
@@ -177,8 +177,8 @@ cd backend
 `overrides` 可传：`mode`（t2va/ref2va）、`prompt`（字面文本，覆盖镜头描述）、`use_h3_template`（false 关闭六段式模板）、`refs`（路径列表）、`size`、`frames`、`seed`、`audio`（generate/none）。
 
 ### 本机实测与边界
-- RTX 3060 12GB（sm_86）/ 31.8GB 内存：T2VA 3 秒 736x1312 约 105~145 秒（DiT 81~95s、VAE 解码 15~17s），峰值显存约 10.8GiB；Ref2VA 约 130~150 秒。
-- `tela serve` 在本机必须 `--ram-budget 4gb`（12gb、8gb、6gb 在主机内存紧张时都会在解码阶段报 `host RAM headroom` 不足；实测 4gb 成功），并带 `--start-free` 懒加载与 `--idle-unload-seconds 900`。
+- RTX 3060 12GB（sm_86）/ 31.8GB 内存：T2VA 3 秒 `640x352`（小尺寸快速档，前端新增「快速尺寸档位」下拉可一键选入）实测约 40 秒；`736x1312` / `1312x736`（约 0.92MP 标清档）实测约 105~145 秒，峰值显存约 10.8GiB；Ref2VA 约 130~150 秒。
+- `tela serve` 的 `--ram-budget`（默认 `6gb`，可通过 `.env` 中 `TELA_RAM_BUDGET` 修改）需按桌面程序占用调整：实测 32GB 内存在桌面应用较多时，`4gb` 在 `640x352` 等小尺寸可能触发服务端 `memory admission denied`（owned≈4.29GB 差约 5MB），而 `6gb` 在 `640x352 @ 73 帧` 下约 40 秒一次通过（产出 H.264 640×352 @24fps 73 帧 + AAC 音轨）；若后台大程序占满内存导致解码阶段报 `host RAM headroom` 不足，可调回 `4gb` 并关闭部分内存占用程序。服务带 `--start-free` 懒加载与 `--idle-unload-seconds 900` 闲置卸载。
 - tela 不支持中断正在执行的 GPU 渲染：「取消跟踪」只停止 CinePilot 侧跟踪并尽力删除远端任务记录；要立刻释放显存可停止服务或调用 tela 的 `POST /free`。
 - 模型注册表新增 `minimax_tela/minimax-h3-tela`（`support_level=local_generation`，附本机实测证据）；`first_frame`/`last_frame` 尚未在本机验证，保持 `null`。
 - 离线 UI 验证可用 `python scripts/mock_tela_server.py --port 18765 --api-key test-key` 启动模拟 tela 服务。
@@ -191,6 +191,8 @@ cd backend
 ## 在 ComfyUI 中使用 CinePilot（本地自动跑生成 · F012）
 
 CinePilot 现在可以把分镜直接提交给**你本机运行的 ComfyUI** 跑视频生成，并自动把生成的视频/图片下载回 CinePilot 关联到对应镜头。**只连本地/内网 ComfyUI（默认 `http://127.0.0.1:8188`），绝不自动提交、绝不静默调用云端计费节点。**
+
+> **本机推荐路线分工（2026-12-30 起）**：**ComfyUI 跑 LTX-2.5**（使用你 `ComfyUI-Shared/models` 现有的 `ltx-2.5-22b-distilled` + `gemma4-12b` 权重，原生节点即可运行，无需第三方 LTXVideo 包）；**MiniMax H3 走本地 `tela` 服务**（见上一节「本地 tela H3」，因为 `D:\tela\models` 里的 INT4 权重是 tela 专用量化格式，ComfyUI 原生加载器不能读）。两条路线均已在 RTX 3060 12GB 上真实出片并内嵌预览验证通过。
 
 ### 第一步：让 ComfyUI 在后台运行（无需打开桌面窗口！）
 ComfyUI 的后端本身就是纯 Python HTTP 服务，**完全可以不打开 ComfyUI Desktop 窗口、在后台无界面（Headless）运行**。CinePilot 内置了一键后台启动管理：
@@ -225,10 +227,18 @@ CinePilot 的连接器**同时支持 ComfyUI 普通画布格式（含 `nodes`/`l
 
 **关于帧数与时长换算：**
 - `MiniMax H3`（模型系列选 `minimax_h3`）：按官方 Comfy 教程的 **24fps、17k+5 帧网格**自动把镜头毫秒数换算成帧数（例如 5 秒镜头自动换算为 **124 帧**，官方原生推荐画布 1344×768，训练区间约 124~362 帧）。
-- `LTX-2.3`（模型系列选 `ltx23`）：按 LTX 通用 **24fps、8n+1 帧网格**换算（例如 5 秒换算为 **121 帧**）。
+- `LTX-2.5`（模型系列选 `ltx25`）：按 **24fps、8n+1 帧网格**换算（3 秒 73 帧、4 秒 97 帧、5 秒 121 帧）。
+- `LTX-2.3`（模型系列选 `ltx23`）：同样按 **24fps、8n+1 帧网格**换算（例如 5 秒换算为 **121 帧**），但注意你本机 `ltx2.3.json` 依赖的 LTX-2.3 专用权重与部分节点当前缺失。
 - 你也可以在提交前手动填写「覆盖宽度 / 覆盖高度 / 覆盖帧数 length / 覆盖种子 seed」覆盖自动值。
 
 **运行前预检（强烈建议每次提交前点一下）**：在「③ 槽位映射与提交」点击「🔍 运行前预检（查节点与模型文件）」，CinePilot 会对照真实 ComfyUI `/object_info` 检查所有节点类型是否已安装、模型/VAE/输入图片文件名是否在当前搜索目录的可选列表中。预检未通过时会把具体缺哪个节点、缺哪个模型文件逐条列出来（不消耗 GPU、绝不自动提交）。若工作流含 `LoadImage` 首帧图槽位，还可以在页面上直接输入本机一张图片路径上传到 ComfyUI `/upload/image`，提交时自动填入首帧。
+
+### 第三步：一键安装 LTX-2.5 预设（推荐，无需找 JSON）
+在「② 已导入的工作流模板」卡片顶部，点击紫色按钮 **「＋ LTX-2.5 本地文生视频」** 即可一键安装内置 LTX-2.5 预设模板：
+- 全部采用 ComfyUI 原生节点（`UNETLoader` / `CLIPLoader(type=ltxv)` / `VAELoader` / `EmptyLTXVLatentVideo` / `LTXVEmptyLatentAudio` / `LTXVConcatAVLatent` / `LTXVConditioning` / `CFGGuider` / `SamplerCustomAdvanced` / `VAEDecodeTiled` / `LTXVAudioVAEDecode` / `CreateVideo` / `SaveVideo`），不依赖第三方 `ComfyUI-LTXVideo` 插件（你机器上该插件因 `kornia` 版本冲突未加载，不影响本预设）。
+- 模型权重默认使用你本机已有的：`ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors`、`gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors`、`ltx-2.5-video-vae-bf16.safetensors`、`ltx-2.5-audio-vae-bf16.safetensors`。
+- 帧数按 **8n+1 @ 24fps** 自动换算（例如 3 秒 → **73 帧**，4 秒 → **97 帧**，5 秒 → **121 帧**）；音频帧数 `frames_number` 会自动同步为相同帧数。
+- 默认画布 `640×352` 适合 12GB 显存快速出片（3 秒 73 帧实测约 60 秒）；正式成片可手动填宽 1280 高 704（或官方标清 1280×720）并将镜头时长改为 4~5 秒。改完宽高/帧数后建议在界面「覆盖」框中填写，避免模型节点尺寸与显存预期不符。
 
 ### 第三步：选择镜头并提交生成
 1. 先在 CinePilot 里打开一个项目，确认里面有镜头（没有可去「分镜编辑器」添加或 AI 生成）。

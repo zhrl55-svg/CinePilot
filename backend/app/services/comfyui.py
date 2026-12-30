@@ -47,6 +47,34 @@ STARTER_API_TEMPLATES = {
             "70": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["30", 0], "guider": ["50", 0], "sampler": ["40", 0], "sigmas": ["60", 0], "latent_image": ["20", 1]}},
         },
     },
+    "ltx25_t2v": {
+        "name": "LTX-2.5 本地文生音视频（内置预设·原生节点·8n+1 帧）",
+        "model_family": "ltx25",
+        "note": "原生 ComfyUI 节点（不依赖已损坏的第三方 LTXVideo 包），使用 ltx-2.5-22b-distilled + gemma4-12b 权重，单阶段 8n+1 帧网格（24fps），默认 640×352 @ 73 帧适配 12GB 显存快速出片；可覆盖宽高与 length。",
+        "slot_overrides": {"fps": {"node_id": "11", "field": "frame_rate"}},
+        "workflow": {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "weight_dtype": "default"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "type": "ltxv", "device": "default"}},
+            "3": {"class_type": "VAELoader", "inputs": {"vae_name": "ltx-2.5-video-vae-bf16.safetensors"}},
+            "4": {"class_type": "VAELoader", "inputs": {"vae_name": "ltx-2.5-audio-vae-bf16.safetensors"}},
+            "9": {"class_type": "CLIPTextEncode", "_meta": {"title": "Positive Prompt"}, "inputs": {"clip": ["2", 0], "text": "Cinematic shot, a paper lantern glowing warmly in gentle night rain, soft bokeh, smooth camera motion"}},
+            "10": {"class_type": "CLIPTextEncode", "_meta": {"title": "Negative Prompt"}, "inputs": {"clip": ["2", 0], "text": "worst quality, blurry, distorted, jittery, low quality"}},
+            "11": {"class_type": "LTXVConditioning", "inputs": {"positive": ["9", 0], "negative": ["10", 0], "frame_rate": 24.0}},
+            "12": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": 640, "height": 352, "length": 73, "batch_size": 1}},
+            "14": {"class_type": "LTXVEmptyLatentAudio", "inputs": {"frames_number": 73, "frame_rate": 24.0, "batch_size": 1, "audio_vae": ["4", 0]}},
+            "15": {"class_type": "LTXVConcatAVLatent", "inputs": {"video_latent": ["12", 0], "audio_latent": ["14", 0]}},
+            "16": {"class_type": "CFGGuider", "inputs": {"model": ["1", 0], "positive": ["11", 0], "negative": ["11", 1], "cfg": 1.0}},
+            "17": {"class_type": "ManualSigmas", "inputs": {"sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"}},
+            "18": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler_ancestral"}},
+            "19": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}},
+            "20": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["19", 0], "guider": ["16", 0], "sampler": ["18", 0], "sigmas": ["17", 0], "latent_image": ["15", 0]}},
+            "21": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["20", 0]}},
+            "23": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["21", 0], "vae": ["3", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}},
+            "24": {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["21", 1], "audio_vae": ["4", 0]}},
+            "25": {"class_type": "CreateVideo", "inputs": {"images": ["23", 0], "audio": ["24", 0], "fps": 24.0, "bit_depth": 8}},
+            "26": {"class_type": "SaveVideo", "inputs": {"video": ["25", 0], "filename_prefix": "cinepilot/ltx25_t2v", "format": "auto"}},
+        },
+    },
 }
 
 
@@ -219,6 +247,17 @@ def save_template_from_json(db: Session, name: str, raw_workflow: dict, model_fa
     return t, {"slots": slots, "auto_mapping": final_map, "cloud_risk_nodes": cloud_risk, "source_format": fmt}
 
 
+def install_preset_template(db: Session, preset_key: str, base_url: str | None = None) -> ComfyWorkflowTemplate:
+    preset = STARTER_API_TEMPLATES.get(preset_key)
+    if not preset:
+        raise ApiError(404, "NOT_FOUND", f"预设模板不存在：{preset_key}")
+    mapping = dict(auto_mapping(detect_slots(preset["workflow"])))
+    for k, v in (preset.get("slot_overrides") or {}).items():
+        mapping[k] = v
+    t, _ = save_template_from_json(db, preset["name"], preset["workflow"], preset["model_family"], mapping, base_url=base_url)
+    return t
+
+
 def update_template_mapping(db: Session, t: ComfyWorkflowTemplate, slot_mapping: dict, name: str | None = None) -> ComfyWorkflowTemplate:
     merged = dict(t.slot_mapping or {})
     for k, v in slot_mapping.items():
@@ -246,6 +285,10 @@ def compute_frames_for_model(duration_ms: int, model_family: str) -> int:
         # H3 official Comfy doc: 24fps on 17k+5 grid (e.g. 124 frames for ~5s)
         raw = max(5, round(seconds * 24))
         return raw + ((5 - (raw % 17)) % 17)
+    if model_family == "ltx25":
+        # LTX-2.5 native 8n+1 frame grid (97 for 4s, 73 for ~3s; min 9)
+        raw = max(9, round(seconds * 24))
+        return raw + ((1 - (raw % 8)) % 8)
     # LTX / general video models follow 8k+1 frame grid at 24fps (97 -> 4s, 121 -> 5s, etc.)
     raw = max(1, round(seconds * 24))
     return raw + ((1 - (raw % 8)) % 8)
@@ -253,6 +296,7 @@ def compute_frames_for_model(duration_ms: int, model_family: str) -> int:
 
 def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]) -> tuple[dict, str]:
     family = t.model_family
+    overrides = dict(overrides or {})
     positive = overrides.get("prompt") or shot.action.strip()
     negative = overrides.get("negative_prompt")
     width = overrides.get("width")
@@ -260,24 +304,31 @@ def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overri
     length = overrides.get("length")
     seed = overrides.get("seed")
     input_image = overrides.get("input_image")
+    mapping = dict(t.slot_mapping or {})
 
-    if width is None and (t.slot_mapping or {}).get("width"):
+    if width is None and mapping.get("width"):
         ratio = shot.project.aspect_ratio if shot.project else "16:9"
         width, height = (1344, 768) if ratio == "16:9" else ((768, 1344) if ratio == "9:16" else (1024, 1024))
+        if family == "ltx25":
+            # Conservative 32-aligned default (~0.9MP) suitable for 12GB GPUs
+            width, height = (1280, 704) if ratio == "16:9" else ((704, 1280) if ratio == "9:16" else (1024, 1024))
         if overrides.get("height") is None:
             overrides["height"] = height
 
-    if length is None and (t.slot_mapping or {}).get("length"):
+    if length is None and mapping.get("length"):
         length = compute_frames_for_model(shot.duration_ms, family)
 
     values: dict[str, Any] = {"prompt": positive}
     if negative is not None:
         values["negative_prompt"] = negative
-    if input_image is not None and (t.slot_mapping or {}).get("input_image"):
+    if input_image is not None and mapping.get("input_image"):
         values["input_image"] = input_image
     for k, v in (("width", width), ("height", overrides.get("height", height)), ("length", length), ("seed", seed if seed is not None else random.randint(1, 2**31 - 1))):
-        if v is not None and (t.slot_mapping or {}).get(k):
+        if v is not None and mapping.get(k):
             values[k] = v
+    # Audio latent frame count must match video frame count on native AV workflows
+    if length is not None and mapping.get("audio_frames"):
+        values["audio_frames"] = length
 
     cloud_risk_pre = detect_cloud_risk(t.workflow_json or {})
     if cloud_risk_pre and not overrides.get("confirm_cloud_risk"):
@@ -485,6 +536,29 @@ LOCAL_MODEL_SEEDS = [
             ("local_nodes", "https://docs.comfy.org/tutorials/video/ltx/ltx-2-3", "本地核心节点 EmptyLTXVLatentVideo（width/height/length/batch_size）、LTXVConditioning（positive/negative/frame_rate）、LTXVImgToVideoInplace、LTXVConcatAVLatent 及 CLIPTextEncode 字段已对照用户本机 .object_info.json 与用户 ltx2.3.json 工作流核实；8n+1 帧网格来自 Lightricks 官方 LTX-Video README 通用规则"),
         ],
     },
+    {
+        "model": {
+            "provider": "ltxv_local", "model_key": "ltx-2.5", "version_label": "ComfyUI-local (2026-12-30)",
+            "support_level": "local_generation", "verification_status": "partial",
+            "documentation_url": "https://github.com/Lightricks/LTX-2",
+            "capabilities": {
+                "text_to_video": True, "image_to_video": None, "first_frame": None, "last_frame": None,
+                "reference_images": None, "native_audio": True,
+            },
+            "constraints": {
+                "durations_ms": None, "fps": 24, "aspect_ratios": ["16:9", "9:16"],
+                "frame_grid": "8n+1",
+                "checkpoint": "ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors",
+                "text_encoder": "gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors",
+            },
+        },
+        "evidence": [
+            ("real_smoke_t2v", "local://smoke-test-2026-12-30", "2026-12-30 真实出片实测通过：CinePilot 后台拉起 ComfyUI 0.50.0（RTX 3060 12GB），使用内置 LTX-2.5 预设 640×352 @ 73 帧（8n+1），约 60 秒完成，产出 H.264 MP4（3.04s）+ 音轨（3.01s），已下载落盘并绑定镜头；图生视频（I2V）尚未实测故保持 null"),
+            ("local_preset_nodes", "local://comfyui-object_info", "ComfyUI 官方内置蓝图 Text to Video (LTX-2.5).json 与用户本机实测 API 工作流核实：原生节点 UNETLoader / CLIPLoader(type=ltxv) / VAELoader / EmptyLTXVLatentVideo / LTXVEmptyLatentAudio / LTXVConcatAVLatent / LTXVConditioning / SamplerCustomAdvanced / VAEDecodeTiled / LTXVAudioVAEDecode / CreateVideo / SaveVideo，不依赖第三方 ComfyUI-LTXVideo 包"),
+            ("local_weights_verified", "local://comfyui-shared-models", "用户本机 ComfyUI-Shared/models 实际存在权重：ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors、gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors、ltx-2.5-video-vae-bf16.safetensors、ltx-2.5-audio-vae-bf16.safetensors"),
+            ("frame_grid", "local://comfyui-ltx25-blueprint", "ComfyUI 官方 LTX-2.5 蓝图使用 EmptyLTXVLatentVideo（length=97 对应 4 秒 @24fps）与 ComfyMathExpression(a*b+1) 计算帧数，遵循 8n+1 帧网格（32 像素步长），帧率 24fps"),
+        ],
+    },
 ]
 
 
@@ -498,6 +572,10 @@ def ensure_local_model_seeds(db: Session) -> None:
             mv = ModelVersion(**data)
             db.add(mv)
             db.flush()
+        else:
+            merged_caps = dict(mv.capabilities or {})
+            merged_caps.update(data.get("capabilities") or {})
+            mv.capabilities = merged_caps
         for cap, url, note in entry["evidence"]:
             if not db.scalar(select(ModelCapabilityEvidence).where(
                 ModelCapabilityEvidence.model_version_id == mv.id, ModelCapabilityEvidence.capability_key == cap, ModelCapabilityEvidence.source_url == url,

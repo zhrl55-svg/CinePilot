@@ -372,3 +372,28 @@ def test_background_process_ownership_guards(monkeypatch):
     finally:
         with cp._LOCK:
             cp._MANAGED.pop(424242, None)
+
+
+def test_ltx25_preset_install_and_frame_grid_sync(client, mock_comfy_server):
+    base_url, _ = mock_comfy_server
+    presets = client.get("/api/v1/comfyui/presets").json()["items"]
+    assert any(p["preset_key"] == "ltx25_t2v" and p["model_family"] == "ltx25" for p in presets)
+    t = client.post(f"/api/v1/comfyui/presets/ltx25_t2v/install?comfyui_base_url={base_url}").json()["template"]
+    assert t["model_family"] == "ltx25" and t["cloud_risk_nodes"] == []
+    assert t["slot_mapping"]["prompt"] == {"node_id": "9", "field": "text"}
+    assert t["slot_mapping"]["audio_frames"] == {"node_id": "14", "field": "frames_number"}
+
+    pid = client.post("/api/v1/projects", json={"name": "LTX25", "aspect_ratio": "16:9"}).json()["id"]
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "paper lantern"}).json()
+
+    # Unconfirmed submit must fail (400)
+    un = client.post("/api/v1/comfyui/jobs", json={"template_id": t["id"], "shot_id": shot["id"], "comfyui_base_url": base_url})
+    assert un.status_code == 400
+
+    # 3s -> 8n+1 grid -> 73 frames on both video length and audio frames_number
+    job = client.post("/api/v1/comfyui/jobs", json={
+        "template_id": t["id"], "shot_id": shot["id"], "confirm_local_gpu": True, "comfyui_base_url": base_url,
+    }).json()
+    w = job["submitted_workflow"]
+    assert w["12"]["inputs"]["length"] == 73 and w["14"]["inputs"]["frames_number"] == 73
+    assert w["9"]["inputs"]["text"] == "paper lantern"

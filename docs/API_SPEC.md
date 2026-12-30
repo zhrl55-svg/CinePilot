@@ -159,3 +159,4 @@
 - `GET /comfyui/status` 返回中新增 `source`（`cinepilot_managed` / `external` / `offline`）与 `managed_pid`。
 - `POST /comfyui/preflight`（`{template_id, shot_id?, overrides?, comfyui_base_url?}`）：预检模板对真实 `/object_info` 的适配性（缺失节点类型、不在可选列表中的模型/图片文件名、云端计费节点），不提交任何任务。
 - `POST /comfyui/upload-image`（`{file_path, comfyui_base_url?}`）：把本机 PNG/JPG/WEBP 图片上传到 ComfyUI `/upload/image`（`subfolder=cinepilot`），返回 `image_ref` 供提交时通过 `overrides.input_image` 注入到 `input_image` 槽位。
+- `GET /comfyui/presets` 与 `POST /comfyui/presets/{preset_key}/install?comfyui_base_url=...`：列出并一键安装内置预设模板（如 `ltx25_t2v`：基于本机 LTX-2.5 原生权重、8n+1 帧网格与音视频同步）。

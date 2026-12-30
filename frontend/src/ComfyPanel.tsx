@@ -29,7 +29,7 @@ type PreflightResult = {
 
 const SLOT_LABELS: Record<string, string> = {
   prompt: '正向提示词', negative_prompt: '负向提示词（可选）', width: '宽度 (px)', height: '高度 (px)',
-  length: '帧数 length', seed: '随机种子 seed', fps: '帧率 fps', input_image: '首帧图字段',
+  length: '帧数 length', audio_frames: '音频帧数 frames_number（随帧数同步）', seed: '随机种子 seed', fps: '帧率 fps', input_image: '首帧图字段',
 };
 
 export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
@@ -65,6 +65,21 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [firstFramePath, setFirstFramePath] = useState('');
   const [uploadedImageRef, setUploadedImageRef] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [presets, setPresets] = useState<{ preset_key: string; name: string; model_family: string; note: string }[]>([]);
+
+  useEffect(() => {
+    api<{ items: typeof presets }>('/comfyui/presets').then(r => setPresets(r.items)).catch(() => setPresets([]));
+  }, [api]);
+
+  const installPreset = async (presetKey: string) => {
+    setBusyLocal(true);
+    try {
+      const r = await api<{ template: ComfyTemplate }>(`/comfyui/presets/${presetKey}/install?comfyui_base_url=${encodeURIComponent(baseUrl)}`, { method: 'POST' });
+      await refreshAll();
+      openTemplate(r.template);
+      onNotice(`已安装内置预设「${r.template.name}」，可直接点「运行前预检」检查后提交`);
+    } catch (e) { onNotice('安装预设失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusyLocal(false); }
+  };
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => {
@@ -353,7 +368,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         <label className="field">模型系列预设（用于时长→帧数换算：H3 用 17k+5 @24fps，LTX 用 8n+1 @24fps）
           <select value={family} onChange={e => setFamily(e.target.value)}>
             <option value="auto">自动识别（按文件名/节点推断）</option>
-            <option value="minimax_h3">MiniMax H3</option>
+            <option value="ltx25">LTX-2.5（本机 ComfyUI 推荐）</option>
+            <option value="minimax_h3">MiniMax H3（ComfyUI）</option>
             <option value="ltx23">LTX-2.3</option>
             <option value="custom">通用自定义</option>
           </select>
@@ -383,6 +399,12 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
       <section className="panel">
         <h2>② 已导入的工作流模板（{templates.length}）</h2>
+        {presets.length > 0 && <div className="panel" style={{ background: '#10172b', marginBottom: 10 }}>
+          <div className="hint" style={{ marginBottom: 6 }}>内置本地预设模板（一键安装，无需手动找 JSON）：</div>
+          <div className="row">
+            {presets.map(p => <button key={p.preset_key} className="primary" disabled={busyLocal} title={p.note} onClick={() => void installPreset(p.preset_key)}>＋ {p.model_family === 'ltx25' ? 'LTX-2.5 本地文生视频' : p.name.slice(0, 18)}</button>)}
+          </div>
+        </div>}
         {templates.length === 0 ? <p className="hint">还没有模板。建议先从左侧直接导入你本机已调通的 MiniMax H3 或 LTX-2.3 工作流文件。</p> : <div style={{ maxHeight: 380, overflow: 'auto' }}>
           {templates.map(t => <div key={t.id} className="assetCard" style={{ marginBottom: 8, border: activeTpl?.id === t.id ? '1px solid #aa77ff' : undefined }}>
             <div className="row space">

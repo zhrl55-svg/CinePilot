@@ -281,7 +281,7 @@ def _is_text_socket(val: Any) -> bool:
 
 def detect_slots(workflow: dict[str, dict]) -> dict[str, list[dict]]:
     """Return candidate {node_id, field, current_value, label} lists for each slot."""
-    slots: dict[str, list[dict]] = {k: [] for k in ["prompt", "negative_prompt", "width", "height", "length", "seed", "fps", "input_image"]}
+    slots: dict[str, list[dict]] = {k: [] for k in ["prompt", "negative_prompt", "width", "height", "length", "audio_frames", "seed", "fps", "input_image"]}
     text_candidates: list[tuple[int, dict]] = []
 
     SKIP_TEXT_FIELDS = {
@@ -325,6 +325,8 @@ def detect_slots(workflow: dict[str, dict]) -> dict[str, list[dict]]:
             if fl in ("length", "frames", "num_frames", "frame_count") and (isinstance(val, int) or isinstance(val, list)):
                 cv = val if isinstance(val, int) else f"←连线 {val}"
                 slots["length"].append({"node_id": str(nid), "field": field, "current_value": val if isinstance(val, int) else 124, "label": f"{nid}.{ct}.{field}（当前 {cv}）"})
+            if fl == "frames_number" and (isinstance(val, int) or isinstance(val, list)):
+                slots["audio_frames"].append({"node_id": str(nid), "field": field, "current_value": val if isinstance(val, int) else 97})
             if fl in ("seed", "noise_seed") and isinstance(val, int):
                 slots["seed"].append({"node_id": str(nid), "field": field, "current_value": val, "label": f"{nid}.{ct}.{field}"})
             if fl in ("fps", "frame_rate") and isinstance(val, (int, float)):
@@ -353,7 +355,7 @@ def detect_slots(workflow: dict[str, dict]) -> dict[str, list[dict]]:
 
 def auto_mapping(slots: dict[str, list[dict]]) -> dict[str, dict | None]:
     mapping: dict[str, dict | None] = {}
-    for slot in ("prompt", "negative_prompt", "width", "height", "length", "seed", "fps", "input_image"):
+    for slot in ("prompt", "negative_prompt", "width", "height", "length", "audio_frames", "seed", "fps", "input_image"):
         cand = slots.get(slot) or []
         if not cand:
             mapping[slot] = None

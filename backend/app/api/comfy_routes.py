@@ -14,10 +14,12 @@ from app.api.errors import ApiError
 from app.db.base import get_db
 from app.db.models import ComfyJob, ComfyWorkflowTemplate, Shot
 from app.services.comfyui import (
+    STARTER_API_TEMPLATES,
     cancel_job,
     compute_frames_for_model,
     fetch_object_info_safe,
     get_status,
+    install_preset_template,
     job_to_dict,
     preflight_workflow,
     prepare_submission,
@@ -225,7 +227,9 @@ def import_local_workflow_file(payload: LocalFileImportBody, db: Session = Depen
     if family == "auto":
         fn = p.name.lower()
         content_types = " ".join(str(n.get("type", n.get("class_type", ""))) for n in (raw.get("nodes") or raw.values()) if isinstance(n, dict)).lower()
-        if "ltx" in fn or "ltx" in content_types:
+        if "ltx2.5" in fn or "ltx-2.5" in fn or "ltx25" in fn:
+            family = "ltx25"
+        elif "ltx" in fn or "ltx" in content_types:
             family = "ltx23"
         elif "h3" in fn or "minimax" in fn or "minimax" in content_types:
             family = "minimax_h3"
@@ -233,6 +237,17 @@ def import_local_workflow_file(payload: LocalFileImportBody, db: Session = Depen
             family = "custom"
     t, meta = save_template_from_json(db, payload.name or p.stem, raw, family, base_url=payload.comfyui_base_url)
     return {"template": template_to_dict(t), **meta, "imported_from": str(p)}
+
+
+@router.get("/comfyui/presets")
+def list_comfy_presets():
+    return {"items": [{"preset_key": k, "name": v["name"], "model_family": v["model_family"], "note": v["note"]} for k, v in STARTER_API_TEMPLATES.items()]}
+
+
+@router.post("/comfyui/presets/{preset_key}/install", status_code=201)
+def install_comfy_preset(preset_key: str, comfyui_base_url: str | None = Query(default=None), db: Session = Depends(get_db)):
+    t = install_preset_template(db, preset_key, base_url=comfyui_base_url)
+    return {"template": template_to_dict(t)}
 
 
 @router.get("/comfyui/templates")

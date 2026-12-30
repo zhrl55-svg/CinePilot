@@ -245,8 +245,17 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         </label>}
 
         <div className="grid two">
+          <label className="field">快速尺寸档位（点击填入下方覆盖尺寸）
+            <select aria-label="快速尺寸档位" value="" onChange={e => { if (e.target.value) setOverrideSize(e.target.value); }}>
+              <option value="">（手动选择或自定义输入）</option>
+              <option value="640x352">640x352 · 本机实测约 40 秒快速冒烟档（推荐先试）</option>
+              <option value="736x416">736x416 · 横屏轻量档</option>
+              <option value="1312x736">1312x736 · 横屏 16:9 高质量档（约 105 秒）</option>
+              <option value="736x1312">736x1312 · 竖屏 9:16 高质量档</option>
+            </select>
+          </label>
           <label className="field">覆盖尺寸（留空按项目画幅：16:9→1312x736，9:16→736x1312，1:1→1024x1024；须为 32 的倍数）
-            <input value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 736x1312" />
+            <input value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 640x352 或 736x1312" />
           </label>
           <label className="field">覆盖帧数（留空按镜头时长换算 17k+5 @24fps；实测下限 73 帧）
             <input type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="如 73 / 124" />
