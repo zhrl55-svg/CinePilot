@@ -1,0 +1,76 @@
+"""Chinese -> English video prompt translation (LLM-first with deterministic local fallback)."""
+from __future__ import annotations
+
+import re
+
+from app.adapters.llm import LLMError, get_effective_llm_settings, get_llm_provider
+
+TRANSLATE_SYSTEM = (
+    "你是电影文生视频提示词翻译师。把用户给出的中文画面/镜头提示词改写成通顺、具体的英文文生视频提示词。"
+    "要求：1) 只输出英文提示词本身，不要解释、不要引号、不要 Markdown；"
+    "2) 保留原文中的主体、服装、场景、光线、颜色、动作、景别与运镜信息；"
+    "3) 严禁写入对话台词文字或字幕文字；4) 控制在 40~100 个英文单词。"
+)
+
+_WORDS: list[tuple[str, str]] = [
+    ("清晨", "early morning"), ("日出", "sunrise"), ("黎明", "dawn"), ("黄昏", "dusk"), ("夕阳", "setting sun"),
+    ("傍晚", "evening"), ("深夜", "late night"), ("夜晚", "at night"), ("白天", "daytime"), ("金色阳光", "golden sunlight"),
+    ("阳光", "sunlight"), ("月光", "moonlight"), ("逆光", "backlight"), ("轮廓光", "rim light"), ("暖色", "warm tones"),
+    ("冷色", "cool tones"), ("柔和", "soft"), ("自然光", "natural lighting"), ("灯光", "practical lighting"),
+    ("大远景", "extreme wide shot"), ("远景", "wide shot"), ("全景", "wide shot"), ("中景", "medium shot"),
+    ("近景", "close-up shot"), ("特写", "close-up"), ("航拍", "aerial drone view"), ("俯视", "high angle"), ("仰视", "low angle"),
+    ("平视", "eye-level angle"), ("推进", "slow push-in camera"), ("推镜", "dolly in"), ("拉远", "camera pulling back"),
+    ("横摇", "panning camera"), ("跟拍", "tracking shot"), ("固定", "static locked-off camera"),
+    ("草原", "vast grassland"), ("草海", "sea of grass"), ("草地", "meadow"), ("河流", "winding river"),
+    ("山脉", "mountain ranges"), ("群山", "distant mountains"), ("山坡", "hillside"), ("天空", "open sky"),
+    ("白云", "white clouds"), ("蓝天", "blue sky"), ("大海", "open sea"), ("湖边", "lakeside"), ("湖", "lake"),
+    ("雨夜", "rainy night"), ("雨", "rain"), ("雪", "snow"), ("雾", "mist"), ("霓虹", "neon lights"),
+    ("咖啡馆", "cozy coffee shop"), ("街道", "city street"), ("街", "street"), ("房间", "room"), ("室内", "interior"),
+    ("窗", "window"), ("马", "horse"), ("骏马", "stallion"), ("鬃毛", "flowing mane"), ("女孩", "young woman"),
+    ("女孩", "young woman"), ("女人", "woman"), ("男人", "man"), ("少年", "young man"), ("老人", "elderly person"),
+    ("身影", "solitary figure"), ("旅人", "lone traveler"), ("背影", "back view"), ("剪影", "silhouette"),
+    ("黑色", "black"), ("白色", "white"), ("红色", "crimson"), ("蓝色", "blue"), ("绿色", "lush green"), ("金色", "golden"),
+    ("银色", "silver"), ("长发", "long hair"), ("短发", "short hair"), ("眼镜", "wearing glasses"),
+    ("风衣", "trench coat"), ("外套", "coat"), ("裙子", "dress"), ("裙子", "dress"), ("衬衫", "shirt"),
+    ("站", "standing"), ("走", "walking"), ("跑", "running"), ("奔跑", "running fast"), ("坐", "sitting"),
+    ("回头", "looking back over the shoulder"), ("转身", "turning around"), ("抬头", "raising head"),
+    ("低头", "lowering head"), ("望向", "gazing toward"), ("凝望", "gazing into the distance"), ("微笑", "smiling gently"),
+    ("风吹", "wind blowing"), ("随风", "swaying in the wind"), ("飘动", "drifting gently in the wind"),
+    ("起伏", "rolling in gentle waves"), ("缓缓", "slowly"), ("静静", "quietly and still"), ("电影感", "cinematic look"),
+]
+
+
+def translate_offline(text: str) -> str:
+    """Deterministic local glossary-based translation used when no LLM is configured."""
+    matched: list[str] = []
+    for zh, en in _WORDS:
+        if zh in text and en not in matched:
+            matched.append(en)
+    clean_cn = re.sub(r"[，。！？、；：\s]+", " ", text).strip()
+    if matched:
+        # Compose a natural cinematic English prompt from matched visual phrases
+        body = ", ".join(matched[:14])
+        return f"Cinematic film still, {body}, natural lighting, shallow depth of field, photorealistic detail, film grain."
+    return f"Cinematic shot inspired by the scene: {clean_cn[:120]}, photorealistic, natural lighting, shallow depth of field."
+
+
+def translate_to_english(text: str) -> dict:
+    clean = (text or "").strip()
+    if not clean:
+        return {"english": "", "used_llm": False, "note": "中文提示词为空"}
+    eff = get_effective_llm_settings()
+    if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
+        try:
+            provider = get_llm_provider("openai_compatible")
+            raw = provider.complete(TRANSLATE_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            # Strip stray markdown fences or quotes
+            out = raw.strip().strip("`").strip()
+            out = re.sub(r"^prompt\s*[:：]\s*", "", out, flags=re.I).strip().strip('"').strip()
+            # Reject if model echoed mostly Chinese
+            cn_chars = sum(1 for c in out if "一" <= c <= "龥")
+            if out and cn_chars < 10:
+                return {"english": out, "used_llm": True, "note": f"已由大模型（{eff.get('model')}）翻译成英文"}
+        except (LLMError, Exception) as exc:  # noqa: BLE001
+            note = str(exc)[:160]
+            return {"english": translate_offline(clean), "used_llm": False, "note": f"大模型翻译未成功（{note}），已用本地词组映射生成英文，可在界面编辑微调"}
+    return {"english": translate_offline(clean), "used_llm": False, "note": "当前未启用外部大模型，已用本地词组映射生成英文（接入大模型后翻译更自然准确）"}

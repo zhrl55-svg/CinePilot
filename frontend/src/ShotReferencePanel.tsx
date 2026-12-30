@@ -137,7 +137,34 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         <h2>🖼 镜头参考图（{items.length}/{MAX_PER_SHOT}）</h2>
         <span className="hint">每个镜头可挂一张或多张</span>
       </div>
-      <p className="hint">出片时自动使用：tela 参考图生视频用前 3 张；ComfyUI 图生视频模板用「首帧」（没有则用第一张）；云端模型编译时列入所需素材，Seedance 同时有首帧和尾帧时切换为首尾帧模式。</p>
+      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。把图片拖进下方虚线框也可直接添加。</p>
+
+      {items.length === 0
+        ? <p className="hint" style={{ marginBottom: 10 }}>该镜头还没有参考图，可在下方点击「＋ 选择图片」添加。</p>
+        : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 10, marginBottom: 10 }}>
+          {items.map((it, idx) => <div key={it.id} className="assetCard" style={{ padding: 6 }} data-testid="ref-card">
+            <button type="button" onClick={() => setPreviewId(previewId === it.id ? null : it.id)} title="点击放大"
+              style={{ padding: 0, border: 'none', background: 'transparent', width: '100%', cursor: 'zoom-in' }}>
+              {thumbs[it.id]
+                ? <img src={thumbs[it.id]} alt={it.original_name} style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} />
+                : <div className="assetIcon" style={{ aspectRatio: '16 / 10', display: 'grid', placeItems: 'center' }}>🖼</div>}
+            </button>
+            <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
+            <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4 }}>
+              {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+            <div className="row" style={{ marginTop: 4, gap: 4 }}>
+              <button type="button" disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
+              <button type="button" disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
+              <button type="button" disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
+            </div>
+          </div>)}
+        </div>}
+
+      {preview && thumbs[preview.id] && <div style={{ marginBottom: 10 }}>
+        <img src={thumbs[preview.id]} alt={preview.original_name} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--bg-inset)' }} />
+        <div className="hint">{preview.original_name} · {preview.role_label} · {(preview.size_bytes / 1024).toFixed(0)} KB</div>
+      </div>}
 
       <div
         className={'refDrop' + (dragOver ? ' on' : '')}
@@ -162,33 +189,6 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
           <button type="button" disabled={off || !localPath.trim()} onClick={() => void importLocal()}>导入</button>
         </div>
       </div>
-
-      {items.length === 0
-        ? <p className="hint" style={{ marginTop: 10 }}>该镜头还没有参考图。</p>
-        : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 10, marginTop: 10 }}>
-          {items.map((it, idx) => <div key={it.id} className="assetCard" style={{ padding: 6 }} data-testid="ref-card">
-            <button type="button" onClick={() => setPreviewId(previewId === it.id ? null : it.id)} title="点击放大"
-              style={{ padding: 0, border: 'none', background: 'transparent', width: '100%', cursor: 'zoom-in' }}>
-              {thumbs[it.id]
-                ? <img src={thumbs[it.id]} alt={it.original_name} style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} />
-                : <div className="assetIcon" style={{ aspectRatio: '16 / 10', display: 'grid', placeItems: 'center' }}>🖼</div>}
-            </button>
-            <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
-            <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4 }}>
-              {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            <div className="row" style={{ marginTop: 4, gap: 4 }}>
-              <button type="button" disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
-              <button type="button" disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
-              <button type="button" disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
-            </div>
-          </div>)}
-        </div>}
-
-      {preview && thumbs[preview.id] && <div style={{ marginTop: 10 }}>
-        <img src={thumbs[preview.id]} alt={preview.original_name} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--bg-inset)' }} />
-        <div className="hint">{preview.original_name} · {preview.role_label} · {(preview.size_bytes / 1024).toFixed(0)} KB</div>
-      </div>}
     </div>
   );
 }

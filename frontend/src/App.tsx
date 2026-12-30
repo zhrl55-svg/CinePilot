@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createApi } from './api';
+import type { ApiFn } from './api';
 import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
@@ -535,6 +536,8 @@ export function App({
           </div>
         </div>
         <div className="row">
+          {project && <button onClick={() => setPage('projects')}>切换项目</button>}
+          <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
           <div className="appearanceBar">
             <label>外观
               <select aria-label="界面主题" value={theme} onChange={e => setTheme(e.target.value as 'dark' | 'light')}>
@@ -554,8 +557,6 @@ export function App({
             </label>
           </div>
           <button onClick={() => setShowFeedback(true)}>💬 反馈</button>
-          {project && <button onClick={() => setPage('projects')}>切换项目</button>}
-          <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
         </div>
       </header>
       <div className="tabs">{PAGES.map(p => <button key={p.key} className={page === p.key ? 'selected' : ''} onClick={() => setPage(p.key)}>{p.label}</button>)}</div>
@@ -699,7 +700,7 @@ export function App({
         <section className="panel inspector">
           <div className="row space"><h2>镜头设置</h2><button disabled={!project} onClick={runConsistency}>一致性检查</button></div>
           {current
-            ? <ShotInspector key={current.id + '-' + current.version} shot={current} characters={characters} scenes={scenes} disabled={busy} onSave={updateShot} alertFn={alertFn} />
+            ? <ShotInspector key={current.id + '-' + current.version} shot={current} characters={characters} scenes={scenes} disabled={busy} onSave={updateShot} alertFn={alertFn} api={api} setNotice={setNotice} />
             : <p className="hint">选择镜头后可编辑时长、景别、机位、运镜、场景与角色引用。</p>}
           {consistencyText && <pre className="output" style={{ marginTop: 14 }}>{consistencyText}</pre>}
         </section>
@@ -848,7 +849,11 @@ function ProjectEdit({ project, onSaved, onError, api }: { project: Project; onS
   </div>;
 }
 
-function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn }: { shot: Shot; characters: Character[]; scenes: Scene[]; disabled: boolean; onSave: (changes: Record<string, unknown>) => Promise<void>; alertFn: (msg: string) => void }) {
+function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, api, setNotice }: {
+  shot: Shot; characters: Character[]; scenes: Scene[]; disabled: boolean;
+  onSave: (changes: Record<string, unknown>) => Promise<void>; alertFn: (msg: string) => void;
+  api: ApiFn; setNotice: (msg: string) => void;
+}) {
   const [duration, setDuration] = useState(shot.duration_ms / 1000);
   const [size, setSize] = useState(shot.shot_size);
   const [angle, setAngle] = useState(shot.camera_angle);
@@ -858,6 +863,34 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn }: 
   const [charIds, setCharIds] = useState<string[]>(shot.character_ids || []);
   const [purpose, setPurpose] = useState(shot.narrative_purpose);
   const [notes, setNotes] = useState(shot.director_notes);
+  const [cnPrompt, setCnPrompt] = useState(shot.action);
+  const [translating, setTranslating] = useState(false);
+  const timerRef = useRef<number | undefined>(undefined);
+  const seqRef = useRef(0);
+
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  const syncEnglish = async (text: string) => {
+    if (!text.trim()) return;
+    const seq = ++seqRef.current;
+    setTranslating(true);
+    try {
+      const r = await api<{ english: string; note: string }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
+      if (seq === seqRef.current && r.english) {
+        setNotes(r.english);
+        setNotice('中文提示词已同步生成英文提示词（' + r.note + '）');
+      }
+    } catch { /* keep manual edits possible */ } finally {
+      if (seq === seqRef.current) setTranslating(false);
+    }
+  };
+
+  const onCnChange = (val: string) => {
+    setCnPrompt(val);
+    setAction(val); // keep 镜头描述 in sync so preview/subtitles reflect it
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => { void syncEnglish(val); }, 900);
+  };
 
   const submit = () => {
     if (!Number.isFinite(duration) || duration <= 0 || duration > 600) { alertFn('镜头时长必须在 0～600 秒之间'); return; }
@@ -871,9 +904,17 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn }: 
     <label className="field">景别<select value={size} onChange={e => setSize(e.target.value)}><option value="extreme_wide">大远景</option><option value="wide">远景</option><option value="medium">中景</option><option value="close_up">特写</option><option value="extreme_close_up">大特写</option></select></label>
     <label className="field">机位 / 角度<select value={angle} onChange={e => setAngle(e.target.value)}><option value="eye_level">平视</option><option value="low_angle">仰视</option><option value="high_angle">俯视</option><option value="overhead">顶视</option><option value="dutch">倾斜机位</option></select></label>
     <label className="field">运镜<select value={motion} onChange={e => setMotion(e.target.value)}><option value="static">固定</option><option value="dolly_in">缓慢推进</option><option value="dolly_out">拉远</option><option value="pan">横摇</option><option value="tilt">俯仰摇镜</option><option value="tracking">跟拍</option><option value="handheld">手持</option></select></label>
-    <label className="field">镜头描述<textarea value={action} onChange={e => setAction(e.target.value)} /></label>
+    <label className="field">英文提示词（用于视频生成）
+      <textarea aria-label="英文提示词" rows={4} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Cinematic shot..." />
+    </label>
+    <label className="field">中文提示词（修改后自动生成上方英文提示词）
+      <textarea aria-label="中文提示词" rows={3} value={cnPrompt} onChange={e => onCnChange(e.target.value)} />
+    </label>
+    <div className="row" style={{ marginTop: 4, marginBottom: 8 }}>
+      <button type="button" disabled={translating || !cnPrompt.trim()} onClick={() => void syncEnglish(cnPrompt)}>{translating ? '正在生成英文…' : '⇪ 同步生成英文提示词'}</button>
+      <span className="hint">停笔约 1 秒也会自动同步</span>
+    </div>
     <label className="field">叙事目的<input value={purpose} onChange={e => setPurpose(e.target.value)} /></label>
-    <label className="field">导演备注<input value={notes} onChange={e => setNotes(e.target.value)} /></label>
     <button className="primary" disabled={disabled || !action.trim()} onClick={submit}>▣ 保存镜头修改</button>
   </>;
 }

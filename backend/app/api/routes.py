@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
@@ -476,6 +476,18 @@ def compatibility_check(payload: CompatibilityCheckRequest, db: Session = Depend
                 "issues": check_compatibility(s, s.project.aspect_ratio if s.project else "16:9", m, len(char_ids)),
             })
     return {"results": results}
+
+
+class TranslatePromptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/prompts/translate")
+def translate_prompt_route(payload: TranslatePromptBody):
+    """Translate a Chinese video prompt into an English video prompt (LLM when configured, else offline glossary)."""
+    from app.services.prompt_translate import translate_to_english
+    return translate_to_english(payload.text)
 
 
 @router.post("/prompts/compile")

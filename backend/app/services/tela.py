@@ -524,6 +524,22 @@ def _normalize_ref(path_raw: str) -> str:
     return p.resolve().as_posix() + (suffix or REF_SIZE_SUFFIX)
 
 
+def _normalize_keyframe(path_raw: str) -> str:
+    """Validate a first_frame / last_frame image and return its plain absolute path.
+
+    Unlike Ref2VA `refs`, tela's `first_frame` / `last_frame` fields do NOT accept the ':0.92mp' size suffix
+    (passing it makes tela look for a literal file named 'xxx.jpg:0.92mp' and fail with 'last_frame not found').
+    """
+    raw = path_raw.strip()
+    m = _SIZE_SUFFIX_RE.search(raw)
+    if m and m.start() > 2:
+        raw = raw[:m.start()]
+    clean = Path(raw).expanduser().resolve().as_posix()
+    # Reuse validation without suffix
+    _normalize_ref(clean)
+    return clean
+
+
 def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Character], scene: Scene | None, overrides: dict[str, Any]) -> str:
     """Build the official 6-section MiniMax-H3 prompt from a CinePilot shot (or pass through an explicit prompt)."""
     explicit = overrides.get("prompt")
@@ -661,9 +677,9 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
                 first_frame_arg = fallback[0]
                 warnings.append(f"未标记「首帧/尾帧」角色的图片，已自动把「{Path(fallback[0]).name}」作为首帧使用。")
             if first_frame_arg:
-                first_frame = _normalize_ref(str(first_frame_arg))
+                first_frame = _normalize_keyframe(str(first_frame_arg))
             if last_frame_arg:
-                last_frame = _normalize_ref(str(last_frame_arg))
+                last_frame = _normalize_keyframe(str(last_frame_arg))
             used_shot_keyframe = (first_shot_ref and first_frame_arg == first_shot_ref) or (last_shot_ref and last_frame_arg == last_shot_ref)
             refs_source = "shot" if used_shot_keyframe else "overrides"
             if extra_ref_paths:

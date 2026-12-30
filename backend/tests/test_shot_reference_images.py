@@ -136,10 +136,17 @@ def test_tela_last_frame_auto_mode_uses_fl2va_and_sends_last_frame(client):
         shot = db.get(Shot, s["id"])
         req = build_request(db, shot, {})  # default auto mode
         assert req["mode"] == "fl2va"
-        assert req["body"]["last_frame"].endswith(":0.92mp") and "/shot_refs/" in req["body"]["last_frame"]
+        assert req["body"]["last_frame"].endswith(".png") and "/shot_refs/" in req["body"]["last_frame"]
         assert "refs" not in req["body"] and req["body"]["model"] == "minimax-h3-fl2va-int4.safetensors"
         pf = preflight(db, shot, {}, base_url="http://127.0.0.1:59997")
         assert pf["mode"] == "fl2va" and pf["request_preview"].get("last_frame")
         # Explicit t2va never receives keyframes, and warns prominently
         t2v = build_request(db, shot, {"mode": "t2va"})
         assert "last_frame" not in t2v["body"] and any("不会使用" in w for w in t2v["warnings"])
+
+
+def test_prompt_translate_endpoint_offline(client):
+    r = client.post("/api/v1/prompts/translate", json={"text": "清晨金色的阳光越过草原尽头，一条银色河流蜿蜒。"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["used_llm"] is False and "grassland" in body["english"].lower()
