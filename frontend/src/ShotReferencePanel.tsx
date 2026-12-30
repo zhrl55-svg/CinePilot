@@ -174,12 +174,14 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         style={{ border: '1px dashed var(--border-divider)', borderRadius: 8, padding: 10, background: dragOver ? 'var(--bg-inset)' : undefined }}
       >
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-          <label className="field" style={{ margin: 0 }}>新图片作为
-            <select value={uploadRole} onChange={e => setUploadRole(e.target.value as RefRole)} aria-label="新参考图角色" disabled={off}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, margin: 0, fontSize: 'calc(16px * var(--font-scale))', fontWeight: 600 }}>
+            <span>新图片作为</span>
+            <select value={uploadRole} onChange={e => setUploadRole(e.target.value as RefRole)} aria-label="新参考图角色" disabled={off}
+              style={{ width: 'auto', minWidth: 104, height: 42, margin: 0 }}>
               {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
-          <button type="button" className="primary" disabled={off || items.length >= MAX_PER_SHOT} onClick={() => fileInput.current?.click()}>＋ 选择图片（可多选）</button>
+          <button type="button" className="primary" style={{ height: 42, margin: 0 }} disabled={off || items.length >= MAX_PER_SHOT} onClick={() => fileInput.current?.click()}>＋ 选择图片（可多选）</button>
           <span className="hint">或把图片拖到这里</span>
           <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden aria-label="上传参考图"
             onChange={e => { const fs = Array.from(e.target.files || []); e.target.value = ''; void uploadFiles(fs); }} />
