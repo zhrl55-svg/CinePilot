@@ -336,44 +336,46 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </label>
         </>}
 
-        <div className="telaInlineRow">
-          <span className="telaRowLabel">画面尺寸</span>
-          <select aria-label="画面尺寸档位" value={customSizeMode ? '__custom' : overrideSize} onChange={e => {
-            const v = e.target.value;
-            if (v === '__custom') {
-              setCustomSizeMode(true);
-              if (!overrideSize) setOverrideSize('736x1312');
-            } else {
-              setCustomSizeMode(false);
-              setOverrideSize(v);
-            }
-          }}>
-            <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
-            {SIZE_GROUPS.map(g => <optgroup key={g.label} label={g.label}>
-              {g.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </optgroup>)}
-            <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
-          </select>
-        </div>
-        {customSizeMode && <div className="telaInlineRow" style={{ marginTop: -2 }}>
-          <span className="telaRowLabel">自定义尺寸</span>
-          <input aria-label="自定义尺寸" value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 832x1472（32 的倍数）" />
-          {overrideSize && <SizeHint value={overrideSize} />}
-        </div>}
-        <div className="telaInlineRow">
-          <span className="telaRowLabel">覆盖帧数</span>
-          <input aria-label="覆盖帧数" type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="留空按镜头时长自动换算（17k+5，如 73 / 124）" />
-        </div>
-        <div className="telaInlineRow">
-          <span className="telaRowLabel">覆盖种子</span>
-          <input aria-label="覆盖种子" type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="留空随机" />
-        </div>
-        <div className="telaInlineRow">
-          <span className="telaRowLabel">音频</span>
-          <select aria-label="音频" value={audio} onChange={e => setAudio(e.target.value)}>
-            <option value="generate">generate · 生成同步音频/语音</option>
-            <option value="none">none · 静音</option>
-          </select>
+        <div className="telaInlineGridTwo">
+          <div className="telaInlineRow">
+            <span className="telaRowLabel">画面尺寸</span>
+            <select aria-label="画面尺寸档位" value={customSizeMode ? '__custom' : overrideSize} onChange={e => {
+              const v = e.target.value;
+              if (v === '__custom') {
+                setCustomSizeMode(true);
+                if (!overrideSize) setOverrideSize('736x1312');
+              } else {
+                setCustomSizeMode(false);
+                setOverrideSize(v);
+              }
+            }}>
+              <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
+              {SIZE_GROUPS.map(g => <optgroup key={g.label} label={g.label}>
+                {g.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </optgroup>)}
+              <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
+            </select>
+          </div>
+          <div className="telaInlineRow">
+            <span className="telaRowLabel">覆盖帧数</span>
+            <input aria-label="覆盖帧数" type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="留空自动（17k+5，如 73）" title="留空按镜头时长自动换算（17k+5 @24fps，实测下限 73 帧）" />
+          </div>
+          {customSizeMode && <div className="telaInlineRow">
+            <span className="telaRowLabel">自定义尺寸</span>
+            <input aria-label="自定义尺寸" value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 832x1472（32 的倍数）" />
+            {overrideSize && <SizeHint value={overrideSize} />}
+          </div>}
+          <div className="telaInlineRow">
+            <span className="telaRowLabel">覆盖种子</span>
+            <input aria-label="覆盖种子" type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="留空随机" />
+          </div>
+          <div className="telaInlineRow">
+            <span className="telaRowLabel">音频</span>
+            <select aria-label="音频" value={audio} onChange={e => setAudio(e.target.value)}>
+              <option value="generate">generate · 生成同步音频/语音</option>
+              <option value="none">none · 静音</option>
+            </select>
+          </div>
         </div>
 
         <div className="row" style={{ marginTop: 8, marginBottom: 2 }}>

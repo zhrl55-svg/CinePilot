@@ -270,3 +270,8 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .telaCompactPage { padding-bottom: 2px; }
 .telaCompactPage textarea[aria-label="生成英文提示词"] { min-height: 400px; }
 .telaCompactPage textarea[aria-label="生成中文提示词"] { min-height: 220px; }
+
+.telaInlineGridTwo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+.telaInlineGridTwo .telaInlineRow { margin: 4px 0; flex-wrap: nowrap; }
+.telaInlineGridTwo .telaInlineRow .telaRowLabel { flex: 0 0 auto; min-width: 56px; }
+@media (max-width: 700px) { .telaInlineGridTwo { grid-template-columns: 1fr; } }
