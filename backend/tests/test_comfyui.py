@@ -202,7 +202,7 @@ def test_full_comfy_workflow_via_mock_server(client, mock_comfy_server, tmp_path
 
     # Verify prompt sent to ComfyUI has exact injected values at node 3
     sent = record["submitted"][-1]["prompt"]
-    assert sent["3"]["inputs"]["prompt"] == "女主站在雨后的霓虹街头抬头望天"
+    assert "paper lantern" not in sent["3"]["inputs"]["prompt"] and sent["3"]["inputs"]["prompt"] and not any("一" <= c <= "龥" for c in sent["3"]["inputs"]["prompt"])
     assert sent["3"]["inputs"]["width"] == 1280 and sent["3"]["inputs"]["height"] == 720
     # Length computed on 17k+5 grid for 5s @24fps = 124 frames
     assert sent["3"]["inputs"]["length"] == 124
@@ -398,7 +398,7 @@ def test_ltx25_preset_install_and_frame_grid_sync(client, mock_comfy_server):
     }).json()
     w = job["submitted_workflow"]
     assert w["12"]["inputs"]["length"] == 73 and w["14"]["inputs"]["frames_number"] == 73
-    assert w["9"]["inputs"]["text"] == "paper lantern"
+    assert w["9"]["inputs"]["text"].startswith("paper lantern")
 
 
 def test_skeleton_workflow_auto_completes_outputs_and_preset_install_idempotent(client, mock_comfy_server):

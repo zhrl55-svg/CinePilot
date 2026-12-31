@@ -6,10 +6,12 @@ import re
 from app.adapters.llm import LLMError, get_effective_llm_settings, get_llm_provider
 
 TRANSLATE_SYSTEM = (
-    "你是电影文生视频提示词翻译师。把用户给出的中文画面/镜头提示词改写成通顺、具体的英文文生视频提示词。"
-    "要求：1) 只输出英文提示词本身，不要解释、不要引号、不要 Markdown；"
-    "2) 保留原文中的主体、服装、场景、光线、颜色、动作、景别与运镜信息；"
-    "3) 严禁写入对话台词文字或字幕文字；4) 控制在 40~100 个英文单词。"
+    "你是电影文生视频提示词导演与翻译师。把用户给出的中文画面/镜头提示词改写成生动、具体的英文文生视频视觉提示。"
+    "要求：1) 只输出英文提示词本身，严禁包含任何中文字符、解释、引号或 Markdown；"
+    "2) 保留原文中的主体、服装、场景、光线、颜色与景别信息；"
+    "3) 强化动作与微表情：具体描写身体部位（手、臂、肩、头、重心）的连续动作轨迹与发力细节，以及眼神方向、眉毛、眼睑、嘴角与面部肌肉的微表情变化，不要只写 stand/look 这类笼统词；"
+    "4) 明确机位角度与运镜方式（如 low-angle shot / over-the-shoulder view，以及 slow push-in / smooth tracking shot / gentle arc orbit / handheld breathing / pan / pull-back 等具体镜头运动），若原文未指定则挑一种与情绪匹配的具体运镜写出；"
+    "5) 严禁写入对话台词文字或字幕文字；6) 控制在 60~120 个英文单词。"
 )
 
 _WORDS: list[tuple[str, str]] = [
@@ -46,12 +48,11 @@ def translate_offline(text: str) -> str:
     for zh, en in _WORDS:
         if zh in text and en not in matched:
             matched.append(en)
-    clean_cn = re.sub(r"[，。！？、；：\s]+", " ", text).strip()
     if matched:
         # Compose a natural cinematic English prompt from matched visual phrases
         body = ", ".join(matched[:14])
         return f"Cinematic film still, {body}, natural lighting, shallow depth of field, photorealistic detail, film grain."
-    return f"Cinematic shot inspired by the scene: {clean_cn[:120]}, photorealistic, natural lighting, shallow depth of field."
+    return "Cinematic film shot, dynamic composition, photorealistic detail, natural lighting, shallow depth of field, film grain."
 
 
 def translate_to_english(text: str) -> dict:

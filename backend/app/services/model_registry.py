@@ -387,10 +387,17 @@ def _english_values(*dicts: dict) -> list[str]:
 
 
 def english_visual_of(shot: Shot) -> str:
-    """English visual prompt written by the storyboard planner (stored in director_notes), or ''."""
+    """English visual prompt written by the storyboard planner (stored in director_notes), or ''.
+
+    Accepts notes starting with aspect-ratio digits such as '9:16 vertical, medium shot ...' or '16:9 ...',
+    while rejecting strings that contain CJK characters (so Chinese never leaks into English prompts).
+    """
+    import re
     notes = (shot.director_notes or "").strip()
-    # Short English remarks ("Neon reflections on wet asphalt") stay director notes; full planner prompts are 60~140 words.
-    if len(notes) >= 40 and len(notes.split()) >= 8 and notes[0].isascii() and notes[0].isalpha():
+    if re.search(r"[一-鿿㐀-䶿]", notes):
+        return ""
+    # Short English remarks stay director notes; full planner prompts are 40+ chars and 8+ words.
+    if len(notes) >= 40 and len(notes.split()) >= 8 and any(ch.isalpha() and ch.isascii() for ch in notes[:30]):
         return notes
     return ""
 
@@ -417,10 +424,22 @@ def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
 
 
 def english_default_prompt(db: Session, shot: Shot) -> str:
-    """Plain English prompt for local generation when the user did not type one (falls back to action text)."""
+    """Plain English prompt for local generation when the user did not type one (never leaks Chinese action)."""
     ctx = english_shot_context(db, shot)
     if not ctx["visual_en"]:
-        return (shot.action or "").strip()
+        act = (shot.action or "").strip()
+        from app.adapters.video_models import is_english
+        if act and is_english(act):
+            base = act
+        else:
+            from app.services.prompt_translate import translate_offline
+            base = translate_offline(act)
+        extra = []
+        if ctx["characters_en"]:
+            extra.append("Characters: " + "; ".join(ctx["characters_en"]))
+        if ctx["scene_en"]:
+            extra.append("Setting: " + ctx["scene_en"])
+        return (base.rstrip(".") + (", " + ", ".join(extra) if extra else "") + ".").strip()
     parts = [ctx["visual_en"].rstrip(".") + "."]
     if ctx["characters_en"]:
         parts.append("Keep character appearance consistent: " + "; ".join(ctx["characters_en"]) + ".")

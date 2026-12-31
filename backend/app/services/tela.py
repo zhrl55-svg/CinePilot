@@ -540,46 +540,122 @@ def _normalize_keyframe(path_raw: str) -> str:
     return clean
 
 
+def ensure_shot_visual_en(db, shot: Shot) -> str:
+    """Return shot's English visual description; if missing and LLM is configured, translate & persist it to director_notes.
+
+    Falls back to offline glossary translation (pure ASCII) so build_request always has an English prompt.
+    """
+    from app.services.model_registry import english_visual_of
+    existing = english_visual_of(shot)
+    if existing:
+        return existing
+    action = (shot.action or "").strip()
+    notes = (shot.director_notes or "").strip()
+    source = action or notes
+    if not source:
+        return ""
+    # If director_notes already contains pure English lines (e.g. card mix), combine or pick English part
+    import re
+    en_only = re.sub(r"[一-鿿㐀-䶿，。！？、；：（）《》【】]+", " ", notes).strip()
+    from app.services.prompt_translate import translate_to_english
+    res = translate_to_english(source if len(source) >= 4 else en_only)
+    visual_en = str(res.get("english") or "").strip()
+    # Strip any residual CJK characters defensively
+    visual_en = re.sub(r"[一-鿿㐀-䶿]+", "", visual_en)
+    visual_en = re.sub(r"\s{2,}", " ", visual_en).strip(" ,;")
+    if visual_en and len(visual_en.split()) >= 6:
+        # Persist into director_notes only when director_notes is currently Chinese/empty, so we don't clobber manual notes
+        if not notes or re.search(r"[一-鿿㐀-䶿]", notes):
+            shot.director_notes = visual_en
+            try:
+                db.add(shot)
+                db.commit()
+            except Exception:
+                db.rollback()
+        return visual_en
+    return ""
+
+
+_SIZE_PHRASES = {
+    "extreme_wide": "extreme wide establishing shot",
+    "wide": "wide shot",
+    "medium": "medium shot",
+    "close_up": "close-up shot",
+    "extreme_close_up": "extreme close-up shot",
+}
+
+_ANGLE_PHRASES = {
+    "eye_level": "at eye level",
+    "low_angle": "from a low angle looking up at the subject",
+    "high_angle": "from a high angle looking down at the subject",
+    "overhead": "from a top-down overhead angle",
+    "dutch": "with a slightly tilted Dutch angle",
+    "over_shoulder": "over the shoulder of the foreground character",
+    "pov": "from a first-person point-of-view angle",
+    "worm_eye": "from an extreme low worm's-eye angle looking straight up",
+    "profile": "from a side profile angle",
+    "three_quarter": "from a three-quarter angle",
+}
+
+_MOTION_PHRASES = {
+    "static": "locked-off static camera with subtle atmospheric motion",
+    "pan": "smooth horizontal panning camera movement",
+    "tilt": "smooth vertical tilting camera movement",
+    "dolly_in": "smooth slow camera push-in (dolly in)",
+    "dolly_out": "smooth slow camera pull-out (dolly out)",
+    "tracking": "fluid tracking shot following the subject's movement",
+    "handheld": "natural handheld camera with gentle breathing movement",
+    "arc": "smooth circular arc movement orbiting around the subject",
+    "crane_up": "graceful crane camera rising upward to reveal the scene",
+    "crane_down": "smooth crane camera descending downward toward the subject",
+    "whip_pan": "quick whip-pan camera motion settling onto the subject",
+    "steadicam": "steady floating steadicam movement gliding through the space",
+}
+
+
 def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Character], scene: Scene | None, overrides: dict[str, Any]) -> str:
-    """Build the official 6-section MiniMax-H3 prompt from a CinePilot shot (or pass through an explicit prompt)."""
+    """Build the official 6-section MiniMax-H3 prompt (strictly English text; no Chinese card/action fragments)."""
     explicit = overrides.get("prompt")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
-    action = (shot.action or "").strip()
-    if not action:
-        raise ApiError(422, "VALIDATION_ERROR", "镜头缺少动作描述（action），无法生成提示词")
-    if overrides.get("use_h3_template") is False:
-        extra = [x for x in ((shot.director_notes or "").strip(),) if x]
-        return action + (("\n" + "\n".join(extra)) if extra else "")
-
-    def _kv(d: dict | None) -> str:
-        return ", ".join(f"{k}: {v}" for k, v in (d or {}).items() if v)
 
     from app.services.model_registry import _english_values, english_visual_of
 
-    visual_en = english_visual_of(shot)
+    visual_en = overrides.get("visual_en") if isinstance(overrides.get("visual_en"), str) else ""
+    visual_en = (visual_en or english_visual_of(shot) or "").strip()
+    if overrides.get("use_h3_template") is False:
+        parts = [visual_en] if visual_en else ["Cinematic shot, photorealistic, natural lighting, shallow depth of field."]
+        for c in (characters or [])[:4]:
+            en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
+            if en:
+                parts.append("Keep character appearance consistent: " + en + ".")
+        if scene:
+            sen = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
+            if sen:
+                parts.append("Setting: " + sen + ".")
+        return "\n".join(parts)
+
     lines = ["subject_definitions:"]
     if characters:
         for i, c in enumerate(characters[:4], 1):
             en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
-            if visual_en and en:
+            if en:
                 lines.append(f"<Subject {i}>: {en}.")
             else:
-                desc = "; ".join(x for x in [c.description.strip(), _kv(c.appearance), _kv(c.wardrobe)] if x)
-                lines.append(f"<Subject {i}>: {c.name}" + (f" — {desc}" if desc else "") + ".")
+                # Never fall back to Chinese name/description in the English prompt
+                lines.append(f"<Subject {i}>: the main character shown in the shot.")
     else:
         lines.append("<Subject 1>: the main subject described in the shot.")
     if scene:
         sen = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
-        if visual_en and sen:
+        if sen:
             lines.append(f"<Scene 1>: {sen}.")
         else:
-            sdesc = "; ".join(x for x in [scene.location.strip(), scene.description.strip(), _kv(scene.lighting)] if x)
-            lines.append(f"<Scene 1>: {scene.name}" + (f" — {sdesc}" if sdesc else "") + ".")
+            lines.append("<Scene 1>: the environment described in the shot.")
     else:
         lines.append("<Scene 1>: the environment described in the shot.")
 
-    summary_text = visual_en.rstrip(".") if visual_en else action
+    summary_text = visual_en.rstrip(".") if visual_en else "A cinematic moment captured in the scene, smooth and natural motion"
     lines += ["", "summary:", f"[reference generation] {summary_text}", "", "retention_analysis:"]
     if characters:
         for i in range(1, min(len(characters), 4) + 1):
@@ -587,14 +663,13 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
     if scene:
         lines.append("<Scene 1> (throughout [Shot 1]): location, lighting, and atmosphere fully_preserved.")
 
-    if visual_en:
-        shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {visual_en.rstrip('.')}."
-    else:
-        shot_desc = f"[Shot 1] {shot.shot_size} shot, {shot.camera_angle} camera angle, camera motion: {shot.camera_motion}. {action}."
-        if (shot.narrative_purpose or "").strip():
-            shot_desc += f" Narrative purpose: {shot.narrative_purpose.strip()}."
-        if (shot.director_notes or "").strip():
-            shot_desc += f" Director notes: {shot.director_notes.strip()}."
+    size_raw = (shot.shot_size or "medium").strip()
+    angle_raw = (shot.camera_angle or "eye_level").strip()
+    motion_raw = (shot.camera_motion or "static").strip()
+    size_phrase = _SIZE_PHRASES.get(size_raw, f"{size_raw} shot")
+    angle_phrase = _ANGLE_PHRASES.get(angle_raw, "at a cinematic camera angle")
+    motion_phrase = _MOTION_PHRASES.get(motion_raw, "smooth cinematic camera movement")
+    shot_desc = f"[Shot 1] {size_phrase}, {angle_phrase}, with {motion_phrase}. {summary_text}."
     lines += [
         "", "detailed_description:", shot_desc, "",
         "overall_soundscape: Natural ambient sound matching the scene; subtle movement and environment tones.",
@@ -643,6 +718,11 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     else:
         mode = raw_mode
 
+    # Ensure we have an English visual description before compiling (LLM-translates and persists once if missing)
+    if not (overrides.get("prompt") and str(overrides.get("prompt")).strip()):
+        from app.services.model_registry import english_visual_of
+        if not english_visual_of(shot):
+            ensure_shot_visual_en(db, shot)
     prompt = compile_h3_prompt(shot, project, characters, scene, overrides)
     warnings: list[str] = []
     first_frame = ""

@@ -183,7 +183,8 @@ def test_tela_preflight_submit_poll_download(client, tela_env, monkeypatch):
     assert sent["options"] == ["lora=none", "lora=anyflow2_h3_t2va_33b_4step_bf16.safetensors:1.0:branch"]
     assert sent["size"] == "1312x736" and sent["frames"] == 73 and sent["audio"] == "generate"
     assert isinstance(sent["seed"], int) and sent["seed"] >= 1
-    assert "女主站在雨后的霓虹街头抬头望天" in sent["prompt"]
+    # English prompt must not contain Chinese action text
+    assert not any("一" <= ch <= "龥" for ch in sent["prompt"]), sent["prompt"]
     assert "refs" not in sent
 
     # First poll: in_progress -> running with progress
@@ -333,3 +334,31 @@ def test_tela_background_process_ownership_guards(monkeypatch):
     finally:
         with ts._LOCK:
             ts._MANAGED.pop(515151, None)
+
+
+def test_tela_prompt_pure_english_and_diverse_camera(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services.model_registry import english_visual_of
+    from app.services.tela import compile_h3_prompt
+
+    # Notes starting with aspect ratio "9:16" must be recognized as English visual prompt
+    shot = SimpleNamespace(
+        action="月夜浅滩，石石蹲水边双手悬水，屏息", narrative_purpose="铺垫紧张",
+        director_notes="9:16 vertical, medium shot at low angle. The teenage boy crouches at the moonlit shallows, shoulders tense, hands hovering over rippling silver water, eyes wide with concentration, eyebrows furrowed.",
+        shot_size="medium", camera_angle="low_angle", camera_motion="dolly_in",
+    )
+    char = SimpleNamespace(name="石石", description="少年小原始人", appearance={"en": "teenage boy with messy dark hair"}, wardrobe={"en": "rough animal hide tunic"})
+    scene = SimpleNamespace(name="月夜浅滩", location="河边浅滩", description="月夜", environment={"en": "moonlit shallow riverbank"}, lighting={"en": "cool silver moonlight"})
+    txt = compile_h3_prompt(shot, None, [char], scene, {})
+    assert english_visual_of(shot) != ""
+    assert not any("一" <= ch <= "龥" for ch in txt), txt
+    assert "from a low angle looking up at the subject" in txt
+    assert "smooth slow camera push-in (dolly in)" in txt
+    assert "teenage boy with messy dark hair" in txt and "moonlit shallow riverbank" in txt
+
+    # Card without English descriptions must never fall back to Chinese names/desc
+    char_cn = SimpleNamespace(name="灰灰", description="小狼崽", appearance={}, wardrobe={})
+    scene_cn = SimpleNamespace(name="火堆旁", location="石洞", description="夜晚", environment={}, lighting={})
+    txt2 = compile_h3_prompt(shot, None, [char_cn], scene_cn, {})
+    assert not any("一" <= ch <= "龥" for ch in txt2), txt2

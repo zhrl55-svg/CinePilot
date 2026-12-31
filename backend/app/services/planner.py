@@ -5,8 +5,8 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 ALLOWED_SIZES = {"extreme_wide", "wide", "medium", "close_up", "extreme_close_up", "custom"}
-ALLOWED_ANGLES = {"eye_level", "low_angle", "high_angle", "overhead", "dutch", "custom"}
-ALLOWED_MOTIONS = {"static", "pan", "tilt", "dolly_in", "dolly_out", "tracking", "handheld", "custom"}
+ALLOWED_ANGLES = {"eye_level", "low_angle", "high_angle", "overhead", "dutch", "over_shoulder", "pov", "worm_eye", "profile", "three_quarter", "custom"}
+ALLOWED_MOTIONS = {"static", "pan", "tilt", "dolly_in", "dolly_out", "tracking", "handheld", "arc", "crane_up", "crane_down", "whip_pan", "steadicam", "custom"}
 
 
 class PlannedShot(BaseModel):
@@ -85,16 +85,22 @@ SYSTEM_PROMPT = (
     "复杂动作按「动作起势 → 关键接触/特写细节 → 人物反应」分拍拆解。\n"
     "2. 对话戏语法（Shot / Reverse-Shot）：先用双人全景或中景（master shot）交代人物位置关系；随后按对话轮次给说话者过肩/中近景、"
     "倾听者特写反应交替，重要转折给单人特写。同场景遵守 180 度轴线，人物视线方向前后一致。\n"
-    "3. 景别与节奏：避免连续两个镜头使用完全相同的 shot_size 和 camera_angle（防止跳切生硬）。"
-    "推荐情绪递进：远景/大远景交代环境 → 中景推进动作 → 近景/特写捕捉眼神与关键道具。\n"
+    "3. 景别、机位与运镜多样化（强制要求）：相邻两个镜头不得连续使用相同的 shot_size + camera_angle，"
+    "且尽量不让相邻两个镜头的 camera_motion 重复；整场 static 固定镜头占比控制在 25% 以内，"
+    "主动在推镜 dolly_in、拉远 dolly_out、横摇 pan、俯仰摇 tilt、跟拍 tracking、环绕 arc、升降 crane_up/crane_down、"
+    "甩镜 whip_pan、手持呼吸感 handheld 之间交替，并让机位角度（平视 eye_level、仰视 low_angle、俯视 high_angle、"
+    "顶视 overhead、倾斜 dutch、过肩 over_shoulder、主观视角 pov、极低仰拍 worm_eye）随情绪变化，避免单调平推。\n"
     "4. 时长节奏（duration_ms 整数毫秒）：大全景/氛围空镜 3500~5000ms；对话单句 3000~4500ms；特写反应/细节插入 2000~3500ms；"
     "激烈动作 2000~3000ms。避免超过 8000ms 的单镜头。\n"
     "5. 忠实角色设定：如果上下文提供了角色设定（Bible），每个镜头中人物的外貌、发型、服装必须与设定一致，严禁临时换装或改年龄。\n"
     "6. 双语文本分离（极其重要）：\n"
     "   - action（中文字符串）：写给剧组与创作者看的简洁画面说明（20~45字）。对话戏写「谁在什么情绪下说话/反应」，不要直接抄长台词整段；"
-    "   - visual_prompt（英文字符串）：写给文生视频模型的纯视觉提示（60~140 个英文单词），描述画面中的主体外貌服装、环境光线、"
-    "     景别与镜头焦段、具体肢体动作与微表情、摄影风格。严禁在 visual_prompt 中写入对话台词文字或字幕文字（AI 视频模型看不懂台词），"
-    "     说话镜头只描述 'lips moving as if speaking, expressive eyes'；\n"
+    "   - visual_prompt（英文字符串，写给文生视频模型的纯英文视觉提示，80~150 个英文单词，不含任何中文）："
+    "必须强化以下三类细节——"
+    "① 具体肢体动作与发力过程：写清手、臂、肩、头、腰腿的具体动作轨迹与连续变化（例如 'hands trembling as they slowly reach toward..., shoulders tightening, chest rising sharply...'），严禁只写 'stands' / 'looks' 等笼统词；"
+    "② 微表情与情绪外化：具体写眼神方向与神采、眉毛、眼睑、嘴角与面部肌肉变化（例如 'eyebrows knitted tightly, pupils dilating slightly, lips pursing then parting in a gasp, cheek muscles twitching'），让人物情绪在镜头里可读；"
+    "③ 机位与运镜的视觉效果：明确写出景别、机位高低/角度与镜头运动方向速度（如 'low-angle tracking shot circling slowly around...', 'over-the-shoulder shot with a gentle push-in toward...'），并与 shot_size / camera_angle / camera_motion 字段保持一致。"
+    "同时保持主体外貌服装、环境光线一致。严禁在 visual_prompt 中写入对话台词文字或字幕文字（AI 视频模型看不懂台词），说话镜头写 'lips moving as if speaking, expressive eyes'；\n"
     "   - narrative_purpose：本镜头的剧作/叙事功能（例如「交代空间关系」「过肩镜头呈现甲的质问」「特写揭示乙隐瞒真相的微表情」）。\n"
     "7. 角色与场景设定卡（用于自动建卡与跨镜头一致性）：\n"
     "   - characters：列出剧本中所有有名字或反复出现的人物（MV/意境里的「孤独身影」等也算，给一个简短中文称呼如「草原旅人」）。"
@@ -111,8 +117,8 @@ SYSTEM_PROMPT = (
     '"scenes": [{"scene_label": "SC01", "name": "场景短名", "location": "中文地点", "summary": "中文时间氛围", '
     '"environment_en": "English environment description", "lighting_en": "English time of day and lighting"}], '
     '"shots": [{"scene_label": "SC01", "shot_size": "extreme_wide|wide|medium|close_up|extreme_close_up", '
-    '"camera_angle": "eye_level|low_angle|high_angle|overhead|dutch", '
-    '"camera_motion": "static|pan|tilt|dolly_in|dolly_out|tracking|handheld", '
+    '"camera_angle": "eye_level|low_angle|high_angle|overhead|dutch|over_shoulder|pov|worm_eye|three_quarter", '
+    '"camera_motion": "static|pan|tilt|dolly_in|dolly_out|tracking|handheld|arc|crane_up|crane_down|whip_pan|steadicam", '
     '"action": "中文镜头画面描述", "visual_prompt": "English cinematic prompt...", '
     '"character_names": ["出场角色姓名（与设定名一致）"], "narrative_purpose": "剧作意图", "duration_ms": 3500}]}\n'
     "shots 数量尽量贴近目标镜头数（误差不超过 ±2 个）。"
@@ -171,14 +177,40 @@ def generate_storyboard_draft(
             parsed = PlannedStoryboard.model_validate(extract_json(raw))
             # Sanitize enumerations to allowed set (fallback to custom-safe defaults rather than inventing)
             shots_out = []
+            prev_key = None
+            prev_motion = None
+            alt_angles = ["low_angle", "high_angle", "three_quarter", "over_shoulder", "eye_level", "dutch"]
+            alt_motions = ["dolly_in", "tracking", "arc", "dolly_out", "handheld", "pan"]
+            angle_cursor = 0
+            motion_cursor = 0
             for s in parsed.shots[:100]:
+                size_v = s.shot_size if s.shot_size in ALLOWED_SIZES else "medium"
+                angle_v = s.camera_angle if s.camera_angle in ALLOWED_ANGLES else "eye_level"
+                motion_v = s.camera_motion if s.camera_motion in ALLOWED_MOTIONS else "static"
+                key = (size_v, angle_v, motion_v)
+                # Anti-monotony guard: avoid consecutive identical shot+angle+motion triplets
+                if prev_key is not None and key == prev_key:
+                    angle_v = alt_angles[angle_cursor % len(alt_angles)]
+                    angle_cursor += 1
+                    key = (size_v, angle_v, motion_v)
+                # If motion is static repeatedly, diversify to keep visual rhythm lively
+                if prev_motion == "static" and motion_v == "static":
+                    motion_v = alt_motions[motion_cursor % len(alt_motions)]
+                    motion_cursor += 1
+                    key = (size_v, angle_v, motion_v)
+                prev_key = key
+                prev_motion = motion_v
+                vp = s.visual_prompt.strip()
+                # Guard against model echoing Chinese inside visual_prompt (which feeds director_notes)
+                if vp and len(re.findall(r"[一-鿿]", vp)) > 8:
+                    vp = ""
                 shots_out.append({
                     "scene_label": s.scene_label,
-                    "shot_size": s.shot_size if s.shot_size in ALLOWED_SIZES else "medium",
-                    "camera_angle": s.camera_angle if s.camera_angle in ALLOWED_ANGLES else "eye_level",
-                    "camera_motion": s.camera_motion if s.camera_motion in ALLOWED_MOTIONS else "static",
+                    "shot_size": size_v,
+                    "camera_angle": angle_v,
+                    "camera_motion": motion_v,
                     "action": s.action.strip(),
-                    "visual_prompt": s.visual_prompt.strip(),
+                    "visual_prompt": vp,
                     "character_names": [str(c).strip() for c in (s.character_names or []) if str(c).strip()][:8],
                     "narrative_purpose": s.narrative_purpose,
                     "duration_ms": s.duration_ms,
