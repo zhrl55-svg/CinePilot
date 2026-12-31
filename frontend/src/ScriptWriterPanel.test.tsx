@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi } from 'vitest';
-import { ScriptWriterPanel } from './ScriptWriterPanel';
+import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { ApiFn } from './api';
 
 describe('ScriptWriterPanel', () => {
@@ -19,7 +19,7 @@ describe('ScriptWriterPanel', () => {
     const applied: { text: string; type: string }[] = [];
     render(
       <ScriptWriterPanel
-        api={api} contentType="script" script=""
+        api={api} contentType="script"
         onApplyText={(t, ty) => applied.push({ text: t, type: ty })}
         onNotice={() => {}}
       />,
@@ -34,4 +34,22 @@ describe('ScriptWriterPanel', () => {
     expect(screen.queryByText(/一键生成分镜草稿/)).toBeNull();
   });
 
+});
+
+describe('ScriptOptimizeBar (in script input panel)', () => {
+  it('expands instruction box and optimizes current script text', async () => {
+    const calls: string[] = [];
+    const api = (async (_p: string, init?: RequestInit) => {
+      calls.push(String(init?.body));
+      return { ok: true, used_llm: true, note: '已优化', text: '改写后的新歌词' };
+    }) as unknown as ApiFn;
+    const { render: r2 } = await import('@testing-library/react');
+    const applied: string[] = [];
+    r2(React.createElement(ScriptOptimizeBar, { api, script: '原始歌词', contentType: 'lyrics', onApplyText: (t) => applied.push(t), onNotice: () => {} }));
+    await userEvent.click(screen.getByRole('button', { name: /优化 \/ 润色现有文本/ }));
+    await userEvent.type(screen.getByLabelText('优化要求'), '更押韵');
+    await userEvent.click(screen.getByRole('button', { name: /确认优化并替换上方文本/ }));
+    expect(applied).toEqual(['改写后的新歌词']);
+    expect(calls[0]).toContain('"mode":"optimize"');
+  });
 });

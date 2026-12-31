@@ -5,7 +5,7 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
-import { ScriptWriterPanel } from './ScriptWriterPanel';
+import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel } from './ShotReferencePanel';
 
@@ -610,7 +610,7 @@ export function App({
       {page === 'script' && <>
       <LlmSettingsPanel api={api} onNotice={setNotice} />
       <ScriptWriterPanel
-        api={api} contentType={scriptType} script={script}
+        api={api} contentType={scriptType}
         onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
         onNotice={setNotice}
       />
@@ -625,6 +625,9 @@ export function App({
           <button className="primary" disabled={!project || busy} onClick={() => void generateStoryboard(true)}>✦ 生成 AI 分镜草稿（保留现有）</button>
           <button disabled={!project || busy} onClick={() => void generateStoryboard(false)}>直接生成并替换分镜</button>
           <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
+          <ScriptOptimizeBar api={api} script={script} contentType={scriptType}
+            onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
+            onNotice={setNotice} />
         </div>
 
         {draftJob?.result && <div className="panel" style={{ marginTop: 16 }}>
