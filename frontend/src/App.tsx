@@ -8,6 +8,7 @@ import { LlmSettingsPanel } from './LlmSettingsPanel';
 import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel } from './ShotReferencePanel';
+import { translateWithBrowser } from './browserTranslate';
 
 function englishTraits(a: Character | Scene): string[] {
   const dicts = 'appearance' in a ? [a.appearance, a.wardrobe] : [a.environment, a.lighting];
@@ -968,10 +969,20 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, ap
     const seq = ++seqRef.current;
     setTranslating(true);
     try {
-      const r = await api<{ english: string; note: string }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
-      if (seq === seqRef.current && r.english) {
+      const r = await api<{ english: string; note?: string; used_llm?: boolean }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
+      if (seq !== seqRef.current) return;
+      if (r.used_llm !== false && r.english) {
         setNotes(r.english);
-        setNotice('中文提示词已同步生成英文提示词（' + r.note + '）');
+        setNotice('中文提示词已同步生成英文提示词（' + (r.note || '大模型翻译') + '）');
+      } else {
+        const b = await translateWithBrowser(text.trim(), 'cn2en');
+        if (seq === seqRef.current && b) {
+          setNotes(b);
+          setNotice('中文提示词已同步生成英文提示词（浏览器本地翻译，无需大模型）');
+        } else if (seq === seqRef.current && r.english) {
+          setNotes(r.english);
+          setNotice('中文提示词已同步生成英文提示词（' + (r.note || '本地词组映射') + '）');
+        }
       }
     } catch { /* keep manual edits possible */ } finally {
       if (seq === seqRef.current) setTranslating(false);

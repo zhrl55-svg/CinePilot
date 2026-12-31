@@ -24,6 +24,17 @@ type StatusInfo = {
   queue?: { running: number; pending: number } | null;
 };
 
+const OUTPUT_CT = new Set(['SaveVideo', 'SaveImage', 'VHS_VideoCombine', 'SaveWEBM', 'SaveAnimatedPNG', 'SaveAnimatedWEBP', 'PreviewImage', 'DecodeAndSaveVideo']);
+function templateHasOutput(t: ComfyTemplate): boolean {
+  return Object.values(t.workflow_json || {}).some(n => OUTPUT_CT.has(String(n.class_type || '')));
+}
+function friendlyJobError(msg: string): string {
+  if (msg.includes('prompt_no_outputs') || msg.includes('Prompt has no outputs')) {
+    return '旧骨架模板缺少输出保存节点（SaveVideo），该模板已在提交时自动补齐，请重新提交（此条为修复前生成的旧记录）。';
+  }
+  return msg;
+}
+
 const SLOT_LABELS: Record<string, string> = {
   prompt: '正向提示词', negative_prompt: '负向提示词（可选）', width: '宽度 (px)', height: '高度 (px)',
   length: '帧数 length', audio_frames: '音频帧数 frames_number（随帧数同步）', seed: '随机种子 seed', fps: '帧率 fps', input_image: '首帧图字段',
@@ -37,6 +48,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [templates, setTemplates] = useState<ComfyTemplate[]>([]);
   const [activeTpl, setActiveTpl] = useState<ComfyTemplate | null>(null);
+  const [showMapping, setShowMapping] = useState(false);
   const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
   const [selectedShotId, setSelectedShotId] = useState('');
   const [overrideWidth, setOverrideWidth] = useState('');
@@ -73,7 +85,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       const r = await api<{ template: ComfyTemplate }>(`/comfyui/presets/${presetKey}/install?comfyui_base_url=${encodeURIComponent(baseUrl)}`, { method: 'POST' });
       await refreshAll();
       openTemplate(r.template);
-      onNotice(`已安装内置预设「${r.template.name}」，可直接点「运行前预检」检查后提交`);
+      onNotice(`已安装内置预设「${r.template.name}」，已自动完成槽位映射，可直接选择镜头提交`);
     } catch (e) { onNotice('安装预设失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusyLocal(false); }
   };
 
@@ -114,6 +126,32 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   useEffect(() => {
     if (!selectedShotId && shots[0]) setSelectedShotId(shots[0].id);
   }, [shots, selectedShotId]);
+
+  useEffect(() => {
+    if (!activeTpl) { setMappingDraft({}); return; }
+    const draft: Record<string, string> = {};
+    for (const [slot, target] of Object.entries(activeTpl.slot_mapping || {})) {
+      draft[slot] = target ? `${target.node_id}::${target.field}` : '';
+    }
+    setMappingDraft(draft);
+    setShowMapping(false);
+  }, [activeTpl?.id]);
+
+  // Restore project's chosen workflow template once templates are loaded
+  const restoredProjRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!templates.length) return;
+    const projKey = project?.id || '__global__';
+    if (restoredProjRef.current === projKey) return;
+    restoredProjRef.current = projKey;
+    try {
+      const savedId = localStorage.getItem('cinepilot_comfy_tpl:' + projKey) || localStorage.getItem('cinepilot_comfy_tpl:__global__');
+      if (savedId) {
+        const found = templates.find(t => t.id === savedId);
+        if (found) setActiveTpl(prev => prev ? prev : found);
+      }
+    } catch { /* ignore */ }
+  }, [templates, project?.id]);
 
   const loadInstalls = useCallback(async () => {
     try {
@@ -180,7 +218,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const openTemplate = (t: ComfyTemplate) => {
     setActiveTpl(t);
-   
+    try { localStorage.setItem('cinepilot_comfy_tpl:' + (project?.id || '__global__'), t.id); localStorage.setItem('cinepilot_comfy_tpl:__global__', t.id); } catch { /* ignore */ }
     setUploadedImageRef('');
     const draft: Record<string, string> = {};
     for (const [slot, target] of Object.entries(t.slot_mapping || {})) {
@@ -245,13 +283,19 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     } catch (e) { onNotice('导入失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusyLocal(false); }
   };
 
+  const effectiveMapping: Record<string, string> = (() => {
+    const m: Record<string, string> = {};
+    for (const [k, v] of Object.entries(activeTpl?.slot_mapping || {})) m[k] = v ? (v.node_id + '::' + v.field) : '';
+    return m;
+  })();
+
   const buildOverrides = () => {
     const o: Record<string, unknown> = {};
     if (overrideWidth.trim()) o.width = Number(overrideWidth);
     if (overrideHeight.trim()) o.height = Number(overrideHeight);
     if (overrideLength.trim()) o.length = Number(overrideLength);
     if (overrideSeed.trim()) o.seed = Number(overrideSeed);
-    if (uploadedImageRef && mappingDraft.input_image) o.input_image = uploadedImageRef;
+    if (uploadedImageRef && (effectiveMapping.input_image || mappingDraft.input_image)) o.input_image = uploadedImageRef;
     if (overridePrompt.trim()) o.prompt = overridePrompt.trim();
     return o;
   };
@@ -344,8 +388,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     </div>
 
     <div className="grid two" style={{ marginBottom: 14 }}>
-      <section className="panel">
-        <h2>① 导入你的工作流（支持普通画布 JSON 和 API 格式）</h2>
+      <section className="panel stepSection step-purple">
+        <h2 className="stepHead"><span className="stepBadge">①</span>导入你的工作流（支持普通画布 JSON 和 API 格式）</h2>
         <div className="row">
           <button className={pasteMode === 'file' ? 'primary' : ''} onClick={() => setPasteMode('file')}>从本机文件路径导入</button>
           <button className={pasteMode === 'json' ? 'primary' : ''} onClick={() => setPasteMode('json')}>粘贴 JSON 文本</button>
@@ -382,8 +426,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         </>}
       </section>
 
-      <section className="panel">
-        <h2>② 已导入的工作流模板（{templates.length}）</h2>
+      <section className="panel stepSection step-blue">
+        <h2 className="stepHead"><span className="stepBadge">②</span>已导入的工作流模板（{templates.length}）</h2>
         {presets.length > 0 && <div className="panel" style={{  }}>
           <div className="hint" style={{ marginBottom: 6 }}>内置本地预设模板（一键安装，无需手动找 JSON）：</div>
           <div className="row">
@@ -391,15 +435,25 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           </div>
         </div>}
         {templates.length === 0 ? <p className="hint">还没有模板。建议先从左侧直接导入你本机已调通的 MiniMax H3 或 LTX-2.3 工作流文件。</p> : <div style={{ maxHeight: 380, overflow: 'auto' }}>
-          {templates.map(t => <div key={t.id} className="assetCard" style={{ marginBottom: 8, border: activeTpl?.id === t.id ? '1px solid #aa77ff' : undefined }}>
+          {templates.map(t => <div key={t.id} className="assetCard" style={{ marginBottom: 8, border: activeTpl?.id === t.id ? '2px solid #38a8ff' : undefined, background: activeTpl?.id === t.id ? 'rgba(56, 168, 255, 0.10)' : undefined }}>
             <div className="row space">
               <strong style={{ cursor: 'pointer' }} onClick={() => openTemplate(t)}>{t.name}</strong>
               <span className="tag">{t.model_family}</span>
             </div>
             <div className="hint">{t.node_count} 节点 · 来源 {t.source_format === 'canvas' ? '画布（已转 API）' : 'API 格式'}</div>
+            {!templateHasOutput(t) && <div style={{ color: '#f59e0b', fontSize: 12, marginTop: 4 }}>⚠️ 这是旧版无输出节点的骨架模板（提交时会自动补齐；也可点下方按钮永久补全）</div>}
             {t.cloud_risk_nodes.length > 0 && <div style={{ color: '#e05252', fontSize: 12, margin: '6px 0' }}>⚠️ 含 {t.cloud_risk_nodes.length} 个疑似云端计费节点（提交需二次确认）</div>}
-            <div className="row" style={{ marginTop: 6 }}>
-              <button onClick={() => openTemplate(t)}>编辑映射 / 去生成</button>
+            <div className="row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
+              <button className={activeTpl?.id === t.id ? 'primary' : ''} onClick={() => openTemplate(t)}>{activeTpl?.id === t.id ? '✓ 当前已选用' : '选用此模板 / 去生成'}</button>
+              {!templateHasOutput(t) && <button disabled={busyLocal} onClick={async () => {
+                setBusyLocal(true);
+                try {
+                  const r = await api<{ template: ComfyTemplate; message: string }>(`/comfyui/templates/${t.id}/repair-outputs`, { method: 'POST' });
+                  await refreshAll();
+                  openTemplate(r.template);
+                  onNotice(r.message);
+                } catch (e) { onNotice(String(e instanceof Error ? e.message : e)); } finally { setBusyLocal(false); }
+              }}>补全输出节点</button>}
               <button onClick={async () => { try { await api(`/comfyui/templates/${t.id}`, { method: 'DELETE' }); if (activeTpl?.id === t.id) setActiveTpl(null); await refreshAll(); } catch (e) { onNotice(String(e)); } }}>删除模板</button>
             </div>
           </div>)}
@@ -407,13 +461,22 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       </section>
     </div>
 
-    {activeTpl && <section className="panel" style={{ marginBottom: 14 }}>
-      <div className="row space"><h2>③ 槽位映射与提交：{activeTpl.name}</h2><span className="hint">修改节点/字段后点「保存映射」</span></div>
+    {activeTpl && <section className="panel stepSection step-teal" style={{ marginBottom: 14 }}>
+      <div className="row space" style={{ marginBottom: showMapping ? 14 : 0 }}>
+        <div>
+          <h2 className="stepHead" style={{ margin: 0 }}><span className="stepBadge">③</span>槽位映射（已自动完成）</h2>
+          {!showMapping && <p className="hint" style={{ margin: '4px 0 0' }}>当前工作流：{activeTpl.name} · 提示词 {effectiveMapping.prompt ? '已映射' : '未映射'}{effectiveMapping.width ? ' · 尺寸/帧数/种子已自动适配' : ''}。自动映射已生效，无需手动调整即可直接提交。</p>}
+        </div>
+        <div className="row">
+          <button type="button" onClick={() => setShowMapping(v => !v)}>{showMapping ? '收起槽位映射' : '编辑槽位映射（可选）'}</button>
+        </div>
+      </div>
+      {showMapping && <>
       {activeTpl.cloud_risk_nodes.length > 0 && <div className="panel" style={{ borderColor: '#d94f4f', background: 'rgba(217, 79, 79, 0.12)', marginBottom: 12 }}>
         <strong style={{ color: '#e05252' }}>⚠️ 检测到疑似云端 API 计费节点</strong>
         <p style={{ color: '#9c2b2b', fontSize: 13, marginBottom: 0 }}>{activeTpl.cloud_risk_nodes.map(n => `节点 ${n.node_id}（${n.class_type}）`).join('；')}。提交时系统会要求你再次确认扣费风险，绝不静默执行。</p>
       </div>}
-
+      <div className="hint" style={{ marginBottom: 8 }}>提示：提示词、参考图、尺寸和种子会自动映射。若你的画布节点字段较特殊导致提示词写不进去，可展开此处在下拉框手动指定「正向提示词」对应的节点与字段。</div>
       <div className="grid two">
         {Object.entries(SLOT_LABELS).map(([slot, label]) => <label key={slot} className="field">{label}
           <select value={mappingDraft[slot] || ''} onChange={e => setMappingDraft(old => ({ ...old, [slot]: e.target.value }))}>
@@ -429,22 +492,15 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         </label>)}
       </div>
       <div className="row" style={{ marginTop: 6 }}>
-        <button onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
+        <button className="primary" onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
       </div>
-      {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: 'var(--bg-inset)' }}>
-        <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。<strong>默认优先使用「分镜编辑器 → 镜头参考图」里为目标镜头挂的「首帧」（没有则取第一张）并在提交时自动上传</strong>；若在这里手动上传了图片，则优先用你上传的这张：</div>
-        <div className="row" style={{ marginTop: 6 }}>
-          <input aria-label="首帧图片路径" style={{ flex: 1, minWidth: 220 }} placeholder="例如 D:/图片/first_frame.png" value={firstFramePath} onChange={e => setFirstFramePath(e.target.value)} />
-          <button disabled={uploadingImage || !status?.online} onClick={() => void uploadFirstFrame()}>{uploadingImage ? '上传中…' : '上传到 ComfyUI'}</button>
-        </div>
-        {uploadedImageRef && <div className="hint" style={{ marginTop: 4, color: '#1f8a4c' }}>已就绪首帧：{uploadedImageRef}</div>}
-      </div>}
+      </>}
     </section>}
 
 
 
-    <section className="panel" style={{ marginBottom: 14 }}>
-      <h2>④ 选择镜头并提交本地生成</h2>
+    <section className="panel stepSection step-amber" style={{ marginBottom: 14 }}>
+      <h2 className="stepHead"><span className="stepBadge">④</span>选择镜头并提交本地生成</h2>
       {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}</select></label>
@@ -483,7 +539,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
           <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
         </details>
-        {j.error_message && <div style={{ color: '#e05252', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
+        {j.error_message && <div style={{ color: '#e05252', fontSize: 12, marginTop: 6, whiteSpace: 'pre-wrap' }}>{friendlyJobError(j.error_message)}</div>}
         {['queued', 'running'].includes(j.status) && <div className="row" style={{ marginTop: 8 }}><button onClick={() => void cancelJob(j.id)}>取消任务</button></div>}
         {j.result_files.length > 0 && <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           {j.result_files.map((f, i) => <div key={i} style={{ maxWidth: 360 }}>

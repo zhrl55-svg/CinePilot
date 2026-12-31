@@ -238,3 +238,17 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
   .preview { min-height: 120px; }
   .projectLine h1 { font-size: 17px; }
 }
+
+/* Step section headers with colorful numbered badges (ComfyUI / tela tabs) */
+.stepSection { position: relative; border-left: 4px solid var(--step-color, #9c67ff); }
+.stepSection.step-purple { --step-color: #9c67ff; --step-soft: rgba(156, 103, 255, 0.14); --step-text: #a77dff; }
+.stepSection.step-blue { --step-color: #38a8ff; --step-soft: rgba(56, 168, 255, 0.14); --step-text: #5bbcff; }
+.stepSection.step-teal { --step-color: #22b8a6; --step-soft: rgba(34, 184, 166, 0.14); --step-text: #3ed9c5; }
+.stepSection.step-amber { --step-color: #f59e0b; --step-soft: rgba(245, 158, 11, 0.15); --step-text: #ffb020; }
+:root[data-theme='light'] .stepSection.step-purple { --step-text: #6d28d9; --step-soft: rgba(124, 58, 237, 0.12); }
+:root[data-theme='light'] .stepSection.step-blue { --step-text: #0369a1; --step-soft: rgba(2, 132, 199, 0.12); }
+:root[data-theme='light'] .stepSection.step-teal { --step-text: #0f766e; --step-soft: rgba(13, 148, 136, 0.12); }
+:root[data-theme='light'] .stepSection.step-amber { --step-text: #b45309; --step-soft: rgba(217, 119, 6, 0.14); }
+.stepHead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; font-size: calc(16.5px * var(--font-scale)); font-weight: 700; color: var(--step-text, var(--text-main)); letter-spacing: 0.2px; }
+.stepBadge { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; height: 28px; padding: 0 8px; border-radius: 8px; background: var(--step-color, #9c67ff); color: #fff !important; font-size: calc(15px * var(--font-scale)); font-weight: 800; line-height: 1; box-shadow: 0 2px 8px var(--step-soft); flex-shrink: 0; }
+.stepHead .hint { font-weight: 400; font-size: calc(12.5px * var(--font-scale)); color: var(--text-muted); margin-left: auto; }

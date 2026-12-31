@@ -31,20 +31,30 @@ def _out_root() -> Path:
 # and should import their own tuned workflows for best quality.
 STARTER_API_TEMPLATES = {
     "minimax_h3": {
-        "name": "MiniMax H3 原生文生音视频起步模板（简化骨架）",
+        "name": "MiniMax H3 原生文生音视频起步模板（内置预设·原生节点）",
         "model_family": "minimax_h3",
-        "note": "骨架模板：使用 ComfyUI 原生 MiniMaxH3 节点。强烈建议直接导入你在 ComfyUI 已调通的 .json（支持普通画布 JSON，无需手动 Save API Format）。",
+        "note": "原生 ComfyUI 节点完整链路（含潜空间分离、视频/音频 VAE 解码与 SaveVideo 输出，支持可选首帧参考图）。若本机使用其他权重名，可在工作流中改模型文件名或导入你自己调通的 .json。",
         "workflow": {
             "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "minimax_h3_fl2va_pruned_int8_convrot.safetensors", "weight_dtype": "default"}},
             "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", "type": "minimax", "device": "default"}},
             "12": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_video_vae_fp16.safetensors"}},
             "13": {"class_type": "VAELoader", "inputs": {"vae_name": "minimax_h3_audio_vae_fp32.safetensors"}},
             "20": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"clip": ["11", 0], "vae": ["12", 0], "prompt": "cinematic shot", "width": 1344, "height": 768, "length": 124}},
+            "21": {"class_type": "LoadImage", "inputs": {"image": "example.png"}},
             "30": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}},
             "40": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
             "50": {"class_type": "BasicGuider", "inputs": {"model": ["10", 0], "conditioning": ["20", 0]}},
             "60": {"class_type": "BasicScheduler", "inputs": {"model": ["10", 0], "scheduler": "simple", "steps": 4, "denoise": 1.0}},
             "70": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["30", 0], "guider": ["50", 0], "sampler": ["40", 0], "sigmas": ["60", 0], "latent_image": ["20", 1]}},
+            "80": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["70", 0]}},
+            "81": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["80", 0], "vae": ["12", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}},
+            "82": {"class_type": "VAEDecodeAudio", "inputs": {"samples": ["80", 1], "vae": ["13", 0]}},
+            "83": {"class_type": "CreateVideo", "inputs": {"images": ["81", 0], "audio": ["82", 0], "fps": 24.0, "bit_depth": 8}},
+            "84": {"class_type": "SaveVideo", "inputs": {"video": ["83", 0], "filename_prefix": "cinepilot/h3_native", "format": "auto"}},
+        },
+        "slot_overrides": {
+            "input_image": {"node_id": "21", "field": "image"},
+            "fps": {"node_id": "83", "field": "fps"},
         },
     },
     "ltx25_t2v": {
@@ -254,7 +264,24 @@ def install_preset_template(db: Session, preset_key: str, base_url: str | None =
     mapping = dict(auto_mapping(detect_slots(preset["workflow"])))
     for k, v in (preset.get("slot_overrides") or {}).items():
         mapping[k] = v
+    # Reuse existing template with same preset name instead of duplicating on every click
+    existing = db.scalars(
+        select(ComfyWorkflowTemplate)
+        .where(ComfyWorkflowTemplate.name == preset["name"], ComfyWorkflowTemplate.is_preset == 1)
+        .order_by(ComfyWorkflowTemplate.updated_at.desc())
+    ).first()
+    if existing is not None:
+        existing.workflow_json = preset["workflow"]
+        existing.slot_mapping = mapping
+        existing.model_family = preset["model_family"]
+        existing.cloud_risk_nodes = detect_cloud_risk(preset["workflow"])
+        db.commit()
+        db.refresh(existing)
+        return existing
     t, _ = save_template_from_json(db, preset["name"], preset["workflow"], preset["model_family"], mapping, base_url=base_url)
+    t.is_preset = 1
+    db.commit()
+    db.refresh(t)
     return t
 
 
@@ -296,13 +323,142 @@ def compute_frames_for_model(duration_ms: int, model_family: str) -> int:
 
 def pick_auto_input_image(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]):
     """Shot reference image to upload into the template's input_image slot (first frame preferred), or None."""
-    if not (t.slot_mapping or {}).get("input_image") or overrides.get("input_image") not in (None, ""):
+    if overrides.get("input_image") not in (None, ""):
+        return None
+    if not (t.slot_mapping or {}).get("input_image"):
         return None
     from app.services.shot_refs import generation_refs
     refs = generation_refs(db, shot)
     # Never treat a tail (last_frame) image as the first frame of an I2V generation.
     picks = refs["first_frame"] or refs["reference"]
     return picks[0] if picks else None
+
+
+# Known ComfyUI output node classes (used to detect workflows missing SaveVideo/VAEDecode, etc.)
+COMMON_OUTPUT_NODE_CLASSES = {
+    "SaveImage", "SaveImageAdvanced", "PreviewImage", "SaveAnimatedWEBP", "SaveAnimatedPNG",
+    "SaveVideo", "SaveWEBM", "VHS_VideoCombine", "DecodeAndSaveVideo", "SaveAudio", "SaveAudioMP3", "SaveAudioOpus",
+}
+
+
+def has_output_node(workflow: dict[str, dict], object_info: dict | None = None) -> bool:
+    for node in workflow.values():
+        ct = str(node.get("class_type", ""))
+        if ct in COMMON_OUTPUT_NODE_CLASSES:
+            return True
+        if object_info and isinstance(object_info.get(ct), dict) and object_info[ct].get("output_node"):
+            return True
+    return False
+
+
+def _next_node_id(wf: dict[str, dict]) -> str:
+    nums = [int(k) for k in wf.keys() if str(k).isdigit()]
+    n = max(nums, default=100) + 1
+    while str(n) in wf:
+        n += 1
+    return str(n)
+
+
+def ensure_output_stage(workflow: dict[str, dict], family: str) -> dict[str, dict]:
+    """Ensure a sampler graph ends in latent decode + video/image save so ComfyUI never rejects with prompt_no_outputs.
+
+    Old preset templates created before this fix only contained loaders + sampler (10 nodes, no SaveVideo).
+    This patches a deep copy at submission time without modifying the stored template row.
+    """
+    import copy
+    wf = copy.deepcopy(workflow)
+    if has_output_node(wf):
+        return wf
+
+    latent_ref = None
+    for nid in sorted(wf.keys(), key=lambda x: (len(x), x)):
+        ct = str(wf[nid].get("class_type", ""))
+        if ct in ("SamplerCustomAdvanced", "SamplerCustom", "KSampler", "KSamplerAdvanced"):
+            latent_ref = [str(nid), 0]
+            break
+    if latent_ref is None:
+        raise ApiError(422, "WORKFLOW_NO_OUTPUTS", "该工作流既没有输出保存节点（如 SaveVideo / SaveImage），也未找到采样器输出，无法出片。请导入包含视频保存节点的完整 ComfyUI 工作流。")
+
+    video_vae_id = None
+    audio_vae_id = None
+    for nid, node in wf.items():
+        if str(node.get("class_type", "")) != "VAELoader":
+            continue
+        vname = str((node.get("inputs") or {}).get("vae_name", "")).lower()
+        if "audio" in vname:
+            audio_vae_id = str(nid)
+        elif video_vae_id is None:
+            video_vae_id = str(nid)
+    if video_vae_id is None:
+        raise ApiError(422, "WORKFLOW_NO_OUTPUTS", "工作流缺少视频 VAE 解码与输出保存节点，且未找到 VAELoader，无法自动补齐输出。请导入完整工作流。")
+
+    sep_id = None
+    is_h3 = family == "minimax_h3" or any("MiniMaxH3" in str(v.get("class_type", "")) for v in wf.values())
+    if is_h3 and audio_vae_id:
+        sep_id = _next_node_id(wf)
+        wf[sep_id] = {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": latent_ref}}
+
+    dec_id = _next_node_id(wf)
+    wf[dec_id] = {
+        "class_type": "VAEDecodeTiled",
+        "inputs": {
+            "samples": [sep_id, 0] if sep_id else latent_ref,
+            "vae": [video_vae_id, 0],
+            "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 8,
+        },
+    }
+
+    vid_id = _next_node_id(wf)
+    cv_inputs: dict[str, Any] = {"images": [dec_id, 0], "fps": 24.0, "bit_depth": 8}
+    if sep_id and audio_vae_id:
+        aud_id = _next_node_id(wf)
+        wf[aud_id] = {"class_type": "VAEDecodeAudio", "inputs": {"samples": [sep_id, 1], "vae": [audio_vae_id, 0]}}
+        cv_inputs["audio"] = [aud_id, 0]
+    wf[vid_id] = {"class_type": "CreateVideo", "inputs": cv_inputs}
+    save_id = _next_node_id(wf)
+    wf[save_id] = {"class_type": "SaveVideo", "inputs": {"video": [vid_id, 0], "filename_prefix": f"cinepilot/{family}", "format": "auto"}}
+    return wf
+
+
+def _auto_first_frame_target(workflow: dict[str, dict]) -> dict[str, str] | None:
+    for nid, node in workflow.items():
+        if str(node.get("class_type", "")) == "LoadImage":
+            return {"node_id": str(nid), "field": "image"}
+    return None
+
+
+def finalize_workflow_for_submission(workflow: dict[str, dict], family: str, mapping: dict, values: dict[str, Any]) -> dict[str, dict]:
+    """Apply slots, fill optional first-frame linkage for H3 native nodes, and guarantee output nodes exist."""
+    wf = apply_slot_values(ensure_output_stage(workflow, family), mapping, values, override_links=True)
+
+    img_val = values.get("input_image")
+    if img_val:
+        load_nodes = [str(nid) for nid, n in wf.items() if str(n.get("class_type", "")) == "LoadImage"]
+        if load_nodes:
+            wf[load_nodes[0]].setdefault("inputs", {})["image"] = img_val
+        else:
+            lid = _next_node_id(wf)
+            wf[lid] = {"class_type": "LoadImage", "inputs": {"image": img_val}}
+            load_nodes = [lid]
+        load_ref = [load_nodes[0], 0]
+        for node in wf.values():
+            if str(node.get("class_type", "")) == "MiniMaxH3ImageToVideo":
+                node.setdefault("inputs", {})["first_frame"] = load_ref
+    else:
+        # Drop placeholder example.png LoadImage nodes and detach first_frame/last_frame links to them
+        drop_ids = {
+            str(nid) for nid, n in wf.items()
+            if str(n.get("class_type", "")) == "LoadImage" and str((n.get("inputs") or {}).get("image", "")) == "example.png"
+        }
+        if drop_ids:
+            for node in wf.values():
+                ins = node.get("inputs") or {}
+                for k, v in list(ins.items()):
+                    if isinstance(v, list) and len(v) == 2 and str(v[0]) in drop_ids:
+                        ins.pop(k, None)
+            for nid in drop_ids:
+                wf.pop(nid, None)
+    return wf
 
 
 def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]) -> tuple[dict, str]:
@@ -334,7 +490,7 @@ def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overri
     values: dict[str, Any] = {"prompt": positive}
     if negative is not None:
         values["negative_prompt"] = negative
-    if input_image is not None and mapping.get("input_image"):
+    if input_image is not None:
         values["input_image"] = input_image
     for k, v in (("width", width), ("height", overrides.get("height", height)), ("length", length), ("seed", seed if seed is not None else random.randint(1, 2**31 - 1))):
         if v is not None and mapping.get(k):
@@ -347,12 +503,17 @@ def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overri
     if cloud_risk_pre and not overrides.get("confirm_cloud_risk"):
         raise ApiError(409, "CLOUD_NODE_RISK", "工作流包含疑似云端计费 API 节点（调用可能产生真实扣费）。如确认无误请在前端勾选承担费用风险后再提交", details={"cloud_nodes": cloud_risk_pre})
 
-    pmap = (t.slot_mapping or {}).get("prompt")
+    pmap = mapping.get("prompt")
     if not pmap:
-        # Allow non-prompt workflows (e.g. pure image-to-video reference templates) only if prompt slot not required; otherwise clear error
-        raise ApiError(422, "INVALID_CHANGE_FIELD", "尚未为当前工作流映射提示词槽位（prompt）。请在工作流映射中选择正向提示词对应的节点与字段。", details={"slot": "prompt"})
+        # Auto-recover prompt slot from CLIPTextEncode / text-capable node if missing in older mapping
+        auto_map = auto_mapping(detect_slots(ensure_output_stage(t.workflow_json or {}, family)))
+        pmap = auto_map.get("prompt")
+        if pmap:
+            mapping["prompt"] = pmap
+        else:
+            raise ApiError(422, "INVALID_CHANGE_FIELD", "未能自动识别工作流的正向提示词字段。请点击「编辑槽位映射」手动指定提示词节点。", details={"slot": "prompt"})
 
-    wf = apply_slot_values(t.workflow_json or {}, t.slot_mapping or {}, values, override_links=True)
+    wf = finalize_workflow_for_submission(t.workflow_json or {}, family, mapping, values)
     cloud_risk = detect_cloud_risk(wf)
     if cloud_risk and not overrides.get("confirm_cloud_risk"):
         raise ApiError(409, "CLOUD_NODE_RISK", "工作流包含疑似云端计费 API 节点，必须确认扣费风险后才能提交", details={"cloud_nodes": cloud_risk})
@@ -380,6 +541,7 @@ def submit_job(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dic
             raise ApiError(503, "COMFYUI_UPLOAD_FAILED", f"把镜头参考图「{auto_ref.original_name}」上传到 ComfyUI 失败：{str(exc)[:300]}") from exc
         overrides = {**overrides, "input_image": uploaded["image_ref"]}
     wf, positive_text = prepare_submission(db, t, shot, overrides)
+    _assert_local_model_files_exist(wf, client)
 
     from app.services.mv_render import compute_shot_fingerprint
     job = ComfyJob(
@@ -398,12 +560,102 @@ def submit_job(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dic
         job.started_at = datetime.now(UTC)
         db.commit()
     except Exception as exc:
+        raw = str(exc)
+        msg = friendly_comfy_error(raw)
         job.status = "failed"
-        job.error_message = str(exc)[:1000]
+        job.error_message = msg
         job.finished_at = datetime.now(UTC)
         db.commit()
+        raise ApiError(400, "COMFYUI_REJECTED", msg, details={"job_id": job.id}) from exc
     db.refresh(job)
     return job
+
+
+def _assert_local_model_files_exist(wf: dict[str, dict], client: ComfyUIClient) -> None:
+    """Best-effort check that UNET/CLIP/VAE filenames exist in this ComfyUI instance.
+
+    Fail-open: any network/format issue is ignored and left to ComfyUI validation itself.
+    """
+    try:
+        import httpx
+        r = httpx.get(f"{client.base_url}/object_info", timeout=6.0)
+        if r.status_code != 200:
+            return
+        obj = r.json()
+    except Exception:
+        return
+    missing: list[str] = []
+    for field_by_ct in (("UNETLoader", "unet_name"), ("CLIPLoader", "clip_name"), ("VAELoader", "vae_name")):
+        ct, field = field_by_ct
+        try:
+            choices = obj[ct]["input"]["required"][field][0]
+            if not isinstance(choices, list):
+                continue
+            for node in wf.values():
+                if str(node.get("class_type", "")) != ct:
+                    continue
+                val = (node.get("inputs") or {}).get(field)
+                if isinstance(val, str) and val and val not in choices:
+                    label = {"UNETLoader": "主模型 UNET", "CLIPLoader": "文本编码器 CLIP", "VAELoader": "VAE", "LoadImage": "输入图片"}[ct]
+                    missing.append(f"{label}「{val}」")
+        except Exception:
+            continue
+    if missing:
+        has_h3_missing = any("MiniMaxH3" in str(n.get("class_type", "")) or "minimax_h3" in str((n.get("inputs") or {}).get("unet_name", "")).lower() for n in wf.values())
+        tip = (
+            "。\n提示：本地 H3 模型目前在 D:/tela/models 下供 tela 引擎使用，当前 ComfyUI 实例只挂载了 LTX-2.5 模型。"
+            "要本地跑 H3 视频，建议直接用旁边「本地 tela」标签页（已配好 H3 int4 权重可直接出片）；"
+            "要在 ComfyUI 跑，请用内置的「LTX-2.5 本地文生音视频」预设，或导入你已在 ComfyUI 调通的工作流 JSON。"
+            if has_h3_missing else
+            "。\n解决办法：在 ComfyUI 网页里调好你的工作流并导出 JSON 导入到「① 导入你的工作流」，或在 ComfyUI 的 extra_model_paths.yaml 中挂载对应模型目录后点「刷新状态」。"
+        )
+        raise ApiError(
+            400, "COMFYUI_MODEL_MISSING",
+            "ComfyUI 当前实例（" + client.base_url + "）里没有找到："
+            + "、".join(missing) + tip,
+            details={"missing": missing},
+        )
+
+
+def _format_exec_messages(msgs: list) -> str:
+    for item in msgs:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and item[0] == "execution_interrupted":
+            payload = item[1] if isinstance(item[1], dict) else {}
+            nid = payload.get("node_id", "")
+            nt = payload.get("node_type", "")
+            return f"ComfyUI 任务已被取消/中断（节点 {nid} {nt}）。"
+    for item in msgs:
+        if isinstance(item, (list, tuple)) and len(item) >= 2 and item[0] == "execution_error":
+            payload = item[1] if isinstance(item[1], dict) else {}
+            exc_msg = str(payload.get("exception_message", "")).strip()
+            node_type = payload.get("node_type", "")
+            node_id = payload.get("node_id", "")
+            if exc_msg:
+                return f"ComfyUI 执行报错（节点 {node_id} {node_type}）：{exc_msg[:700]}"
+    return f"ComfyUI 执行报错：{str(msgs)[:600]}"
+
+
+def friendly_comfy_error(raw: str) -> str:
+    if "prompt_no_outputs" in raw or "Prompt has no outputs" in raw:
+        return "ComfyUI 拒绝了工作流：缺少输出节点（SaveVideo / SaveImage）。请使用完整工作流，或在本页重新安装最新内置预设。"
+    # Extract node_errors details from ComfyUI JSON if present
+    try:
+        import json
+        idx = raw.find("{")
+        if idx >= 0:
+            payload = json.loads(raw[idx:])
+            errs = payload.get("node_errors") or {}
+            if errs:
+                lines = []
+                for nid, info in list(errs.items())[:5]:
+                    cls = info.get("class_type", "")
+                    msgs = [e.get("message", "") for e in (info.get("errors") or [])]
+                    lines.append(f"节点 {nid}（{cls}）：{'；'.join(m for m in msgs if m)}")
+                base_msg = (payload.get("error") or {}).get("message", "节点参数校验失败")
+                return f"ComfyUI 工作流校验未通过：{base_msg}\n" + "\n".join(lines)
+    except Exception:
+        pass
+    return raw[:900]
 
 
 def _extract_outputs_files(history_entry: dict) -> list[dict]:
@@ -466,7 +718,7 @@ def refresh_job_status(db: Session, job: ComfyJob, base_url: str | None = None) 
     if st_str == "error" or (not completed and st_str == "error"):
         job.status = "failed"
         msgs = status_info.get("messages") or []
-        job.error_message = f"ComfyUI 执行报错：{str(msgs)[:800]}"
+        job.error_message = _format_exec_messages(msgs)
         job.finished_at = datetime.now(UTC)
         db.commit()
         return job

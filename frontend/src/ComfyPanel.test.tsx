@@ -56,6 +56,8 @@ describe('ComfyPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: '粘贴 JSON 文本' }));
     fireEvent.change(screen.getByLabelText(/粘贴 ComfyUI JSON/), { target: { value: JSON.stringify({ nodes: [], links: [] }) } });
     await userEvent.click(screen.getByRole('button', { name: '解析并导入 JSON' }));
+    expect(screen.queryByLabelText('正向提示词')).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: '编辑槽位映射（可选）' }));
     expect((await screen.findByLabelText('正向提示词') as HTMLSelectElement).value).toBe('3::prompt');
     await userEvent.click(screen.getByRole('button', { name: '▣ 保存映射设置' }));
     await waitFor(() => expect(mappingSaved).toBe(true));

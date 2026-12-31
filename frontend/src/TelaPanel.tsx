@@ -272,8 +272,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       {showLogs && <pre className="logBox">{logs.join('\n') || '暂无后台日志'}</pre>}
     </div>
 
-    <section className="panel" style={{ marginBottom: 14 }}>
-      <h2>① 选择镜头与生成参数</h2>
+    <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
+      <h2 className="stepHead"><span className="stepBadge">①</span>选择镜头与生成参数</h2>
       {!project || !shots.length ? <p className="hint">请先在「项目中心」打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <div className="grid two">
           <label className="field">生成模式
@@ -348,8 +348,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       </>}
     </section>
 
-    <section className="panel">
-      <div className="row space"><h2>② 本地 tela 生成记录（每 4 秒自动刷新进度）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>
+    <section className="panel stepSection step-blue">
+      <div className="row space" style={{ marginBottom: 14 }}><h2 className="stepHead" style={{ margin: 0 }}><span className="stepBadge">②</span>本地 tela 生成记录（每 4 秒自动刷新进度）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>
       {jobs.length === 0 ? <p className="hint">暂无本地 tela 生成记录。</p> : jobs.map(j => <div key={j.id} className="assetCard" style={{ marginBottom: 10 }}>
         <div className="row space">
           <strong>{(() => {

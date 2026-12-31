@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
+import { browserTranslateAvailability, hasBrowserTranslator, translateWithBrowser } from './browserTranslate';
 
 /** Reusable bilingual prompt editor: English prompt source + Chinese translation below (two-way sync). */
 export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange }: {
@@ -9,22 +10,72 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   const [en, setEn] = useState('');
   const [cn, setCn] = useState('');
   const [busyDir, setBusyDir] = useState<'en2cn' | 'cn2en' | null>(null);
+  const [engineLabel, setEngineLabel] = useState('');
+  const [dlProgress, setDlProgress] = useState<number | null>(null);
+  // Track whether browser translation is offered as fallback (non-null once LLM fallback is seen)
+  const [browserOffer, setBrowserOffer] = useState<'available' | 'downloadable' | 'downloading' | null>(null);
+  const lastEnRef = useRef('');
+  const lastCnRef = useRef('');
   const enTimer = useRef<number | undefined>(undefined);
   const cnTimer = useRef<number | undefined>(undefined);
   const seqEn = useRef(0);
   const seqCn = useRef(0);
   // Track which side the user is actively editing to avoid feedback loops.
   const editing = useRef<'en' | 'cn' | null>(null);
+  const isEditingSide = (side: 'en' | 'cn') => (editing.current as string | null) === side;
 
   useEffect(() => () => { window.clearTimeout(enTimer.current); window.clearTimeout(cnTimer.current); }, []);
 
+  const tryBrowser = async (text: string, dir: 'en2cn' | 'cn2en'): Promise<string | null> => {
+    if (!hasBrowserTranslator()) return null;
+    const out = await translateWithBrowser(text, dir, {
+      onProgress: pct => setDlProgress(pct),
+    });
+    setDlProgress(null);
+    if (out) {
+      setEngineLabel(dir === 'en2cn' ? '浏览器本地翻译（无需大模型）' : '已由浏览器本地翻译回英文');
+      setBrowserOffer(null);
+    }
+    return out;
+  };
+
+  const refreshOffer = async () => {
+    if (!hasBrowserTranslator()) { setBrowserOffer(null); return; }
+    const a = await browserTranslateAvailability('en2cn');
+    setBrowserOffer(a === 'available' || a === 'downloadable' || a === 'downloading' ? a : null);
+  };
+
   const enToCn = async (english: string) => {
     if (!english.trim()) { setCn(''); return; }
+    lastEnRef.current = english;
     const seq = ++seqCn.current;
     setBusyDir('en2cn');
     try {
-      const r = await api<{ chinese: string }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: english, direction: 'en2cn' }) });
-      if (seq === seqCn.current && r.chinese && editing.current !== 'cn') setCn(r.chinese);
+      const r = await api<{ chinese: string; used_llm?: boolean }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: english, direction: 'en2cn' }) });
+      if (seq !== seqCn.current || isEditingSide('cn')) return;
+      if (r.chinese && r.chinese === english.trim()) {
+        setCn(r.chinese);
+        setEngineLabel('原文已是中文');
+        setBrowserOffer(null);
+        return;
+      }
+      if (r.used_llm !== false && r.chinese) {
+        setCn(r.chinese);
+        setEngineLabel('大模型翻译');
+        setBrowserOffer(null);
+        return;
+      }
+      // LLM 未接入或失败 → 浏览器本地语言包已就绪则直接用；未下载则先用词组映射并提示可下载
+      const avail = hasBrowserTranslator() ? await browserTranslateAvailability('en2cn') : 'unsupported';
+      if (avail === 'available') {
+        const b = await tryBrowser(english, 'en2cn');
+        if (seq !== seqCn.current || isEditingSide('cn')) return;
+        if (b) { setCn(b); return; }
+      }
+      if (seq !== seqCn.current || isEditingSide('cn')) return;
+      if (r.chinese) setCn(r.chinese);
+      setEngineLabel('本地词组映射（未接入大模型）');
+      void refreshOffer();
     } catch { /* ignore */ } finally {
       if (seq === seqCn.current) setBusyDir(null);
     }
@@ -32,13 +83,30 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
 
   const cnToEn = async (chinese: string) => {
     if (!chinese.trim()) return;
+    lastCnRef.current = chinese;
     const seq = ++seqEn.current;
     setBusyDir('cn2en');
     try {
-      const r = await api<{ english: string }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: chinese, direction: 'cn2en' }) });
-      if (seq === seqEn.current && r.english && editing.current !== 'en') {
+      const r = await api<{ english: string; used_llm?: boolean }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: chinese, direction: 'cn2en' }) });
+      if (seq !== seqEn.current || isEditingSide('en')) return;
+      if (r.used_llm !== false && r.english) {
         setEn(r.english);
         onPromptChange(r.english);
+        setEngineLabel('大模型翻译');
+        setBrowserOffer(null);
+        return;
+      }
+      const avail = hasBrowserTranslator() ? await browserTranslateAvailability('cn2en') : 'unsupported';
+      const b = avail === 'available' ? await tryBrowser(chinese, 'cn2en') : null;
+      if (seq !== seqEn.current || isEditingSide('en')) return;
+      const finalEn = b || r.english;
+      if (finalEn) {
+        setEn(finalEn);
+        onPromptChange(finalEn);
+      }
+      if (!b) {
+        setEngineLabel('本地词组映射（未接入大模型）');
+        void refreshOffer();
       }
     } catch { /* ignore */ } finally {
       if (seq === seqEn.current) setBusyDir(null);
@@ -94,6 +162,25 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
     editing.current = null;
   };
 
+  const manualBrowserDownload = async () => {
+    setBusyDir('en2cn');
+    setDlProgress(0);
+    try {
+      const b = await tryBrowser(lastEnRef.current || en || 'Wide cinematic shot.', 'en2cn');
+      if (b) {
+        setCn(b);
+      }
+      if ((lastCnRef.current || cn).trim()) {
+        await tryBrowser(lastCnRef.current || cn, 'cn2en');
+      }
+      if (!b) setEngineLabel('浏览器语言包下载未完成（可在 Chrome 设置中检查网络/稍后重试）');
+    } finally {
+      setBusyDir(null);
+      setDlProgress(null);
+      void refreshOffer();
+    }
+  };
+
   return (
     <>
       <label className="field" style={{ marginTop: 8 }}>
@@ -108,6 +195,13 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
         <textarea aria-label="生成中文提示词" rows={en.includes('subject_definitions:') ? 6 : 2} value={cn}
           onChange={e => onCnChange(e.target.value)} onBlur={onBlur} />
       </label>
+      {(engineLabel || browserOffer) && <div className="hint" style={{ marginTop: -2, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        {engineLabel && <span style={{ color: 'var(--accent, #7c6cff)' }}>翻译来源：{engineLabel}</span>}
+        {dlProgress !== null && dlProgress < 100 && <span>正在下载浏览器本地翻译语言包… {dlProgress}%</span>}
+        {browserOffer && dlProgress === null && <button type="button" style={{ fontSize: 'calc(12px * var(--font-scale))' }} onClick={() => void manualBrowserDownload()}>
+          {browserOffer === 'available' ? '🌐 使用浏览器本地翻译' : '⬇ 下载/启用浏览器本地翻译语言包（免费离线）'}
+        </button>}
+      </div>}
     </>
   );
 }

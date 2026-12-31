@@ -323,6 +323,8 @@ def test_preflight_and_input_image_upload(client, mock_comfy_server, tmp_path, m
         "template_id": imp2["id"], "shot_id": shot["id"], "confirm_local_gpu": True, "comfyui_base_url": base_url,
         "overrides": {"input_image": image_ref, "width": 512, "height": 288, "length": 22},
     }).json()
+    if "status" not in job:
+        raise AssertionError(f"job failed: {job}")
     assert prev_res.status_code == 200 and job["status"] in ("running", "queued", "succeeded")
     sent = record["submitted"][-1]["prompt"]
     assert sent["4"]["inputs"]["image"] == image_ref
@@ -397,3 +399,37 @@ def test_ltx25_preset_install_and_frame_grid_sync(client, mock_comfy_server):
     w = job["submitted_workflow"]
     assert w["12"]["inputs"]["length"] == 73 and w["14"]["inputs"]["frames_number"] == 73
     assert w["9"]["inputs"]["text"] == "paper lantern"
+
+
+def test_skeleton_workflow_auto_completes_outputs_and_preset_install_idempotent(client, mock_comfy_server):
+    base_url, record = mock_comfy_server
+    skeleton = {
+        "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3.safetensors"}},
+        "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors", "type": "minimax"}},
+        "12": {"class_type": "VAELoader", "inputs": {"vae_name": "vae_video.safetensors"}},
+        "13": {"class_type": "VAELoader", "inputs": {"vae_name": "vae_audio.safetensors"}},
+        "20": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"clip": ["11", 0], "vae": ["12", 0], "prompt": "cat", "width": 640, "height": 352, "length": 73}},
+        "30": {"class_type": "RandomNoise", "inputs": {"noise_seed": 42}},
+        "40": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+        "50": {"class_type": "BasicGuider", "inputs": {"model": ["10", 0], "conditioning": ["20", 0]}},
+        "60": {"class_type": "BasicScheduler", "inputs": {"model": ["10", 0], "scheduler": "simple", "steps": 4, "denoise": 1.0}},
+        "70": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["30", 0], "guider": ["50", 0], "sampler": ["40", 0], "sigmas": ["60", 0], "latent_image": ["20", 1]}},
+    }
+    imp = client.post("/api/v1/comfyui/templates/import", json={
+        "name": "旧骨架 H3", "model_family": "minimax_h3", "workflow": skeleton,
+    })
+    tid = imp.json()["template"]["id"]
+    pid = client.post("/api/v1/projects", json={"name": "骨架补齐", "aspect_ratio": "16:9"}).json()["id"]
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "cat"}).json()
+    r = client.post("/api/v1/comfyui/jobs", json={
+        "template_id": tid, "shot_id": shot["id"], "confirm_local_gpu": True, "comfyui_base_url": base_url,
+    })
+    assert r.status_code == 201, r.text
+    sent = record["submitted"][-1]["prompt"]
+    assert any(n["class_type"] == "SaveVideo" for n in sent.values())
+    assert any(n["class_type"] == "VAEDecodeTiled" for n in sent.values())
+
+    # Installing same preset twice must not create duplicate rows
+    p1 = client.post(f"/api/v1/comfyui/presets/minimax_h3/install?comfyui_base_url={base_url}").json()["template"]
+    p2 = client.post(f"/api/v1/comfyui/presets/minimax_h3/install?comfyui_base_url={base_url}").json()["template"]
+    assert p1["id"] == p2["id"]

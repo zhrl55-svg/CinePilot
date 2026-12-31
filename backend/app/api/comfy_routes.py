@@ -286,6 +286,34 @@ def patch_comfy_template(template_id: str, payload: TemplateMappingUpdate, db: S
     return template_to_dict(t)
 
 
+@router.post("/comfyui/templates/{template_id}/repair-outputs")
+def repair_template_outputs(template_id: str, db: Session = Depends(get_db)):
+    """Persistently add missing latent-decode + SaveVideo output stage to a skeleton template."""
+    from app.services.comfyui import detect_cloud_risk, ensure_output_stage, has_output_node
+    from app.services.comfyui import auto_mapping, detect_slots
+    t = db.get(ComfyWorkflowTemplate, template_id)
+    if not t:
+        raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
+    if has_output_node(t.workflow_json or {}):
+        return {"template": template_to_dict(t), "repaired": False, "message": "该模板已包含输出节点，无需补全"}
+    wf = ensure_output_stage(t.workflow_json or {}, t.model_family)
+    t.workflow_json = wf
+    sm = dict(t.slot_mapping or {})
+    for k, v in auto_mapping(detect_slots(wf)).items():
+        if not sm.get(k):
+            sm[k] = v
+    # Ensure fps mapped to CreateVideo if present
+    for nid, n in wf.items():
+        if n.get("class_type") == "CreateVideo" and "fps" in (n.get("inputs") or {}):
+            sm["fps"] = {"node_id": nid, "field": "fps"}
+            break
+    t.slot_mapping = sm
+    t.cloud_risk_nodes = detect_cloud_risk(wf)
+    db.commit()
+    db.refresh(t)
+    return {"template": template_to_dict(t), "repaired": True, "message": "已自动补齐潜空间解码与 SaveVideo 输出节点，现在可直接提交"}
+
+
 @router.delete("/comfyui/templates/{template_id}", status_code=204)
 def delete_comfy_template(template_id: str, db: Session = Depends(get_db)):
     t = db.get(ComfyWorkflowTemplate, template_id)
