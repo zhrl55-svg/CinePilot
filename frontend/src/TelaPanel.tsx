@@ -119,6 +119,17 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const currentShot = shots.find(s => s.id === selectedShotId);
 
+  const savePromptToShot = async (en: string, cn: string, silent = false) => {
+    if (!currentShot || !en.trim()) return;
+    // Read latest version from server to satisfy optimistic-lock check
+    const list = await api<Shot[]>(`/projects/${currentShot.project_id}/shots`);
+    const fresh = list.find(s => s.id === currentShot.id) || currentShot;
+    const changes: Record<string, unknown> = { director_notes: en.trim() };
+    if (cn.trim()) changes.action = cn.trim();
+    await api(`/shots/${fresh.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: fresh.version, changes }) });
+    if (!silent) onNotice('已保存提示词到当前镜头（英文写入英文提示词字段，中文写入镜头描述）');
+  };
+
   // Read reference roles of the currently selected shot so the panel shows what Auto will pick.
   useEffect(() => {
     if (!selectedShotId) { setShotRefsMode(''); return; }
@@ -213,9 +224,16 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     if (!okConfirm) return;
     setBusy(true);
     try {
+      // Flush blur-triggered translation and persist prompt edits onto the shot before submitting
+      const enForSubmit = (document.querySelector('textarea[aria-label="生成英文提示词"]') as HTMLTextAreaElement | null)?.value || promptText;
+      const cnForSubmit = (document.querySelector('textarea[aria-label="生成中文提示词"]') as HTMLTextAreaElement | null)?.value || '';
+      if (enForSubmit.trim()) {
+        try { await savePromptToShot(enForSubmit.trim(), cnForSubmit.trim(), true); } catch { /* non-fatal */ }
+        await new Promise(r => setTimeout(r, 120));
+      }
       await api('/tela/jobs', {
         method: 'POST',
-        body: JSON.stringify({ shot_id: selectedShotId, overrides: buildOverrides(), confirm_local_gpu: true, tela_base_url: baseUrl }),
+        body: JSON.stringify({ shot_id: selectedShotId, overrides: { ...buildOverrides(), prompt: enForSubmit.trim() || promptText.trim() }, confirm_local_gpu: true, tela_base_url: baseUrl }),
       });
       onNotice('任务已提交到本地 tela，正在后台跟踪进度（约 2 分钟）');
       await refreshAll();
@@ -298,6 +316,9 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           actionText={currentShot?.action || ''}
           compileUrl={`/shots/${selectedShotId}/compiled-prompt?engine=tela&template=${useTemplate}`}
           onPromptChange={p => setPromptText(p)}
+          onSaveToShot={async (en, cn) => {
+            try { await savePromptToShot(en, cn); } catch (e) { onNotice('保存提示词失败：' + (e instanceof Error ? e.message : String(e))); throw e; }
+          }}
         />
         <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
           <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />

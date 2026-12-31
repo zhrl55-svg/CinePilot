@@ -110,6 +110,99 @@ def remove_reference_image(ref_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+class MoveRefBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ref_ids: list[str] = Field(min_length=1, max_length=20)
+    target_shot_id: str = Field(min_length=1, max_length=64)
+    mode: str = Field(default="move", pattern="^(move|copy)$")
+
+
+@router.post("/shots/{shot_id}/reference-images/move")
+def move_or_copy_reference_images(shot_id: str, payload: MoveRefBody, db: Session = Depends(get_db)):
+    """Move (or copy) selected reference images to another shot in the same project."""
+    import uuid
+
+    from app.services.shot_refs import _EXT_FOR_MIME, MAX_REFS_PER_SHOT, refs_root
+
+    src_shot = _shot_or_404(db, shot_id)
+    dst_shot = _shot_or_404(db, payload.target_shot_id)
+    if src_shot.project_id != dst_shot.project_id:
+        raise ApiError(422, "CROSS_PROJECT_REFERENCE", "参考图只能在同一项目内的镜头之间移动")
+
+    dst_existing = list_shot_refs(db, dst_shot.id)
+    room = MAX_REFS_PER_SHOT - len(dst_existing)
+    moving = []
+    for rid in payload.ref_ids:
+        r = _ref_or_404(db, rid)
+        if r.project_id != src_shot.project_id:
+            raise ApiError(422, "CROSS_PROJECT_REFERENCE", "参考图不属于当前项目")
+        if r.shot_id != src_shot.id:
+            continue
+        moving.append(r)
+    if not moving:
+        raise ApiError(404, "REF_IMAGE_NOT_FOUND", "所选参考图不在当前镜头下")
+
+    mode_label = "复制" if payload.mode == "copy" else "移动"
+    if len(moving) > room:
+        raise ApiError(409, "REF_IMAGE_LIMIT", f"目标镜头已有 {len(dst_existing)} 张参考图，最多还能容纳 {max(0, room)} 张，本次需{mode_label} {len(moving)} 张（每镜头上限 {MAX_REFS_PER_SHOT} 张）")
+
+    folder = refs_root() / dst_shot.project_id / dst_shot.id
+    folder.mkdir(parents=True, exist_ok=True)
+    cur = len(dst_existing)
+    moved_roles: set[str] = set()
+    for r in moving:
+        src_p = Path(r.stored_path)
+        data = src_p.read_bytes() if src_p.is_file() else None
+        if data is None:
+            raise ApiError(404, "REF_IMAGE_FILE_MISSING", f"参考图文件已丢失：{r.original_name}")
+        role = r.role
+        # Avoid clashing keyframe roles: if destination already has first/last frame, demote duplicate to reference
+        # unless we explicitly displace old one (we choose safe demote so nothing user set is silently overwritten).
+        if role in ("first_frame", "last_frame"):
+            has_dst = any(x.role == role for x in dst_existing) or role in moved_roles
+            if has_dst:
+                role = "reference"
+            else:
+                moved_roles.add(role)
+
+        ext = _EXT_FOR_MIME.get(r.mime_type, Path(r.original_name).suffix.lower() or ".png")
+        dst_path = folder / f"{uuid.uuid4().hex}{ext}"
+        dst_path.write_bytes(data)
+
+        if payload.mode == "move":
+            # Move underlying file and update row in-place (no orphan files left behind)
+            old_path = Path(r.stored_path)
+            r.shot_id = dst_shot.id
+            if old_path.resolve() != dst_path.resolve():
+                r.stored_path = str(dst_path.resolve())
+                try:
+                    if old_path.is_file():
+                        old_path.unlink()
+                except OSError:
+                    pass
+            r.role = role
+            r.order_index = cur
+        else:
+            new_ref = ShotReferenceImage(
+                project_id=dst_shot.project_id, shot_id=dst_shot.id, role=role, order_index=cur,
+                original_name=r.original_name, stored_path=str(dst_path.resolve()),
+                mime_type=r.mime_type, size_bytes=r.size_bytes, note=r.note or "",
+            )
+            db.add(new_ref)
+        cur += 1
+
+    # Normalize source shot order after moves
+    for i, r in enumerate(list_shot_refs(db, src_shot.id)):
+        r.order_index = i
+    db.commit()
+    return {
+        "items": [ref_to_dict(r) for r in list_shot_refs(db, src_shot.id)],
+        "target_items": [ref_to_dict(r) for r in list_shot_refs(db, dst_shot.id)],
+        "moved_count": len(moving),
+        "mode": payload.mode,
+    }
+
+
 @router.get("/reference-images/{ref_id}/file")
 def reference_image_file(ref_id: str, db: Session = Depends(get_db)):
     ref = _ref_or_404(db, ref_id)

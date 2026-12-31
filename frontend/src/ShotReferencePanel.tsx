@@ -9,11 +9,17 @@ const ROLE_OPTIONS: { value: RefRole; label: string }[] = [
 ];
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const MAX_PER_SHOT = 9;
+export const REF_DRAG_MIME = 'application/x-cinepilot-refs';
 
-export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, shot, disabled, onNotice, onChanged, onThumbsChange, confirmFn = (m: string) => window.confirm(m) }: {
-  api: ApiFn; apiBase?: string; getAuthToken?: () => string; shot: Shot; disabled?: boolean;
+// Module-level record so drop targets can know drag validity during dragover (dataTransfer data is protected then)
+let activeRefDrag: { fromShotId: string; refIds: string[] } | null = null;
+export function getActiveRefDrag() { return activeRefDrag; }
+
+export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, shot, disabled, shots = [], onNotice, onChanged, onThumbsChange, onMoveToShot, confirmFn = (m: string) => window.confirm(m) }: {
+  api: ApiFn; apiBase?: string; getAuthToken?: () => string; shot: Shot; disabled?: boolean; shots?: Shot[];
   onNotice: (msg: string) => void; onChanged?: (items: ShotReferenceImage[]) => void;
   onThumbsChange?: (thumbs: Record<string, string>, items: ShotReferenceImage[]) => void;
+  onMoveToShot?: (refIds: string[], targetShotId: string) => Promise<void>;
   confirmFn?: (msg: string) => boolean;
 }) {
   const [items, setItems] = useState<ShotReferenceImage[]>([]);
@@ -23,6 +29,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   const [localPath, setLocalPath] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [targetShotId, setTargetShotId] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const urlsRef = useRef<Record<string, string>>({});
 
@@ -46,7 +54,17 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     } catch { setItems([]); }
   }, [api, shot.id, apply]);
 
-  useEffect(() => { lastNotifiedRef.current = null; setItems([]); setPreviewId(null); void load(); }, [load]);
+  useEffect(() => { lastNotifiedRef.current = null; setItems([]); setPreviewId(null); setSelectedIds(new Set()); void load(); }, [load]);
+
+  // Reload when images were moved/copied into this shot from outside (e.g. dropped onto left shot list)
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ shotId?: string }>).detail;
+      if (!detail?.shotId || detail.shotId === shot.id) void load();
+    };
+    window.addEventListener('cinepilot:refs-moved', handler);
+    return () => window.removeEventListener('cinepilot:refs-moved', handler);
+  }, [shot.id, load]);
 
   // Fetch thumbnails as blobs so they also work when Bearer auth is enabled.
   const onThumbsRef = useRef(onThumbsChange);
@@ -128,38 +146,116 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     } catch (e) { onNotice('删除失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
+  const toggleSelect = (id: string) => {
+    setSelectedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  };
+
+  const moveSelected = async (dstShotId: string, refIds?: string[]) => {
+    const ids = refIds || Array.from(selectedIds);
+    if (!ids.length || !dstShotId || dstShotId === shot.id) {
+      if (dstShotId === shot.id) onNotice('目标镜头是当前镜头，无需移动');
+      return;
+    }
+    if (onMoveToShot) {
+      setBusy(true);
+      try {
+        await onMoveToShot(ids, dstShotId);
+        setSelectedIds(new Set());
+        await load();
+        window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
+      } catch (e) {
+        onNotice('移动参考图失败：' + (e instanceof Error ? e.message : String(e)));
+      } finally { setBusy(false); }
+      return;
+    }
+    setBusy(true);
+    try {
+      await api(`/shots/${shot.id}/reference-images/move`, { method: 'POST', body: JSON.stringify({ ref_ids: ids, target_shot_id: dstShotId, mode: 'move' }) });
+      setSelectedIds(new Set());
+      await load();
+      window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
+      onNotice(`已把 ${ids.length} 张参考图移动到目标镜头`);
+    } catch (e) {
+      onNotice('移动参考图失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally { setBusy(false); }
+  };
+
+  const onCardDragStart = (e: React.DragEvent, it: ShotReferenceImage) => {
+    const ids = selectedIds.has(it.id) && selectedIds.size > 1 ? Array.from(selectedIds) : [it.id];
+    activeRefDrag = { fromShotId: shot.id, refIds: ids };
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData(REF_DRAG_MIME, JSON.stringify(activeRefDrag));
+    e.dataTransfer.setData('text/plain', ids.join(','));
+  };
+
+  const onCardDragEnd = () => { activeRefDrag = null; };
+
   const off = disabled || busy;
   const preview = items.find(i => i.id === previewId);
+  const otherShots = shots.filter(s => s.id !== shot.id);
+  const iconBtnStyle: React.CSSProperties = { padding: '0 0', width: 24, height: 22, minWidth: 0, fontSize: 11, lineHeight: '22px', borderRadius: 4, flex: '1 1 0' };
 
   return (
     <div className="panel insetBox" style={{ marginTop: 14 }} aria-label="镜头参考图">
       <div className="row space">
         <h2>🖼 镜头参考图（{items.length}/{MAX_PER_SHOT}）</h2>
-        <span className="hint">每个镜头可挂一张或多张</span>
+        {selectedIds.size > 0 && <span className="hint" style={{ color: 'var(--accent)' }}>已勾选 {selectedIds.size} 张 · 可拖到左侧镜头列表</span>}
       </div>
-      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。把图片拖进下方虚线框也可直接添加。</p>
+      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。勾选图片后可拖动到其他镜头。</p>
 
       {items.length === 0
         ? <p className="hint" style={{ marginBottom: 10 }}>该镜头还没有参考图，可在下方点击「＋ 选择图片」添加。</p>
         : <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(118px, 1fr))', gap: 10, marginBottom: 10 }}>
-          {items.map((it, idx) => <div key={it.id} className="assetCard" style={{ padding: 6 }} data-testid="ref-card">
-            <button type="button" onClick={() => setPreviewId(previewId === it.id ? null : it.id)} title="点击放大"
-              style={{ padding: 0, border: 'none', background: 'transparent', width: '100%', cursor: 'zoom-in' }}>
-              {thumbs[it.id]
-                ? <img src={thumbs[it.id]} alt={it.original_name} style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} />
-                : <div className="assetIcon" style={{ aspectRatio: '16 / 10', display: 'grid', placeItems: 'center' }}>🖼</div>}
-            </button>
-            <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
-            <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4 }}>
-              {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-            <div className="row" style={{ marginTop: 4, gap: 4 }}>
-              <button type="button" disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
-              <button type="button" disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
-              <button type="button" disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
-            </div>
-          </div>)}
+          {items.map((it, idx) => {
+            const isSel = selectedIds.has(it.id);
+            return <div key={it.id} className="assetCard" data-testid="ref-card" draggable
+              onDragStart={e => onCardDragStart(e, it)} onDragEnd={onCardDragEnd}
+              style={{ padding: 6, cursor: 'grab', border: isSel ? '2px solid #38a8ff' : undefined, background: isSel ? 'rgba(56, 168, 255, 0.12)' : undefined }}>
+              <div style={{ position: 'relative' }}>
+                <button type="button" onClick={() => setPreviewId(previewId === it.id ? null : it.id)} title="点击放大"
+                  style={{ padding: 0, border: 'none', background: 'transparent', width: '100%', cursor: 'zoom-in' }}>
+                  {thumbs[it.id]
+                    ? <img src={thumbs[it.id]} alt={it.original_name} style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} draggable={false} />
+                    : <div className="assetIcon" style={{ aspectRatio: '16 / 10', display: 'grid', placeItems: 'center' }}>🖼</div>}
+                </button>
+                <label title="勾选后可批量拖动到其他镜头" style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.65)', borderRadius: 4, padding: '2px 4px', display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
+                  <input type="checkbox" aria-label={`选择参考图 ${idx + 1}`} checked={isSel} onChange={() => toggleSelect(it.id)} style={{ margin: 0, width: 15, height: 15 }} />
+                </label>
+              </div>
+              <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
+              <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4, height: 28, fontSize: 12 }}>
+                {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+              <div className="row" style={{ marginTop: 4, gap: 4, flexWrap: 'nowrap', justifyContent: 'space-between' }}>
+                <button type="button" style={iconBtnStyle} disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
+                <button type="button" style={iconBtnStyle} disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
+                <button type="button" style={iconBtnStyle} disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
+              </div>
+            </div>;
+          })}
         </div>}
+
+      {items.length > 0 && (
+        <div className="row" style={{ marginBottom: 10, gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 'calc(12.5px * var(--font-scale))' }}>
+          <button type="button" style={{ padding: '2px 8px', fontSize: 'inherit' }} onClick={() => setSelectedIds(new Set(items.map(i => i.id)))}>全选</button>
+          <button type="button" style={{ padding: '2px 8px', fontSize: 'inherit' }} disabled={selectedIds.size === 0} onClick={() => setSelectedIds(new Set())}>清空选择</button>
+          {selectedIds.size > 0 && otherShots.length > 0 && <>
+            <span className="hint">勾选 {selectedIds.size} 张 →</span>
+            <select aria-label="移动到目标镜头" value={targetShotId} onChange={e => setTargetShotId(e.target.value)} style={{ width: 'auto', minWidth: 180, height: 30 }}>
+              <option value="">选择目标镜头…</option>
+              {otherShots.map(s => {
+                const idxInProj = shots.findIndex(x => x.id === s.id);
+                return <option key={s.id} value={s.id}>S{String(idxInProj + 1).padStart(3, '0')}：{s.action.slice(0, 18)}</option>;
+              })}
+            </select>
+            <button type="button" className="primary" style={{ padding: '2px 10px', fontSize: 'inherit' }} disabled={!targetShotId || off} onClick={() => void moveSelected(targetShotId)}>移动过去</button>
+          </>}
+        </div>
+      )}
 
       {preview && thumbs[preview.id] && <div style={{ marginBottom: 10 }}>
         <img src={thumbs[preview.id]} alt={preview.original_name} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--bg-inset)' }} />
@@ -170,7 +266,21 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         className={'refDrop' + (dragOver ? ' on' : '')}
         onDragOver={e => { e.preventDefault(); setDragOver(true); }}
         onDragLeave={() => setDragOver(false)}
-        onDrop={e => { e.preventDefault(); setDragOver(false); if (!off) void uploadFiles(Array.from(e.dataTransfer.files)); }}
+        onDrop={e => {
+          e.preventDefault();
+          setDragOver(false);
+          const rawRef = e.dataTransfer.getData(REF_DRAG_MIME);
+          if (rawRef) {
+            try {
+              const parsed = JSON.parse(rawRef) as { fromShotId: string; refIds: string[] };
+              if (parsed.fromShotId && parsed.fromShotId !== shot.id && parsed.refIds?.length) {
+                void moveSelected(shot.id, parsed.refIds);
+              }
+            } catch { /* ignore malformed internal drag */ }
+            return;
+          }
+          if (!off) void uploadFiles(Array.from(e.dataTransfer.files));
+        }}
         style={{ border: '1px dashed var(--border-divider)', borderRadius: 8, padding: 10, background: dragOver ? 'var(--bg-inset)' : undefined }}
       >
         <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>

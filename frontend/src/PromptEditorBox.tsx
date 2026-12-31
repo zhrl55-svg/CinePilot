@@ -3,9 +3,11 @@ import type { ApiFn } from './api';
 import { browserTranslateAvailability, hasBrowserTranslator, translateWithBrowser } from './browserTranslate';
 
 /** Reusable bilingual prompt editor: English prompt source + Chinese translation below (two-way sync). */
-export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange }: {
+export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange, persistKey, onSaveToShot }: {
   api: ApiFn; shotId: string; actionText: string; compileUrl: string;
   onPromptChange: (en: string) => void;
+  persistKey?: string;
+  onSaveToShot?: (en: string, cn: string) => Promise<void> | void;
 }) {
   const [en, setEn] = useState('');
   const [cn, setCn] = useState('');
@@ -23,6 +25,17 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   // Track which side the user is actively editing to avoid feedback loops.
   const editing = useRef<'en' | 'cn' | null>(null);
   const isEditingSide = (side: 'en' | 'cn') => (editing.current as string | null) === side;
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'dirty'>('idle');
+  const cacheKey = persistKey || (shotId ? `cinepilot_prompt_draft:${shotId}:${compileUrl}` : '');
+
+  const readCache = (key: string): { en: string; cn: string } | null => {
+    if (!key) return null;
+    try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  };
+  const writeCache = (e: string, c: string) => {
+    if (!cacheKey) return;
+    try { localStorage.setItem(cacheKey, JSON.stringify({ en: e, cn: c })); } catch { /* ignore */ }
+  };
 
   useEffect(() => () => { window.clearTimeout(enTimer.current); window.clearTimeout(cnTimer.current); }, []);
 
@@ -122,29 +135,47 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
     window.clearTimeout(enTimer.current);
     window.clearTimeout(cnTimer.current);
     let alive = true;
+    const cached = readCache(cacheKey);
     (async () => {
       try {
         const r = await api<{ prompt: string }>(compileUrl);
         if (!alive || editing.current) return;
+        if (cached && cached.en) {
+          setEn(cached.en);
+          setCn(cached.cn || '');
+          onPromptChange(cached.en);
+          setSaveState('saved');
+          return;
+        }
         const text = r.prompt || actionText;
         setEn(text);
         onPromptChange(text);
+        setSaveState('idle');
         void enToCn(text);
       } catch {
         if (alive) {
-          setEn(actionText);
-          onPromptChange(actionText);
-          void enToCn(actionText);
+          const text = cached?.en || actionText;
+          setEn(text);
+          if (cached?.cn) setCn(cached.cn);
+          onPromptChange(text);
+          if (!cached) void enToCn(text);
         }
       }
     })();
     return () => { alive = false; };
   }, [compileUrl, shotId, api]);
 
+  // Persist in-progress draft to localStorage when either side changes
+  useEffect(() => {
+    if (!shotId) return;
+    if (en || cn) writeCache(en, cn);
+  }, [en, cn, shotId, cacheKey]);
+
   const onEnChange = (v: string) => {
     editing.current = 'en';
     setEn(v);
     onPromptChange(v);
+    setSaveState('dirty');
     window.clearTimeout(enTimer.current);
     enTimer.current = window.setTimeout(() => { void enToCn(v); }, 1200);
   };
@@ -152,14 +183,52 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   const onCnChange = (v: string) => {
     editing.current = 'cn';
     setCn(v);
+    setSaveState('dirty');
     window.clearTimeout(cnTimer.current);
     cnTimer.current = window.setTimeout(() => { void cnToEn(v); }, 900);
   };
 
   const onBlur = () => {
+    // Flush pending debounced translation on blur instead of dropping it
     window.clearTimeout(enTimer.current);
     window.clearTimeout(cnTimer.current);
+    if (editing.current === 'cn' && cn.trim() && cn !== lastCnRef.current) {
+      void cnToEn(cn);
+    } else if (editing.current === 'en' && en.trim() && en !== lastEnRef.current) {
+      void enToCn(en);
+    }
     editing.current = null;
+  };
+
+  const handleSaveToShot = async () => {
+    setSaveState('saving');
+    try {
+      // Flush any pending CN->EN sync before saving so we persist the latest text
+      let latestEn = en;
+      if (editing.current === 'cn' && cn.trim() && cn !== lastCnRef.current) {
+        window.clearTimeout(cnTimer.current);
+        editing.current = null;
+        const r = await api<{ english?: string }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: cn, direction: 'cn2en' }) }).catch(() => ({ english: '' }));
+        if (r.english) { latestEn = r.english; setEn(r.english); onPromptChange(r.english); }
+      }
+      editing.current = null;
+      if (onSaveToShot) await onSaveToShot(latestEn, cn);
+      writeCache(latestEn, cn);
+      setSaveState('saved');
+    } catch { setSaveState('dirty'); }
+  };
+
+  const resetToCompiled = async () => {
+    window.clearTimeout(enTimer.current);
+    window.clearTimeout(cnTimer.current);
+    if (cacheKey) { try { localStorage.removeItem(cacheKey); } catch { /* ignore */ } }
+    editing.current = null;
+    const r = await api<{ prompt: string }>(compileUrl).catch(() => ({ prompt: actionText }));
+    const text = r.prompt || actionText;
+    setEn(text);
+    onPromptChange(text);
+    setSaveState('idle');
+    void enToCn(text);
   };
 
   const manualBrowserDownload = async () => {
@@ -195,12 +264,19 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
         <textarea aria-label="生成中文提示词" rows={en.includes('subject_definitions:') ? 6 : 2} value={cn}
           onChange={e => onCnChange(e.target.value)} onBlur={onBlur} />
       </label>
-      {(engineLabel || browserOffer) && <div className="hint" style={{ marginTop: -2, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+      {(engineLabel || browserOffer || onSaveToShot) && <div className="hint" style={{ marginTop: -2, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
         {engineLabel && <span style={{ color: 'var(--accent, #7c6cff)' }}>翻译来源：{engineLabel}</span>}
         {dlProgress !== null && dlProgress < 100 && <span>正在下载浏览器本地翻译语言包… {dlProgress}%</span>}
         {browserOffer && dlProgress === null && <button type="button" style={{ fontSize: 'calc(12px * var(--font-scale))' }} onClick={() => void manualBrowserDownload()}>
           {browserOffer === 'available' ? '🌐 使用浏览器本地翻译' : '⬇ 下载/启用浏览器本地翻译语言包（免费离线）'}
         </button>}
+        <div className="row" style={{ gap: 8, marginLeft: browserOffer || dlProgress !== null ? 'auto' : 0 }}>
+          <span style={{ color: saveState === 'dirty' ? '#f0a63c' : '#3ed9c5', fontSize: 'calc(12px * var(--font-scale))' }}>
+            {saveState === 'dirty' ? '● 有未保存修改（会自动暂存在本机）' : saveState === 'saved' ? '✓ 已保存（切换镜头不丢失）' : saveState === 'saving' ? '保存中…' : ''}
+          </span>
+          {onSaveToShot && <button type="button" className="primary" style={{ padding: '4px 12px', fontSize: 'calc(12px * var(--font-scale))' }} disabled={saveState === 'saving'} onClick={() => void handleSaveToShot()}>💾 保存提示词到镜头</button>}
+          <button type="button" style={{ padding: '4px 10px', fontSize: 'calc(12px * var(--font-scale))' }} title="清除本机暂存并重新拉取后端默认编译提示词" onClick={() => void resetToCompiled()}>↺ 恢复默认编译</button>
+        </div>
       </div>}
     </>
   );

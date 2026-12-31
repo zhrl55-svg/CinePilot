@@ -7,7 +7,7 @@ import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
 import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
-import { ShotReferencePanel } from './ShotReferencePanel';
+import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
 import { translateWithBrowser } from './browserTranslate';
 
 function englishTraits(a: Character | Scene): string[] {
@@ -58,6 +58,17 @@ export function App({
   const [shots, setShots] = useState<Shot[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
+  const [refDropShotId, setRefDropShotId] = useState<string | null>(null);
+
+  const moveRefsToShot = useCallback(async (fromShotId: string, refIds: string[], toShotId: string) => {
+    if (!project || fromShotId === toShotId || !refIds.length) return;
+    await api(`/shots/${fromShotId}/reference-images/move`, {
+      method: 'POST', body: JSON.stringify({ ref_ids: refIds, target_shot_id: toShotId, mode: 'move' }),
+    });
+    await refreshShots(project.id);
+    setNotice(`已将 ${refIds.length} 张参考图移动到新镜头`);
+    window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: toShotId } }));
+  }, [api, project]);
   const [previewRefs, setPreviewRefs] = useState<{ shotId: string; items: ShotReferenceImage[]; thumbs: Record<string, string> } | null>(null);
   type ShotMediaItem = { shot_id: string; status: 'ready' | 'stale' | 'missing'; video: { download_url: string; filename: string; source: string } | null };
   const [shotMedia, setShotMedia] = useState<Record<string, ShotMediaItem>>({});
@@ -715,7 +726,27 @@ export function App({
       {page === 'storyboard' && <div className="workspace">
         <section className="panel shotList">
           <div className="row space"><h2>镜头列表</h2><span className="hint">({shots.length})</span></div>
-          {shots.length === 0 ? <p className="hint">暂无镜头，点击下方按钮添加。</p> : shots.map((s, i) => <button className={'shotItem ' + (selected === s.id ? 'on' : '')} key={s.id} onClick={() => setSelected(s.id)}>
+          {shots.length === 0 ? <p className="hint">暂无镜头，点击下方按钮添加。</p> : shots.map((s, i) => <button
+            className={'shotItem ' + (selected === s.id ? 'on' : '')} key={s.id}
+            onClick={() => setSelected(s.id)}
+            onDragOver={e => {
+              if (getActiveRefDrag() || e.dataTransfer.types.includes(REF_DRAG_MIME)) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                setRefDropShotId(s.id);
+              }
+            }}
+            onDragLeave={() => setRefDropShotId(prev => (prev === s.id ? null : prev))}
+            onDrop={e => {
+              e.preventDefault();
+              setRefDropShotId(null);
+              const drag = getActiveRefDrag() || (() => { try { return JSON.parse(e.dataTransfer.getData(REF_DRAG_MIME)); } catch { return null; } })();
+              if (drag && drag.fromShotId && drag.fromShotId !== s.id && drag.refIds?.length) {
+                void moveRefsToShot(drag.fromShotId, drag.refIds, s.id);
+              }
+            }}
+            style={refDropShotId === s.id ? { outline: '2px dashed #38a8ff', background: 'rgba(56, 168, 255, 0.18)' } : undefined}
+            title="把参考图拖到此处即可移入该镜头">
             <span className="miniThumb" title={refCounts[s.id] ? `${refCounts[s.id]} 张参考图` : '暂无参考图'}>{refCounts[s.id] ? `🖼${refCounts[s.id]}` : '✦'}</span>
             <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{s.action.slice(0, 17)}</small></span>
             <small>{s.duration_ms / 1000}s</small>
@@ -768,7 +799,15 @@ export function App({
           <div className="filmstrip">{shots.map((s, i) => {
             const thumb = s.id === current?.id && previewRefs?.shotId === s.id ? previewRefs.items.find(it => previewRefs.thumbs[it.id]) : undefined;
             const url = thumb && previewRefs ? previewRefs.thumbs[thumb.id] : '';
-            return <button key={s.id} className={'frame ' + (selected === s.id ? 'on' : '')} onClick={() => setSelected(s.id)}>
+            return <button key={s.id} className={'frame ' + (selected === s.id ? 'on' : '')} onClick={() => setSelected(s.id)}
+              onDragOver={e => { if (getActiveRefDrag() || e.dataTransfer.types.includes(REF_DRAG_MIME)) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; } }}
+              onDrop={e => {
+                const drag = getActiveRefDrag() || (() => { try { return JSON.parse(e.dataTransfer.getData(REF_DRAG_MIME)); } catch { return null; } })();
+                if (drag && drag.fromShotId && drag.fromShotId !== s.id && drag.refIds?.length) {
+                  e.preventDefault();
+                  void moveRefsToShot(drag.fromShotId, drag.refIds, s.id);
+                }
+              }}>
               {url ? <img src={url} alt="" style={{ width: '100%', height: 36, objectFit: 'cover', borderRadius: 4, display: 'block' }} /> : <span>✦　✧</span>}
               <small>S{String(i + 1).padStart(3, '0')} · {s.duration_ms / 1000}s</small>
             </button>;
@@ -780,7 +819,8 @@ export function App({
             <button disabled={!current || busy} onClick={deleteShot}>删除</button>
           </div>
           {current && <ShotReferencePanel key={current.id} api={api} apiBase={apiBase} getAuthToken={getAuthToken} shot={current} disabled={busy}
-            onNotice={setNotice} confirmFn={confirmFn}
+            shots={shots} onNotice={setNotice} confirmFn={confirmFn}
+            onMoveToShot={async (refIds, targetShotId) => { await moveRefsToShot(current.id, refIds, targetShotId); }}
             onChanged={items => setRefCounts(old => (old[current.id] === items.length ? old : { ...old, [current.id]: items.length }))}
             onThumbsChange={(thumbs, items) => setPreviewRefs(old => (old?.shotId === current.id && old.items === items && old.thumbs === thumbs) ? old : { shotId: current.id, items, thumbs })} />}
           {current && <div className="panel insetBox" style={{ marginTop: 14 }}>

@@ -150,3 +150,32 @@ def test_prompt_translate_endpoint_offline(client):
     assert r.status_code == 200
     body = r.json()
     assert body["used_llm"] is False and "grassland" in body["english"].lower()
+
+
+def test_move_reference_images_between_shots(client):
+
+    def png_bytes():
+        # Minimal valid PNG signature + IHDR chunk + IEND (sniff_image_mime only checks signature)
+        return b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+    p = client.post("/api/v1/projects", json={"name": "参考图移动测试", "aspect_ratio": "16:9"}).json()
+    s1 = client.post(f"/api/v1/projects/{p['id']}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "第一镜"}).json()
+    s2 = client.post(f"/api/v1/projects/{p['id']}/shots", json={"order_index": 1, "start_ms": 3000, "duration_ms": 3000, "action": "第二镜"}).json()
+    r1 = client.post(f"/api/v1/shots/{s1['id']}/reference-images?filename=a.png&role=first_frame", content=png_bytes(), headers={"Content-Type": "image/png"})
+    r2 = client.post(f"/api/v1/shots/{s1['id']}/reference-images?filename=b.png&role=reference", content=png_bytes(), headers={"Content-Type": "image/png"})
+    assert r1.status_code == 201 and r2.status_code == 201
+    id1, id2 = r1.json()["id"], r2.json()["id"]
+    # Move both to s2
+    mv = client.post(f"/api/v1/shots/{s1['id']}/reference-images/move", json={"ref_ids": [id1, id2], "target_shot_id": s2["id"], "mode": "move"})
+    assert mv.status_code == 200, mv.text
+    body = mv.json()
+    assert len(body["items"]) == 0 and len(body["target_items"]) == 2
+    # Check files exist on disk for target items
+    for t in body["target_items"]:
+        f = client.get(f"/api/v1/reference-images/{t['id']}/file")
+        assert f.status_code == 200
+    # Same-shot move is a no-op list return or rejects; cross-project must fail
+    p2 = client.post("/api/v1/projects", json={"name": "另一个项目"}).json()
+    s3 = client.post(f"/api/v1/projects/{p2['id']}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "别的项目镜头"}).json()
+    cross = client.post(f"/api/v1/shots/{s2['id']}/reference-images/move", json={"ref_ids": [id1], "target_shot_id": s3["id"]})
+    assert cross.status_code == 422
