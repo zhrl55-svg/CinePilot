@@ -503,10 +503,17 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       <div className="row space"><h2>本地生成记录（自动每 4 秒刷新状态）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>
       {jobs.length === 0 ? <p className="hint">暂无本地生成记录。</p> : jobs.map(j => <div key={j.id} className="assetCard" style={{ marginBottom: 10 }}>
         <div className="row space">
-          <strong>{j.compiled_prompt_text.slice(0, 60)}</strong>
+          <strong>{(() => {
+            const idx = shots.findIndex(s => s.id === j.shot_id);
+            return `${idx >= 0 ? 'S' + String(idx + 1).padStart(3, '0') : '镜头 ' + j.shot_id.slice(0, 6)} · ${idx >= 0 ? shots[idx].action.slice(0, 36) : j.compiled_prompt_text.slice(0, 50)}`;
+          })()}</strong>
           <span className="tag">{{ succeeded: '已完成', failed: '失败', running: '运行中', queued: '排队中', cancelled: '已取消' }[j.status] || j.status}</span>
         </div>
         <div className="hint">任务 ID：{j.id.slice(0, 8)} · PromptID：{j.prompt_id?.slice(0, 8) || '未提交'} · 镜头 {j.shot_id.slice(0, 8)}</div>
+        <details style={{ marginTop: 4 }}>
+          <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
+          <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
+        </details>
         {j.error_message && <div style={{ color: '#e05252', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
         {['queued', 'running'].includes(j.status) && <div className="row" style={{ marginTop: 8 }}><button onClick={() => void cancelJob(j.id)}>取消任务</button></div>}
         {j.result_files.length > 0 && <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>

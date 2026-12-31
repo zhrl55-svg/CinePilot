@@ -355,10 +355,18 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       <div className="row space"><h2>② 本地 tela 生成记录（每 4 秒自动刷新进度）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>
       {jobs.length === 0 ? <p className="hint">暂无本地 tela 生成记录。</p> : jobs.map(j => <div key={j.id} className="assetCard" style={{ marginBottom: 10 }}>
         <div className="row space">
-          <strong>{({ ref2va: '参考图生视频 (Ref2VA)', fl2va: '首尾帧锁定 (FL2VA)', t2va: '文生视频 (T2VA)' } as Record<string, string>)[j.mode] || j.mode} · {j.compiled_prompt_text.split('\n').filter(Boolean).slice(-3).join(' ').slice(0, 50) || j.compiled_prompt_text.slice(0, 50)}</strong>
+          <strong>{(() => {
+            const idx = shots.findIndex(s => s.id === j.shot_id);
+            const sc = idx >= 0 ? shots[idx] : undefined;
+            return `${idx >= 0 ? 'S' + String(idx + 1).padStart(3, '0') : '镜头 ' + j.shot_id.slice(0, 6)} · ${sc ? sc.action.slice(0, 36) : j.compiled_prompt_text.slice(0, 36)}`;
+          })()}</strong>
           <span className="tag">{STATUS_TEXT[j.status] || j.status}{['queued', 'running'].includes(j.status) ? ` ${j.progress}%` : ''}</span>
         </div>
-        <div className="hint">任务 ID：{j.id.slice(0, 8)} · 远端 ID：{j.remote_video_id?.slice(0, 18) || '未提交'} · 镜头 {j.shot_id.slice(0, 8)}</div>
+        <div className="hint">{({ ref2va: '参考图模式 Ref2VA', fl2va: '首尾帧模式 FL2VA', t2va: '文生视频 T2VA' } as Record<string, string>)[j.mode] || j.mode} · {j.created_at ? new Date(j.created_at).toLocaleString() : ''} · 任务 {j.id.slice(0, 8)} · 远端 {j.remote_video_id?.slice(0, 14) || '未提交'}</div>
+        <details style={{ marginTop: 4 }}>
+          <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
+          <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
+        </details>
         {j.error_message && <div style={{ color: j.status === 'cancelled' ? '#ffd08a' : '#ff9b9b', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
         {['queued', 'running'].includes(j.status) && <div className="row" style={{ marginTop: 8 }}><button onClick={() => void cancelJob(j.id)}>取消跟踪</button></div>}
         {j.result_files.length > 0 && <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
