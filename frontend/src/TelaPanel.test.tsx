@@ -112,3 +112,33 @@ describe('TelaPanel', () => {
     expect(ov.refs).toEqual(['D:/pics/a.png', 'D:/pics/b.png']);
   });
 });
+
+describe('TelaPanel size dropdown and compact prompt area', () => {
+  it('offers 9:16 resolution options and reveals custom input when clicking 自定义尺寸', async () => {
+    localStorage.clear();
+    mockFetch({
+      'GET /tela/status': { online: false, base_url: 'http://127.0.0.1:8765', message: '离线' },
+      'GET /tela/jobs': { items: [] },
+      'GET /gpu/status': { tela: { online: false }, comfyui: { online: false } },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /shots/s1/compiled-prompt': { prompt: 'subject_definitions:\n<Subject 1>: cat', plain_english: 'cat', cn: '猫', has_visual_en: true },
+      'POST /prompts/translate': { chinese: '猫', english: 'cat', used_llm: true },
+    });
+    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    const sel = await screen.findByLabelText('画面尺寸档位') as HTMLSelectElement;
+    const vals = Array.from(sel.options).map(o => o.value);
+    expect(vals).toContain('352x640');
+    expect(vals).toContain('704x1280');
+    expect(vals).toContain('736x1312');
+    expect(vals).toContain('1088x1920');
+    expect(screen.queryByLabelText('自定义尺寸')).toBeNull();
+    fireEvent.change(sel, { target: { value: '__custom' } });
+    const ci = screen.getByLabelText('自定义尺寸') as HTMLInputElement;
+    expect(ci).toBeInTheDocument();
+    // Select remains '__custom' and input is editable
+    expect(sel.value).toBe('__custom');
+    fireEvent.change(ci, { target: { value: '832x1472' } });
+    expect(ci.value).toBe('832x1472');
+    expect(localStorage.getItem('cinepilot_tela_size')).toBe('832x1472');
+  });
+});

@@ -256,12 +256,12 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
         {en.includes('subject_definitions:')
           ? '英文提示词（后端自动编译的镜头英文视觉提示 + 角色/场景卡英文设定，可直接修改）'
           : '英文提示词（后端自动编译的镜头英文视觉提示与角色/场景卡英文设定，可直接修改）'}
-        <textarea aria-label="生成英文提示词" rows={en.includes('subject_definitions:') ? 6 : 4} value={en}
+        <textarea aria-label="生成英文提示词" rows={en.includes('subject_definitions:') ? 10 : 5} value={en}
           onChange={e => onEnChange(e.target.value)} onBlur={onBlur} />
       </label>
       <label className="field" style={{ marginBottom: 6 }}>
         中文提示词（上方英文的中文翻译{buysLabel(busyDir)}；修改中文也会同步翻译回上方英文）
-        <textarea aria-label="生成中文提示词" rows={en.includes('subject_definitions:') ? 6 : 2} value={cn}
+        <textarea aria-label="生成中文提示词" rows={en.includes('subject_definitions:') ? 8 : 4} value={cn}
           onChange={e => onCnChange(e.target.value)} onBlur={onBlur} />
       </label>
       {(engineLabel || browserOffer || onSaveToShot) && <div className="hint" style={{ marginTop: -2, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

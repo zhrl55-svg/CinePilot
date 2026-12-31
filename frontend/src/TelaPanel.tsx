@@ -25,6 +25,14 @@ const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
 
+function SizeHint({ value }: { value: string }) {
+  const m = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/.exec(value || '');
+  if (!m) return <small style={{ color: '#f0a63c', fontSize: 11 }}>格式应为 宽×高，例如 832x1472</small>;
+  const w = Number(m[1]), h = Number(m[2]);
+  if (w % 32 || h % 32 || w < 256 || h < 256) return <small style={{ color: '#f0a63c', fontSize: 11 }}>宽高须为 32 的倍数且 ≥256（当前 {w}×{h}）</small>;
+  return <small style={{ color: '#3ed9c5', fontSize: 11 }}>✓ 有效尺寸 {w}×{h}（{((w * h) / 1e6).toFixed(2)} MP）</small>;
+}
+
 function gcd(a: number, b: number): number { return b ? gcd(b, a % b) : a; }
 
 function paramsSummary(j: TelaJob): string {
@@ -54,14 +62,47 @@ function paramsSummary(j: TelaJob): string {
   return parts.length ? parts.join(' · ') : '默认生成参数';
 }
 
-const SIZE_OPTIONS = [
-  { value: '640x352', label: '640×352 · 快速试跑档（约 40 秒，推荐先测）' },
-  { value: '736x416', label: '736×416 · 横屏轻量档' },
-  { value: '960x544', label: '960×544 · 横屏均衡档（16:9，32 的倍数）' },
-  { value: '1280x704', label: '1280×704 · 横屏高清档（16:9，32 的倍数）' },
-  { value: '1312x736', label: '1312×736 · 横屏原生高质档（约 105 秒）' },
-  { value: '736x1312', label: '736×1312 · 竖屏 9:16 原生高质档' },
+const SIZE_GROUPS: { label: string; options: { value: string; label: string }[] }[] = [
+  {
+    label: '横屏 16:9（宽 × 高，32 的倍数）',
+    options: [
+      { value: '640x352', label: '640×352 · 横屏极速试跑档（约 40 秒，最快验证）' },
+      { value: '736x416', label: '736×416 · 横屏轻量档' },
+      { value: '864x480', label: '864×480 · 横屏流畅档' },
+      { value: '960x544', label: '960×544 · 横屏均衡档' },
+      { value: '1024x576', label: '1024×576 · 横屏高清入门档' },
+      { value: '1280x704', label: '1280×704 · 横屏高清推荐档' },
+      { value: '1312x736', label: '1312×736 · 横屏原生高质档（约 105 秒）' },
+      { value: '1344x768', label: '1344×768 · 横屏高质增强档' },
+      { value: '1536x864', label: '1536×864 · 横屏准 2K 档（显存占用高）' },
+      { value: '1920x1088', label: '1920×1088 · 横屏 1080P 档（显存占用高）' },
+    ],
+  },
+  {
+    label: '竖屏 9:16（宽 × 高，32 的倍数）',
+    options: [
+      { value: '352x640', label: '352×640 · 竖屏极速试跑档（约 40 秒，最快验证）' },
+      { value: '384x704', label: '384×704 · 竖屏超轻量档' },
+      { value: '448x768', label: '448×768 · 竖屏轻量档' },
+      { value: '544x960', label: '544×960 · 竖屏流畅档' },
+      { value: '576x1024', label: '576×1024 · 竖屏高清入门档' },
+      { value: '640x1152', label: '640×1152 · 竖屏均衡档' },
+      { value: '704x1248', label: '704×1248 · 竖屏高清推荐档' },
+      { value: '704x1280', label: '704×1280 · 竖屏高清整倍数档' },
+      { value: '736x1312', label: '736×1312 · 竖屏原生高质档（官方原生，约 105 秒）' },
+      { value: '768x1344', label: '768×1344 · 竖屏高质增强档' },
+      { value: '864x1536', label: '864×1536 · 竖屏准 2K 档（显存占用高）' },
+      { value: '1088x1920', label: '1088×1920 · 竖屏 1080P 档（显存占用高）' },
+    ],
+  },
+  {
+    label: '方屏 1:1',
+    options: [
+      { value: '1024x1024', label: '1024×1024 · 方屏原生标准档（1:1）' },
+    ],
+  },
 ];
+const SIZE_OPTIONS = SIZE_GROUPS.flatMap(g => g.options);
 
 export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   api: ApiFn; project: Project | null; shots: Shot[];
@@ -78,6 +119,12 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [useTemplate, setUseTemplate] = useState(true);
   const [refsText, setRefsText] = useState('');
   const [overrideSize, setOverrideSize] = useState(() => { try { return localStorage.getItem('cinepilot_tela_size') || ''; } catch { return ''; } });
+  const [customSizeMode, setCustomSizeMode] = useState(() => {
+    try {
+      const v = localStorage.getItem('cinepilot_tela_size') || '';
+      return Boolean(v && !SIZE_OPTIONS.some(o => o.value === v));
+    } catch { return false; }
+  });
   useEffect(() => { try { localStorage.setItem('cinepilot_tela_size', overrideSize); } catch { /* ignore */ } }, [overrideSize]);
   const [overrideFrames, setOverrideFrames] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
@@ -251,43 +298,32 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const gpuConfirm = useGpuConfirm('cinepilot_tela_skip_gpu_confirm');
   const isTestMode = Boolean(import.meta.env?.MODE === 'test');
 
-  return <div>
+  return <div className="telaCompactPage">
     {gpuConfirm.modal}
     <GpuStatusBar api={api} onNotice={onNotice} />
     {gpuConfirm.skipped && <div className="hint" style={{ marginBottom: 8 }}>已开启「提交本地视频不再提醒」<button type="button" style={{ marginLeft: 8 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></div>}
-    <div className="panel" style={{ marginBottom: 14 }}>
-      <div className="row space">
-        <div>
-          <h2 style={{ marginBottom: 6 }}>🎞️ 本地 tela · MiniMax-H3 服务状态</h2>
-          <div className="hint">sfumato-ai/tela 0.5.26 + MiniMax-H3 INT4 + AnyFlow2 4 步 LoRA。默认地址 127.0.0.1:8765；按需启动、无窗口、首个任务才懒加载权重，闲置 15 分钟自动卸载显存。</div>
+    <div className="panel telaStatusCompact" style={{ marginBottom: 10, padding: '10px 12px' }}>
+      <div className="row space" style={{ gap: 10, flexWrap: 'wrap' }}>
+        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+          <strong style={{ fontSize: 15 }}>🎞️ 本地 tela · MiniMax-H3</strong>
+          <span className="tag" style={{ background: status?.online ? '#1f6e4a' : '#6e3a3a', margin: 0 }}>{status?.online ? '● 在线' : '○ 离线'}</span>
+          {status?.online && status.source === 'cinepilot_managed' && <span className="tag" style={{ background: '#245a8a', margin: 0 }}>CinePilot 后台进程 (PID {status.managed_pid})</span>}
+          {status?.online && <span className="tag" style={{ margin: 0 }}>{status.vram_loaded ? `权重已加载（显存剩 ${status.vram_free_mb ?? '?'} MB）` : '权重未加载（懒加载）'}</span>}
+          {status?.online && <span className="hint">队列 {status.jobs_in_progress ?? 0}/{status.jobs_queued ?? 0}</span>}
         </div>
-        <div className="row">
-          {status?.online && <span className="tag" style={{ background: status.source === 'cinepilot_managed' ? '#245a8a' : '#3b5e37' }}>
-            {status.source === 'cinepilot_managed' ? `CinePilot 后台进程 (PID ${status.managed_pid})` : '外部已运行的 tela 服务'}
-          </span>}
-          <span className="tag" style={{ background: status?.online ? '#1f6e4a' : '#6e3a3a' }}>{status?.online ? '● 在线' : '○ 离线'}</span>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <input style={{ maxWidth: 220, padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
+          <button style={{ padding: '5px 10px' }} onClick={() => void refreshAll()}>刷新</button>
+          {!status?.online && <button className="primary" style={{ padding: '5px 10px' }} disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
+          {status?.online && status.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
+          {status?.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} onClick={() => void toggleLogs()}>{showLogs ? '收起日志' : '日志'}</button>}
         </div>
       </div>
-      <div className="row" style={{ marginTop: 10 }}>
-        <input style={{ maxWidth: 300 }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
-        <button onClick={() => void refreshAll()}>刷新状态 / 健康检查</button>
-        {!status?.online && <button className="primary" disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
-        {status?.online && status.source === 'cinepilot_managed' && <button disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
-        {status?.source === 'cinepilot_managed' && <button onClick={() => void toggleLogs()}>{showLogs ? '收起后台日志' : '查看后台日志'}</button>}
-      </div>
-      {status?.online && <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-        <span className="tag">v{status.version || '?'}</span>
-        <span className="tag">GPU：{status.gpu || '未知'}</span>
-        <span className="tag" style={{ background: status.vram_loaded ? '#245a8a' : '#3b5e37' }}>{status.vram_loaded ? `权重已加载（显存剩 ${status.vram_free_mb ?? '?'} MB）` : '权重未加载（懒加载）'}</span>
-        <span className="tag">队列 进行中 {status.jobs_in_progress ?? 0} / 排队 {status.jobs_queued ?? 0}</span>
-        <span className="tag">已生成 {status.renders ?? 0}</span>
-        {status.models && status.models.length > 0 && <span className="hint">可用底模：{status.models.join('、')}</span>}
-      </div>}
-      {status && !status.online && <p className="hint" style={{ color: '#e0a43a', marginTop: 8 }}>{status.message}</p>}
-      {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#d64545', marginTop: 6 }}>
-        诊断：tela.exe {status.paths.tela_exe_found ? '已找到' : '未找到'}（{status.paths.tela_exe || '请设置 TELA_EXE_PATH'}）；模型目录 {status.paths.models_dir_found ? '正常' : '不存在'}（{status.paths.models_dir}）
+      {status && !status.online && <p className="hint" style={{ color: '#e0a43a', margin: '6px 0 0' }}>{status.message}</p>}
+      {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#d64545', margin: '6px 0 0' }}>
+        诊断：tela.exe {status.paths.tela_exe_found ? '已找到' : '未找到'}；模型目录 {status.paths.models_dir_found ? '正常' : '不存在'}
       </p>}
-      {showLogs && <pre className="logBox">{logs.join('\n') || '暂无后台日志'}</pre>}
+      {showLogs && <pre className="logBox" style={{ marginTop: 8 }}>{logs.join('\n') || '暂无后台日志'}</pre>}
     </div>
 
     <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
@@ -322,7 +358,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         />
         <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
           <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />
-          用 MiniMax-H3 官方六段式模板编译（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；手动改写提示词时仍以你的文本为准）
+          用 H3 六段式模板编译（手动改写后以你的文本为准）
         </label>
 
         {(mode === 'auto' || mode === 'fl2va') && shotRefsMode && <div className="hint" style={{ marginBottom: 8, color: '#a99bff' }}>📌 {shotRefsMode}</div>}
@@ -336,15 +372,24 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
         <div className="grid two">
           <label className="field">画面尺寸（选择即生效，直接决定提交的分辨率）
-            <select aria-label="画面尺寸档位" value={SIZE_OPTIONS.some(o => o.value === overrideSize) ? overrideSize : (overrideSize ? '__custom' : '')} onChange={e => {
+            <select aria-label="画面尺寸档位" value={customSizeMode ? '__custom' : overrideSize} onChange={e => {
               const v = e.target.value;
-              setOverrideSize(v === '__custom' ? (overrideSize || '640x352') : v);
+              if (v === '__custom') {
+                setCustomSizeMode(true);
+                if (!overrideSize) setOverrideSize('736x1312');
+              } else {
+                setCustomSizeMode(false);
+                setOverrideSize(v);
+              }
             }}>
               <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
-              {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              {SIZE_GROUPS.map(g => <optgroup key={g.label} label={g.label}>
+                {g.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </optgroup>)}
               <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
             </select>
-            {overrideSize && !SIZE_OPTIONS.some(o => o.value === overrideSize) && <input aria-label="自定义尺寸" style={{ marginTop: 6 }} value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 640x352（32 的倍数）" />}
+            {customSizeMode && <input aria-label="自定义尺寸" style={{ marginTop: 4 }} value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 832x1472（32 的倍数）" />}
+            {customSizeMode && overrideSize && <SizeHint value={overrideSize} />}
           </label>
           <label className="field">覆盖帧数（留空按镜头时长换算 17k+5 @24fps；实测下限 73 帧）
             <input type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="如 73 / 124" />
@@ -360,7 +405,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </label>
         </div>
 
-        <div className="row" style={{ marginTop: 6 }}>
+        <div className="row" style={{ marginTop: 8, marginBottom: 2 }}>
           <button className="primary" disabled={busy} onClick={() => void submit()}>{busy ? '提交中…' : '▶ 提交到 tela 生成（本地）'}</button>
           {status?.online === false && <span className="hint">服务离线时提交会自动后台拉起 tela serve</span>}
         </div>
