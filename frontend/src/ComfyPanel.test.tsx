@@ -114,3 +114,22 @@ describe('ComfyPanel', () => {
     expect(managed.pid).toBe(4321);
   });
 });
+
+describe('ComfyPanel resolution dropdown', () => {
+  it('offers combined landscape/portrait resolution options and persists choice', async () => {
+    localStorage.clear();
+    mockFetch({
+      'GET /comfyui/status': { online: true, base_url: 'http://127.0.0.1:8188', message: '在线' },
+      'GET /comfyui/templates': { items: [] },
+      'GET /comfyui/jobs': { items: [] },
+    });
+    render(<ComfyPanel api={createApi()} project={{ id: 'p1', name: '测试', aspect_ratio: '16:9' } as never} shots={[{ id: 's1', action: '奔跑', duration_ms: 3000 } as never]} confirmFn={() => true} onNotice={() => {}} />);
+    const sel = await screen.findByLabelText('画面尺寸档位') as HTMLSelectElement;
+    const values = Array.from(sel.options).map(o => o.value);
+    expect(values).toContain('1280x704');
+    expect(values).toContain('704x1280');
+    expect(screen.queryByText(/覆盖宽度/)).toBeNull();
+    fireEvent.change(sel, { target: { value: '704x1280' } });
+    expect(localStorage.getItem('cinepilot_comfy_size')).toBe('704x1280');
+  });
+});

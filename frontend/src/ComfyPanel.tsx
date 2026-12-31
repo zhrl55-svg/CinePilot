@@ -51,8 +51,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [showMapping, setShowMapping] = useState(false);
   const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
   const [selectedShotId, setSelectedShotId] = useState('');
-  const [overrideWidth, setOverrideWidth] = useState('');
-  const [overrideHeight, setOverrideHeight] = useState('');
+  const [overrideSize, setOverrideSize] = useState(() => localStorage.getItem('cinepilot_comfy_size') || '');
   const [overrideLength, setOverrideLength] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
   const [overridePrompt, setOverridePrompt] = useState('');
@@ -291,8 +290,10 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const buildOverrides = () => {
     const o: Record<string, unknown> = {};
-    if (overrideWidth.trim()) o.width = Number(overrideWidth);
-    if (overrideHeight.trim()) o.height = Number(overrideHeight);
+    if (overrideSize.trim() && overrideSize.includes('x')) {
+      const [w, h] = overrideSize.split('x').map(Number);
+      if (w > 0 && h > 0) { o.width = w; o.height = h; }
+    }
     if (overrideLength.trim()) o.length = Number(overrideLength);
     if (overrideSeed.trim()) o.seed = Number(overrideSeed);
     if (uploadedImageRef && (effectiveMapping.input_image || mappingDraft.input_image)) o.input_image = uploadedImageRef;
@@ -513,8 +514,28 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
             onPromptChange={setOverridePrompt}
           />
         <div className="grid two" style={{ marginTop: 10 }}>
-          <label className="field">覆盖宽度（留空按镜头/模板默认）<input type="number" value={overrideWidth} onChange={e => setOverrideWidth(e.target.value)} placeholder="如 1344 或 768" /></label>
-          <label className="field">覆盖高度（留空自动按画幅）<input type="number" value={overrideHeight} onChange={e => setOverrideHeight(e.target.value)} placeholder="如 768 或 1344" /></label>
+          <label className="field" style={{ gridColumn: '1 / -1' }}>画面尺寸（分辨率档位，选择即生效并记忆保存）
+            <select aria-label="画面尺寸档位" value={overrideSize} onChange={e => { setOverrideSize(e.target.value); try { localStorage.setItem('cinepilot_comfy_size', e.target.value); } catch { /* ignore */ } }}>
+              <option value="">默认按项目画幅与工作流模板（16:9 → 1280×704，9:16 → 704×1280）</option>
+              <optgroup label="横屏 16:9（宽 × 高）">
+                <option value="640x352">640×352 · 极速试跑档（16:9，最快出片）</option>
+                <option value="960x544">960×544 · 轻量快速档（16:9）</option>
+                <option value="1280x704">1280×704 · 横屏高清推荐档（16:9，32 的倍数）</option>
+                <option value="1344x768">1344×768 · 横屏原生高质档（H3 标准 16:9）</option>
+                <option value="1920x1088">1920×1088 · 横屏 1080P 超清档（显存占用较大）</option>
+              </optgroup>
+              <optgroup label="竖屏 9:16（宽 × 高）">
+                <option value="352x640">352×640 · 竖屏极速试跑档（9:16）</option>
+                <option value="544x960">544×960 · 竖屏轻量快速档（9:16）</option>
+                <option value="704x1280">704×1280 · 竖屏高清推荐档（9:16，32 的倍数）</option>
+                <option value="768x1344">768×1344 · 竖屏原生高质档（H3 标准 9:16）</option>
+                <option value="1088x1920">1088×1920 · 竖屏 1080P 超清档（显存占用较大）</option>
+              </optgroup>
+              <optgroup label="方屏 1:1">
+                <option value="1024x1024">1024×1024 · 方屏标准档（1:1）</option>
+              </optgroup>
+            </select>
+          </label>
           <label className="field">覆盖帧数 length（留空按镜头时长与帧网格自动换算）<input type="number" value={overrideLength} onChange={e => setOverrideLength(e.target.value)} placeholder={activeTpl?.model_family === 'minimax_h3' ? '17k+5，如 124' : '8n+1，如 121'} /></label>
           <label className="field">覆盖种子 seed（留空随机）<input type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="随机" /></label>
         </div>
