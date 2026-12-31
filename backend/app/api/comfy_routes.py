@@ -289,8 +289,7 @@ def patch_comfy_template(template_id: str, payload: TemplateMappingUpdate, db: S
 @router.post("/comfyui/templates/{template_id}/repair-outputs")
 def repair_template_outputs(template_id: str, db: Session = Depends(get_db)):
     """Persistently add missing latent-decode + SaveVideo output stage to a skeleton template."""
-    from app.services.comfyui import detect_cloud_risk, ensure_output_stage, has_output_node
-    from app.services.comfyui import auto_mapping, detect_slots
+    from app.services.comfyui import auto_mapping, detect_cloud_risk, detect_slots, ensure_output_stage, has_output_node
     t = db.get(ComfyWorkflowTemplate, template_id)
     if not t:
         raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
