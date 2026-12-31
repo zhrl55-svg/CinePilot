@@ -184,3 +184,6 @@
 - `GET /gpu/status`：并发返回 `{tela: {online, vram_loaded, busy, ...}, comfyui: {...}}` 两个本地引擎的运行与显存驻留状态（带 0.6s TCP 快速预检）。
 - `POST /gpu/free`（`{engine: "tela"|"comfyui"|"all"}`）：调用对应引擎自身的 `/free` 软释放显存（不杀任何进程）；若目标引擎正在执行任务返回 409 `GPU_ENGINE_BUSY`。
 - `GET /projects/{id}/shot-media`：按镜头顺序返回 `{items: [{shot_id, status: "ready"|"stale"|"missing", video: {download_url, source, filename, stale, fingerprint_known}}], ready_count, stale_count}`。提交 tela 或 ComfyUI 任务时会在任务行记录 `shot_fingerprint`（Alembic `0008`），与当前镜头提示词/时长/参考图指纹不一致时 `stale=true`。
+
+## 10. AI 编剧 / 作词接口
+- `POST /script/assist`（`{mode: "generate"|"optimize", content_type: "lyrics"|"script"|"advertisement"|"custom", idea?, existing_text?, instruction?}`）：调用当前配置的大模型生成故事/歌词（按场次与对话组织或带 `[主歌]/[副歌]` 段落标签）或按指令润色现有文本。返回 `{ok, title, text, summary, used_llm, note}`。未配置外部大模型（mock 模式）时返回明确标注的离线模板骨架，且不改动 `existing_text`；大模型调用失败时返回 `ok: false` 且不返回伪造文本。

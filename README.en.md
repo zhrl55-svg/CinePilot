@@ -21,6 +21,7 @@
 
 CinePilot is a **local-first** AI filmmaking workbench that connects **script understanding → hierarchical storyboarding → character/scene consistency → model-specific prompt compilation → local video generation → final film assembly** into a traceable, reversible, and safe workflow.
 
+- 🪄 **AI Writer & Lyricist**: Describe an idea to generate a full story script or lyrics via your LLM, or refine existing text with custom instructions. One-click handoff to storyboard generation (offline scaffold fallback with clear labeling when no LLM is set).
 - 🧠 **Smarter storyboarding**: Plug in any OpenAI-compatible LLM (Ollama, LM Studio, DeepSeek, Doubao, or your own gateway) powered by a director-grade system prompt (action beat breakdown, shot/reverse-shot, 180° rule, shot pacing). Even **without any API key**, the built-in offline planner recognizes scenes, character dialogue, and actions to produce establishing shots and shot/reverse-shot sequences.
 - 🎭 **Automatic character & scene cards**: Storyboard drafts automatically extract character looks/wardrobe and scene environment/lighting, reusing existing cards by name (never duplicating) and binding them to shots. Supports locked attributes and consistency checks.
 - 🖼️ **Per-shot reference images**: Attach one or many reference images to each shot right inside the storyboard editor. Tag them as **Reference / First Frame / Last Frame** and reorder. First and last frames are strictly honored during generation.

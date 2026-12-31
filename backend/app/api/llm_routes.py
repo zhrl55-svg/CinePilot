@@ -102,3 +102,26 @@ def test_llm_config(payload: LLMTestBody):
     except (LLMError, ApiError) as exc:
         elapsed = round(time.monotonic() - t0, 2)
         return {"ok": False, "latency_s": elapsed, "message": f"连接失败：{redact_secret(str(exc), [key])}"}
+
+
+class ScriptAssistBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: str = Field(default="generate", pattern="^(generate|optimize)$")
+    content_type: str = Field(default="script", pattern="^(lyrics|script|advertisement|custom)$")
+    idea: str = Field(default="", max_length=8000)
+    existing_text: str = Field(default="", max_length=100000)
+    instruction: str = Field(default="", max_length=4000)
+
+
+@router.post("/script/assist")
+def script_assist(payload: ScriptAssistBody):
+    """Generate a story/lyric script from an idea, or optimize existing text (LLM when configured)."""
+    from app.services.script_writer import assist_script
+    from app.settings import redact_secret
+    res = assist_script(
+        mode=payload.mode, content_type=payload.content_type,
+        idea=payload.idea, existing_text=payload.existing_text, instruction=payload.instruction,
+    )
+    from app.adapters.llm import get_effective_llm_settings as _get_eff
+    res["note"] = redact_secret(res.get("note") or "", [_get_eff().get("api_key") or ""])
+    return res

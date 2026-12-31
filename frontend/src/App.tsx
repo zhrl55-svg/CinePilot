@@ -5,6 +5,7 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
+import { ScriptWriterPanel } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel } from './ShotReferencePanel';
 
@@ -244,6 +245,27 @@ export function App({
     try {
       await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: scriptType, content: script }) });
       setNotice('剧本修订已保存到数据库（旧版本保留）');
+    } catch (e) { alertError(e); } finally { setBusy(false); }
+  };
+
+  const generateStoryboardFromText = async (text: string, type: string) => {
+    if (!project) { setNotice('请先创建或选择项目'); return; }
+    setBusy(true);
+    try {
+      await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: type, content: text }) });
+      setScriptType(type);
+      const idem = `ui-${project.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const job = await api<JobInfo>(`/projects/${project.id}/storyboard-jobs`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': idem },
+        body: JSON.stringify({ target_shot_count: targetCount, preserve_existing: true }),
+      });
+      await refreshJobs(project.id);
+      if (job.status === 'failed') setNotice(`生成失败：${job.error?.message || '未知错误'}`);
+      else {
+        setDraftJob(job);
+        setNotice(`已根据新剧本生成 ${job.result?.shots.length || 0} 个分镜草稿，确认后即可导入`);
+      }
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
@@ -608,6 +630,12 @@ export function App({
 
       {page === 'script' && <>
       <LlmSettingsPanel api={api} onNotice={setNotice} />
+      <ScriptWriterPanel
+        api={api} disabled={busy} contentType={scriptType} script={script} targetCount={targetCount}
+        onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
+        onGenerateStoryboard={generateStoryboardFromText}
+        onNotice={setNotice}
+      />
       <section className="panel scriptPanel">
         <div className="row space"><h2>✦ AI 导演 / 剧本输入</h2><span className="tag">修订持久化 + LLM 分镜生成</span></div>
         <p className="hint">剧本保存为不可变修订版本。点击「生成 AI 分镜草稿」会调用后端分镜规划任务（默认使用本地内置 Mock Provider，零费用、不联网；也可由运维配置真实 LLM）。草稿生成后先预览，确认后才会导入当前项目，失败不会覆盖原分镜。</p>
