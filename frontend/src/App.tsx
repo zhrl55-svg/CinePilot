@@ -583,7 +583,6 @@ export function App({
     <main className="main">
       <header className="topbar">
         <div>
-          <div className="breadcrumb">我的项目　›　{project?.name || '尚未选择项目'}</div>
           <div className="projectLine">
             <div className="projectAvatar">✦</div>
             <div><h1>{project?.name || 'CinePilot Studio'}</h1><span className="meta">{project ? `时长：${project.target_duration_ms / 1000}秒　画幅：${project.aspect_ratio}` : '多模型 AI 视频创作工作台'}</span></div>

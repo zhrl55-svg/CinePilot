@@ -45,11 +45,9 @@ describe('TelaPanel', () => {
     });
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByText(/未连接到 tela 服务/);
-    expect(screen.getByText('○ 离线')).toBeInTheDocument();
+    expect(screen.queryByText(/本地 tela · MiniMax-H3/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /后台启动 tela serve（无窗口）/ }));
-    await screen.findByText(/CinePilot 后台进程 \(PID 777\)/);
-    expect(screen.getByText(/权重未加载（懒加载）/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /停止后台 tela serve/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /停止后台 tela serve/ })).toBeInTheDocument();
   });
 
   it('auto-compiles prompt into editor and submits directly without preflight button', async () => {
@@ -68,7 +66,7 @@ describe('TelaPanel', () => {
     });
 
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
-    await screen.findByText('● 在线');
+    await screen.findByLabelText('画面尺寸档位');
     await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toContain('English compiled prompt'));
     expect(screen.getByLabelText('生成中文提示词')).toHaveValue('中文镜像译文');
     expect(screen.queryByRole('button', { name: /运行前预检/ })).toBeNull();
@@ -101,7 +99,7 @@ describe('TelaPanel', () => {
       'GET /tela/jobs': { items: [] },
     });
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
-    await screen.findByText('● 在线');
+    await screen.findByLabelText('画面尺寸档位');
     await userEvent.selectOptions(screen.getByLabelText('生成模式'), 'ref2va');
     fireEvent.change(screen.getByLabelText('参考图路径'), { target: { value: 'D:/pics/a.png\nD:/pics/b.png' } });
     await userEvent.click(screen.getByRole('button', { name: /提交到 tela 生成/ }));

@@ -113,7 +113,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [jobs, setJobs] = useState<TelaJob[]>([]);
   const [selectedShotId, setSelectedShotId] = useState('');
   const [mode, setMode] = useState<'auto' | 't2va' | 'fl2va' | 'ref2va'>('auto');
-  const [shotRefsMode, setShotRefsMode] = useState('');
   const [promptText, setPromptText] = useState('');
   const [promptDirty, setPromptDirty] = useState(false);
   const [useTemplate, setUseTemplate] = useState(true);
@@ -166,7 +165,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const currentShot = shots.find(s => s.id === selectedShotId);
 
-  const savePromptToShot = async (en: string, cn: string, silent = false) => {
+  const savePromptToShot = async (en: string, cn: string) => {
     if (!currentShot || !en.trim()) return;
     // Read latest version from server to satisfy optimistic-lock check
     const list = await api<Shot[]>(`/projects/${currentShot.project_id}/shots`);
@@ -174,29 +173,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     const changes: Record<string, unknown> = { director_notes: en.trim() };
     if (cn.trim()) changes.action = cn.trim();
     await api(`/shots/${fresh.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: fresh.version, changes }) });
-    if (!silent) onNotice('已保存提示词到当前镜头（英文写入英文提示词字段，中文写入镜头描述）');
   };
-
-  // Read reference roles of the currently selected shot so the panel shows what Auto will pick.
-  useEffect(() => {
-    if (!selectedShotId) { setShotRefsMode(''); return; }
-    let alive = true;
-    api<{ items: { role: string; original_name: string }[] }>(`/shots/${selectedShotId}/reference-images`)
-      .then(r => {
-        if (!alive) return;
-        const items = r.items || [];
-        const hasKey = items.some(i => i.role === 'first_frame' || i.role === 'last_frame');
-        if (mode === 'auto') {
-          if (hasKey) setShotRefsMode(`自动识别 → 首尾帧模式 FL2VA（${items.filter(i => i.role === 'first_frame').map(i => '首帧：' + i.original_name).concat(items.filter(i => i.role === 'last_frame').map(i => '尾帧：' + i.original_name)).join('、')}）`);
-          else if (items.length) setShotRefsMode(`自动识别 → 参考图模式 Ref2VA（共 ${items.length} 张参考图）`);
-          else setShotRefsMode('当前镜头未挂参考图 → 文生视频 T2VA');
-        } else {
-          setShotRefsMode('');
-        }
-      })
-      .catch(() => { if (alive) setShotRefsMode(''); });
-    return () => { alive = false; };
-  }, [selectedShotId, mode, api]);
 
   // When the shot changes, prefill the prompt box from the shot's action unless the user edited it.
   // Prefer director-notes visual prompt (English cinematic prompt from MV planner) when available.
@@ -275,7 +252,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       const enForSubmit = (document.querySelector('textarea[aria-label="生成英文提示词"]') as HTMLTextAreaElement | null)?.value || promptText;
       const cnForSubmit = (document.querySelector('textarea[aria-label="生成中文提示词"]') as HTMLTextAreaElement | null)?.value || '';
       if (enForSubmit.trim()) {
-        try { await savePromptToShot(enForSubmit.trim(), cnForSubmit.trim(), true); } catch { /* non-fatal */ }
+        try { await savePromptToShot(enForSubmit.trim(), cnForSubmit.trim()); } catch { /* non-fatal */ }
         await new Promise(r => setTimeout(r, 120));
       }
       await api('/tela/jobs', {
@@ -302,22 +279,13 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     {gpuConfirm.modal}
     <GpuStatusBar api={api} onNotice={onNotice} />
     {gpuConfirm.skipped && <div className="hint" style={{ marginBottom: 8 }}>已开启「提交本地视频不再提醒」<button type="button" style={{ marginLeft: 8 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></div>}
-    <div className="panel telaStatusCompact" style={{ marginBottom: 10, padding: '10px 12px' }}>
-      <div className="row space" style={{ gap: 10, flexWrap: 'wrap' }}>
-        <div className="row" style={{ gap: 8, alignItems: 'center' }}>
-          <strong style={{ fontSize: 15 }}>🎞️ 本地 tela · MiniMax-H3</strong>
-          <span className="tag" style={{ background: status?.online ? '#1f6e4a' : '#6e3a3a', margin: 0 }}>{status?.online ? '● 在线' : '○ 离线'}</span>
-          {status?.online && status.source === 'cinepilot_managed' && <span className="tag" style={{ background: '#245a8a', margin: 0 }}>CinePilot 后台进程 (PID {status.managed_pid})</span>}
-          {status?.online && <span className="tag" style={{ margin: 0 }}>{status.vram_loaded ? `权重已加载（显存剩 ${status.vram_free_mb ?? '?'} MB）` : '权重未加载（懒加载）'}</span>}
-          {status?.online && <span className="hint">队列 {status.jobs_in_progress ?? 0}/{status.jobs_queued ?? 0}</span>}
-        </div>
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-          <input style={{ maxWidth: 220, padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
-          <button style={{ padding: '5px 10px' }} onClick={() => void refreshAll()}>刷新</button>
-          {!status?.online && <button className="primary" style={{ padding: '5px 10px' }} disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
-          {status?.online && status.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
-          {status?.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} onClick={() => void toggleLogs()}>{showLogs ? '收起日志' : '日志'}</button>}
-        </div>
+    <div className="panel telaStatusCompact" style={{ marginBottom: 10, padding: '8px 10px' }}>
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        <input style={{ maxWidth: 240, flex: '0 1 240px', padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
+        <button style={{ padding: '5px 10px' }} onClick={() => void refreshAll()}>刷新</button>
+        {!status?.online && <button className="primary" style={{ padding: '5px 10px' }} disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
+        {status?.online && status.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
+        {status?.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} onClick={() => void toggleLogs()}>{showLogs ? '收起日志' : '日志'}</button>}
       </div>
       {status && !status.online && <p className="hint" style={{ color: '#e0a43a', margin: '6px 0 0' }}>{status.message}</p>}
       {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#d64545', margin: '6px 0 0' }}>
@@ -329,19 +297,23 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
       <h2 className="stepHead"><span className="stepBadge">①</span>选择镜头与生成参数</h2>
       {!project || !shots.length ? <p className="hint">请先在「项目中心」打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
-        <div className="grid two">
-          <label className="field">生成模式
-            <select value={mode} onChange={e => { setMode(e.target.value as 'auto' | 't2va' | 'fl2va' | 'ref2va'); }}>
-              <option value="auto">自动（按分镜编辑器的镜头参考图自动匹配：有首尾帧走 FL2VA，有参考图走 Ref2VA，无图走文生）</option>
-              <option value="fl2va">首尾帧模式 FL2VA（严格锁定画面首帧和尾帧，用分镜编辑器里标的首帧/尾帧）</option>
-              <option value="ref2va">参考图模式 Ref2VA（参考图仅作人物/风格参考，不锁定具体首尾帧）</option>
-              <option value="t2va">文生视频 T2VA（纯文字生成，不使用镜头参考图）</option>
-            </select>
-          </label>
-          <label className="field">目标镜头
-            <select value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}>
-              {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}
-            </select>
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">生成模式</span>
+          <select aria-label="生成模式" value={mode} onChange={e => { setMode(e.target.value as 'auto' | 't2va' | 'fl2va' | 'ref2va'); }}>
+            <option value="auto">自动（按参考图自动匹配 FL2VA/Ref2VA/T2VA）</option>
+            <option value="fl2va">首尾帧模式 FL2VA（锁定首帧尾帧）</option>
+            <option value="ref2va">参考图模式 Ref2VA（人物/风格参考）</option>
+            <option value="t2va">文生视频 T2VA（不使用参考图）</option>
+          </select>
+        </div>
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">目标镜头</span>
+          <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}>
+            {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}
+          </select>
+          <label className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto', whiteSpace: 'nowrap', marginBottom: 0 }}>
+            <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />
+            用 H3 六段式模板编译（手动改写后以你的文本为准）
           </label>
         </div>
 
@@ -356,12 +328,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             try { await savePromptToShot(en, cn); } catch (e) { onNotice('保存提示词失败：' + (e instanceof Error ? e.message : String(e))); throw e; }
           }}
         />
-        <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-          <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />
-          用 H3 六段式模板编译（手动改写后以你的文本为准）
-        </label>
-
-        {(mode === 'auto' || mode === 'fl2va') && shotRefsMode && <div className="hint" style={{ marginBottom: 8, color: '#a99bff' }}>📌 {shotRefsMode}</div>}
         {mode === 'fl2va' && <p className="hint" style={{ marginBottom: 8 }}>首尾帧图请在「分镜编辑器 → 镜头参考图」中把对应图片的角色设为「首帧」或「尾帧」，提交时会通过 tela 的 first_frame / last_frame 参数严格锁定画面第一帧与最后一帧。</p>}
         {(mode === 'ref2va' || (mode === 'auto' && refsText.trim())) && <>
           <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
@@ -370,39 +336,44 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </label>
         </>}
 
-        <div className="grid two">
-          <label className="field">画面尺寸（选择即生效，直接决定提交的分辨率）
-            <select aria-label="画面尺寸档位" value={customSizeMode ? '__custom' : overrideSize} onChange={e => {
-              const v = e.target.value;
-              if (v === '__custom') {
-                setCustomSizeMode(true);
-                if (!overrideSize) setOverrideSize('736x1312');
-              } else {
-                setCustomSizeMode(false);
-                setOverrideSize(v);
-              }
-            }}>
-              <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
-              {SIZE_GROUPS.map(g => <optgroup key={g.label} label={g.label}>
-                {g.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </optgroup>)}
-              <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
-            </select>
-            {customSizeMode && <input aria-label="自定义尺寸" style={{ marginTop: 4 }} value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 832x1472（32 的倍数）" />}
-            {customSizeMode && overrideSize && <SizeHint value={overrideSize} />}
-          </label>
-          <label className="field">覆盖帧数（留空按镜头时长换算 17k+5 @24fps；实测下限 73 帧）
-            <input type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="如 73 / 124" />
-          </label>
-          <label className="field">覆盖种子 seed（留空随机）
-            <input type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="随机" />
-          </label>
-          <label className="field">音频
-            <select value={audio} onChange={e => setAudio(e.target.value)}>
-              <option value="generate">generate · 生成同步音频/语音</option>
-              <option value="none">none · 静音</option>
-            </select>
-          </label>
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">画面尺寸</span>
+          <select aria-label="画面尺寸档位" value={customSizeMode ? '__custom' : overrideSize} onChange={e => {
+            const v = e.target.value;
+            if (v === '__custom') {
+              setCustomSizeMode(true);
+              if (!overrideSize) setOverrideSize('736x1312');
+            } else {
+              setCustomSizeMode(false);
+              setOverrideSize(v);
+            }
+          }}>
+            <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
+            {SIZE_GROUPS.map(g => <optgroup key={g.label} label={g.label}>
+              {g.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </optgroup>)}
+            <option value="__custom">自定义尺寸（宽×高，须为 32 的倍数）…</option>
+          </select>
+        </div>
+        {customSizeMode && <div className="telaInlineRow" style={{ marginTop: -2 }}>
+          <span className="telaRowLabel">自定义尺寸</span>
+          <input aria-label="自定义尺寸" value={overrideSize} onChange={e => setOverrideSize(e.target.value)} placeholder="如 832x1472（32 的倍数）" />
+          {overrideSize && <SizeHint value={overrideSize} />}
+        </div>}
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">覆盖帧数</span>
+          <input aria-label="覆盖帧数" type="number" value={overrideFrames} onChange={e => setOverrideFrames(e.target.value)} placeholder="留空按镜头时长自动换算（17k+5，如 73 / 124）" />
+        </div>
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">覆盖种子</span>
+          <input aria-label="覆盖种子" type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="留空随机" />
+        </div>
+        <div className="telaInlineRow">
+          <span className="telaRowLabel">音频</span>
+          <select aria-label="音频" value={audio} onChange={e => setAudio(e.target.value)}>
+            <option value="generate">generate · 生成同步音频/语音</option>
+            <option value="none">none · 静音</option>
+          </select>
         </div>
 
         <div className="row" style={{ marginTop: 8, marginBottom: 2 }}>
