@@ -248,27 +248,6 @@ export function App({
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
-  const generateStoryboardFromText = async (text: string, type: string) => {
-    if (!project) { setNotice('请先创建或选择项目'); return; }
-    setBusy(true);
-    try {
-      await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: type, content: text }) });
-      setScriptType(type);
-      const idem = `ui-${project.id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const job = await api<JobInfo>(`/projects/${project.id}/storyboard-jobs`, {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idem },
-        body: JSON.stringify({ target_shot_count: targetCount, preserve_existing: true }),
-      });
-      await refreshJobs(project.id);
-      if (job.status === 'failed') setNotice(`生成失败：${job.error?.message || '未知错误'}`);
-      else {
-        setDraftJob(job);
-        setNotice(`已根据新剧本生成 ${job.result?.shots.length || 0} 个分镜草稿，确认后即可导入`);
-      }
-    } catch (e) { alertError(e); } finally { setBusy(false); }
-  };
-
   const generateStoryboard = async (preserveExisting = true) => {
     if (!project) { setNotice('请先选择项目'); return; }
     setBusy(true);
@@ -631,9 +610,8 @@ export function App({
       {page === 'script' && <>
       <LlmSettingsPanel api={api} onNotice={setNotice} />
       <ScriptWriterPanel
-        api={api} disabled={busy} contentType={scriptType} script={script} targetCount={targetCount}
+        api={api} contentType={scriptType} script={script}
         onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
-        onGenerateStoryboard={generateStoryboardFromText}
         onNotice={setNotice}
       />
       <section className="panel scriptPanel">

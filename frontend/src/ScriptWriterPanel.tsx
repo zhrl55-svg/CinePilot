@@ -20,12 +20,11 @@ const OPTIMIZE_PRESETS: Record<string, string[]> = {
 };
 
 export function ScriptWriterPanel({
-  api, disabled, contentType, script, targetCount,
-  onApplyText, onGenerateStoryboard, onNotice,
+  api, contentType, script,
+  onApplyText, onNotice,
 }: {
-  api: ApiFn; disabled?: boolean; contentType: string; script: string; targetCount: number;
+  api: ApiFn; contentType: string; script: string;
   onApplyText: (text: string, type: string) => void;
-  onGenerateStoryboard: (text: string, type: string) => Promise<void>;
   onNotice: (msg: string) => void;
 }) {
   const [mode, setMode] = useState<'generate' | 'optimize'>('generate');
@@ -33,7 +32,6 @@ export function ScriptWriterPanel({
   const [idea, setIdea] = useState('');
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState(false);
-  const [chainBusy, setChainBusy] = useState(false);
   const [lastResult, setLastResult] = useState<AssistResponse | null>(null);
 
   const runAssist = async () => {
@@ -60,14 +58,6 @@ export function ScriptWriterPanel({
     } finally { setBusy(false); }
   };
 
-  const oneClickStoryboard = async () => {
-    const text = script.trim();
-    if (!text) { onNotice('剧本/歌词为空：请先点击上方「生成」，或在下方输入文本'); return; }
-    setChainBusy(true);
-    try {
-      await onGenerateStoryboard(text, genType || contentType);
-    } finally { setChainBusy(false); }
-  };
 
   const suggestions = (mode === 'generate' ? STYLE_IDEAS[genType] : OPTIMIZE_PRESETS[genType]) || [];
 
@@ -75,9 +65,9 @@ export function ScriptWriterPanel({
     <section className="panel scriptPanel" style={{ marginBottom: 16 }} aria-label="AI 编剧与作词">
       <div className="row space">
         <h2 style={{ margin: 0 }}>🪄 AI 编剧 / 作词工作台</h2>
-        <span className="tag">想法 → 剧本/歌词 → 分镜草稿 一条龙</span>
+        <span className="tag">生成/优化后填入下方剧本框，再点下方分镜按钮</span>
       </div>
-      <p className="hint">说出你的想法和构思，让大模型帮你写故事或歌词，或对现有文本做润色改写；生成后可直接一键生成分镜草稿。大模型接口在上方「分镜大模型（LLM）引擎」里配置。</p>
+      <p className="hint">说出你的想法和构思，让大模型帮你写故事或歌词，或对现有文本做润色改写；生成后会自动填入下方「AI 导演 / 剧本输入」框中，再点击下方的「生成 AI 分镜草稿」即可。</p>
 
       <div className="row" style={{ gap: 8, marginBottom: 10 }}>
         <button type="button" className={mode === 'generate' ? 'primary' : ''} onClick={() => setMode('generate')}>📝 按想法生成新作品</button>
@@ -119,12 +109,8 @@ export function ScriptWriterPanel({
       </div>}
 
       <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-        <button type="button" className="primary" disabled={busy || chainBusy} onClick={() => void runAssist()}>
+        <button type="button" className="primary" disabled={busy} onClick={() => void runAssist()}>
           {busy ? '大模型正在创作中…' : mode === 'generate' ? '🪄 生成故事 / 歌词' : '✨ 优化现有文本'}
-        </button>
-        <button type="button" disabled={busy || chainBusy || !script.trim()} title="使用下方剧本框当前内容生成 AI 分镜草稿（保留现有分镜，确认后再导入）"
-          onClick={() => void oneClickStoryboard()}>
-          {chainBusy ? '正在生成分镜草稿…' : `⚡ 一键生成分镜草稿（目标 ${targetCount} 镜）`}
         </button>
       </div>
 
