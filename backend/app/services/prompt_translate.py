@@ -74,3 +74,33 @@ def translate_to_english(text: str) -> dict:
             note = str(exc)[:160]
             return {"english": translate_offline(clean), "used_llm": False, "note": f"大模型翻译未成功（{note}），已用本地词组映射生成英文，可在界面编辑微调"}
     return {"english": translate_offline(clean), "used_llm": False, "note": "当前未启用外部大模型，已用本地词组映射生成英文（接入大模型后翻译更自然准确）"}
+
+
+TRANSLATE_TO_CN_SYSTEM = (
+    "你是电影镜头提示词翻译师。把用户给出的英文视频生成提示词准确、通顺地翻译成中文。"
+    "要求：1) 只输出中文译文本身，不要任何解释、标题或 Markdown；"
+    "2) 如果原文是带 subject_definitions / summary / detailed_description / overall_soundscape 等分段结构的英文，"
+    "请按原文的段落结构逐段翻译（保留 subject_definitions:、summary:、detailed_description: 等英文字段名以便对照，正文用中文）；"
+    "3) 忠实保留主体外貌服装、环境、光线、动作、镜头景别与运镜等细节，不要自己增删画面内容。"
+)
+
+
+def translate_to_chinese(text: str) -> dict:
+    clean = (text or "").strip()
+    if not clean:
+        return {"chinese": "", "used_llm": False}
+    # Fast path: already Chinese
+    cn_count = sum(1 for c in clean if "一" <= c <= "龥")
+    if cn_count > len(clean) * 0.4:
+        return {"chinese": clean, "used_llm": False}
+    eff = get_effective_llm_settings()
+    if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
+        try:
+            provider = get_llm_provider("openai_compatible")
+            raw = provider.complete(TRANSLATE_TO_CN_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            out = raw.strip().strip("`").strip().strip('"').strip()
+            if out:
+                return {"chinese": out, "used_llm": True}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"chinese": f"【镜头画面中文描述】{(text or '')[:80]}", "used_llm": False}

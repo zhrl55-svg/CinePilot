@@ -480,13 +480,16 @@ def compatibility_check(payload: CompatibilityCheckRequest, db: Session = Depend
 
 class TranslatePromptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1, max_length=4000)
+    text: str = Field(min_length=1, max_length=12000)
+    direction: str = Field(default="cn2en", pattern="^(cn2en|en2cn)$")
 
 
 @router.post("/prompts/translate")
 def translate_prompt_route(payload: TranslatePromptBody):
-    """Translate a Chinese video prompt into an English video prompt (LLM when configured, else offline glossary)."""
-    from app.services.prompt_translate import translate_to_english
+    """Translate video prompt between Chinese and English (LLM when configured)."""
+    from app.services.prompt_translate import translate_to_chinese, translate_to_english
+    if payload.direction == "en2cn":
+        return translate_to_chinese(payload.text)
     return translate_to_english(payload.text)
 
 

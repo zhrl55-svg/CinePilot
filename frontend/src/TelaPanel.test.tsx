@@ -59,7 +59,7 @@ describe('TelaPanel', () => {
       'GET /shots/s1/reference-images': { items: [] },
       'GET /gpu/status': { tela: { online: true }, comfyui: { online: false } },
       'GET /shots/s1/compiled-prompt': { prompt: 'subject_definitions:\n<Subject 1>: English compiled prompt', plain_english: 'English compiled prompt', cn: '女主站在雨后的霓虹街头', has_visual_en: true },
-      'POST /prompts/translate': { english: 'Translated English prompt', used_llm: true, note: '' },
+      'POST /prompts/translate': { english: 'Translated English prompt', chinese: '中文镜像译文', used_llm: true, note: '' },
       'POST /tela/jobs': () => {
         jobs = [{ id: 'job-12345678', project_id: 'p1', shot_id: 's1', mode: 't2va', remote_video_id: 'vid_abc', status: 'succeeded', progress: 100, compiled_prompt_text: 'subject_definitions: test', error_message: null, created_at: '2026-12-30T10:00:00Z', result_files: [{ filename: 'tela_job-123_t2va.mp4', local_path: 'D:/out/tela_job-123_t2va.mp4', media_type: 'video/mp4', kind: 'video', download_url: '/api/v1/tela/jobs/job-12345678/files/tela_job-123_t2va.mp4' }] }];
         return jobs[0];
@@ -70,7 +70,7 @@ describe('TelaPanel', () => {
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByText('● 在线');
     await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toContain('English compiled prompt'));
-    expect(screen.getByLabelText('生成中文提示词')).toHaveValue('女主站在雨后的霓虹街头');
+    expect(screen.getByLabelText('生成中文提示词')).toHaveValue('中文镜像译文');
     expect(screen.queryByRole('button', { name: /运行前预检/ })).toBeNull();
 
     // Edit Chinese -> syncs English via translate endpoint
