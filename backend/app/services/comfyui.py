@@ -370,6 +370,8 @@ def submit_job(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dic
         client.system_stats()  # verify reachable before creating job row
     except Exception as exc:
         raise ApiError(503, "COMFYUI_OFFLINE", f"无法连接到本地 ComfyUI（{client.base_url}）。请先启动 ComfyUI 后重试。", details={"base_url": client.base_url}) from exc
+    from app.services.gpu_coordinator import prepare_engine_for_job
+    prepare_engine_for_job("comfyui")
     auto_ref = pick_auto_input_image(db, t, shot, overrides)
     if auto_ref is not None:
         try:
@@ -379,9 +381,11 @@ def submit_job(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dic
         overrides = {**overrides, "input_image": uploaded["image_ref"]}
     wf, positive_text = prepare_submission(db, t, shot, overrides)
 
+    from app.services.mv_render import compute_shot_fingerprint
     job = ComfyJob(
         project_id=shot.project_id, shot_id=shot.id, template_id=t.id, status="queued",
         submitted_workflow=wf, compiled_prompt_text=positive_text,
+        shot_fingerprint=compute_shot_fingerprint(db, shot.id),
     )
     db.add(job)
     db.commit()

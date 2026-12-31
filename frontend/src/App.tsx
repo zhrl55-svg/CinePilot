@@ -57,8 +57,27 @@ export function App({
   const [selected, setSelected] = useState<string | null>(null);
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
   const [previewRefs, setPreviewRefs] = useState<{ shotId: string; items: ShotReferenceImage[]; thumbs: Record<string, string> } | null>(null);
+  type ShotMediaItem = { shot_id: string; status: 'ready' | 'stale' | 'missing'; video: { download_url: string; filename: string; source: string } | null };
+  const [shotMedia, setShotMedia] = useState<Record<string, ShotMediaItem>>({});
+  const [previewMode, setPreviewMode] = useState<'auto' | 'video' | 'ref'>('auto');
+
+  useEffect(() => {
+    if (!project) { setShotMedia({}); return; }
+    let alive = true;
+    const load = () => api<{ items: ShotMediaItem[] }>(`/projects/${project.id}/shot-media`)
+      .then(r => {
+        if (!alive) return;
+        const map: Record<string, ShotMediaItem> = {};
+        for (const it of r.items || []) map[it.shot_id] = it;
+        setShotMedia(map);
+      })
+      .catch(() => undefined);
+    void load();
+    const timer = setInterval(() => { void load(); }, 10000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [api, project?.id]);
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
-  useEffect(() => { setPreviewIdx(null); }, [selected]);
+  useEffect(() => { setPreviewIdx(null); setPreviewMode('auto'); }, [selected]);
   const [name, setName] = useState('星空之约 MV');
   const [kind, setKind] = useState('music_video');
   const [ratio, setRatio] = useState('16:9');
@@ -647,9 +666,24 @@ export function App({
           <div className="row space"><h2>{current ? `镜头预览（顺序 #${current.order_index + 1}）` : '镜头预览'}</h2><span className="hint">{current ? `v${current.version}` : '0 / 0'}</span></div>
           <div className="preview">
             {(() => {
+              const mediaItem = current ? shotMedia[current.id] : undefined;
+              const videoUrl = mediaItem?.video?.download_url || '';
+              const hasVideo = Boolean(videoUrl);
+              const showVideo = hasVideo && previewMode !== 'ref';
+              if (hasVideo) {
+                return <>
+                  <video key={videoUrl} src={videoUrl} controls loop muted={false} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
+                  <div className="previewTopBar">
+                    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      <button type="button" className={showVideo ? 'on' : ''} onClick={() => setPreviewMode('video')}>▶ 成片</button>
+                      <button type="button" className={!showVideo ? 'on' : ''} onClick={() => setPreviewMode('ref')}>参考图</button>
+                    </span>
+                    {mediaItem?.status === 'stale' && <span style={{ color: '#fbbf24', fontWeight: 600 }}>⚠ 提示词已修改，此视频为旧版素材</span>}
+                  </div>
+                </>;
+              }
               const imgs = current && previewRefs?.shotId === current.id ? previewRefs.items : [];
               const thumbs = current && previewRefs?.shotId === current.id ? previewRefs.thumbs : {};
-              // Prefer showing first frame by default, else the selected index.
               const defaultPos = Math.max(0, imgs.findIndex(i => i.role === 'first_frame'));
               const pos = Math.min(previewIdx ?? defaultPos, Math.max(0, imgs.length - 1));
               const active = imgs[pos];

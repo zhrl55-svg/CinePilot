@@ -5,6 +5,7 @@ All processing happens locally with ffmpeg + Python stdlib (zero cloud calls, ze
 from __future__ import annotations
 
 import array
+import json
 import math
 import subprocess
 import threading
@@ -44,9 +45,38 @@ def _escape_font(path: str) -> str:
     return p.replace(":", "\\:")
 
 
+def compute_shot_fingerprint(db: Session, shot_id: str) -> str:
+    """Stable signature of what a shot's video was generated from:
+    prompt text, camera/visual fields, and reference image IDs + roles."""
+    import hashlib
+
+    from app.db.models import Shot
+    from app.services.shot_refs import list_shot_refs
+
+    shot = db.get(Shot, shot_id)
+    ref_sig = [(r.id, r.role, r.size_bytes) for r in list_shot_refs(db, shot_id)]
+    basis = {
+        "visual_en": (shot.director_notes or "").strip() if shot else "",
+        "action": (shot.action or "").strip() if shot else "",
+        "size": shot.shot_size if shot else "",
+        "angle": shot.camera_angle if shot else "",
+        "motion": shot.camera_motion if shot else "",
+        "duration_ms": shot.duration_ms if shot else 0,
+        "refs": ref_sig,
+    }
+    return hashlib.sha256(json.dumps(basis, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:32]
+
+
+def _playback_url(source: str, job_id: str, filename: str) -> str:
+    prefix = "/api/v1/tela/jobs" if source == "tela" else "/api/v1/comfyui/jobs"
+    from urllib.parse import quote
+    return f"{prefix}/{job_id}/files/{quote(filename or '')}"
+
+
 def find_shot_video(db: Session, shot_id: str) -> dict | None:
-    """Return the latest local video result for a shot (from tela_jobs or comfy_jobs)."""
+    """Latest local video result for a shot, with `stale` flag when prompt/refs changed since generation."""
     best: tuple[float, dict] | None = None
+    current_fp = compute_shot_fingerprint(db, shot_id)
     for model_cls in (TelaJob, ComfyJob):
         rows = db.scalars(
             select(model_cls).where(model_cls.shot_id == shot_id, model_cls.status == "succeeded")
@@ -56,12 +86,17 @@ def find_shot_video(db: Session, shot_id: str) -> dict | None:
             for f in (r.result_files or []):
                 lp = f.get("local_path")
                 if lp and Path(lp).is_file():
+                    src = "tela" if model_cls is TelaJob else "comfyui"
+                    fname = str(f.get("filename") or "")
                     cand = {
                         "path": str(Path(lp).resolve()),
-                        "filename": f.get("filename"),
-                        "source": "tela" if model_cls is TelaJob else "comfyui",
+                        "filename": fname,
+                        "source": src,
                         "job_id": r.id,
                         "created_at": created_ts,
+                        "download_url": f.get("download_url") or _playback_url(src, r.id, fname),
+                        "stale": bool(getattr(r, "shot_fingerprint", None)) and getattr(r, "shot_fingerprint", None) != current_fp,
+                        "fingerprint_known": bool(getattr(r, "shot_fingerprint", None)),
                     }
                     if best is None or created_ts > best[0]:
                         best = (created_ts, cand)
@@ -72,10 +107,14 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
     shots = list_project_shots(db, project_id)
     items = []
     missing = []
+    stale_count = 0
     cursor = 0
     for idx, s in enumerate(shots):
         v = find_shot_video(db, s.id)
         dur_ms = s.duration_ms
+        is_stale = bool(v and v.get("stale"))
+        if is_stale:
+            stale_count += 1
         items.append({
             "index": idx,
             "shot_id": s.id,
@@ -83,6 +122,7 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
             "duration_ms": dur_ms,
             "start_ms": cursor,
             "video": v,
+            "stale": is_stale,
         })
         if not v:
             missing.append(f"S{idx + 1:03d}")
@@ -90,11 +130,27 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
     return {
         "project_id": project_id,
         "shot_count": len(shots),
+        "stale_count": stale_count,
         "ready_count": len(shots) - len(missing),
         "missing_shot_labels": missing,
         "total_duration_ms": cursor,
         "items": items,
     }
+
+
+def shot_media_summary(db: Session, project_id: str) -> dict:
+    shots = list_project_shots(db, project_id)
+    items = []
+    for idx, s in enumerate(shots):
+        v = find_shot_video(db, s.id)
+        items.append({
+            "index": idx, "shot_id": s.id, "caption": (s.action or "").strip(),
+            "duration_ms": s.duration_ms, "start_ms": s.start_ms, "version": s.version,
+            "video": v, "status": ("missing" if not v else ("stale" if v["stale"] else "ready")),
+        })
+    ready = sum(1 for i in items if i["status"] == "ready")
+    stale = sum(1 for i in items if i["status"] == "stale")
+    return {"project_id": project_id, "shot_count": len(shots), "ready_count": ready, "stale_count": stale, "items": items}
 
 
 def generate_ambient_score(wav_path: Path, duration_s: float, sr: int = 22050) -> None:

@@ -43,6 +43,12 @@ CinePilot 是一个**本地优先（Local-first）**的 AI 影视创作工作台
 
 ---
 
+## 🎛️ 显存协调与素材版本管理（新增）
+
+- **GPU 显存协调器**：在「本地 tela H3」或「本地 ComfyUI」页顶部可实时查看两个引擎的显存占用状态（离线 / 在线空闲 / 驻留显存 / 生成中）。提交生成任务前，系统会**自动让另一引擎通过自身 `/free` 接口卸载空闲模型**（绝不杀进程、绝不中断正在执行的任务）；若对方正在渲染，则返回 409 提示你先等待或取消，杜绝双引擎抢显存卡死。
+- **镜头预览直接播成片**：在「分镜编辑器」中，如果当前镜头已有本地生成好的视频，预览框会直接播放该视频（默认展示最新一条），左上角可随时切换「▶ 成片 / 参考图」。
+- **素材过期提醒**：每次提交生成会记录当时的镜头提示词、景别/时长与参考图指纹（`shot_fingerprint`）。之后如果你改了镜头的中/英文提示词、运镜时长或参考图，之前的视频会被自动标记为「⚠ 提示词已修改，此视频为旧版素材」，MV 合成面板也会标出旧版素材，避免把旧片拼进新分镜。历史已生成任务因无指纹记录不会误报过期。
+
 ## 🏗️ 系统架构
 
 ```mermaid
@@ -67,7 +73,7 @@ flowchart LR
     LLM["OpenAI 兼容 LLM<br/>Ollama / LM Studio / 云端 API"]
     TELA["本地 tela serve :8765<br/>MiniMax H3 INT4"]
     COMFY["本地 ComfyUI :8188<br/>LTX-2.5 原生工作流"]
-    DB[("SQLite · cinepilot.db<br/>Alembic 0007")]
+    DB[("SQLite · cinepilot.db<br/>Alembic 0008")]
 
     FE --> BE
     B1 --> LLM
@@ -214,7 +220,7 @@ npm run build
 npm audit --audit-level=high
 ```
 
-当前基线：后端 **66 个 pytest 全部通过**、前端 **19 个 Vitest 用例全部通过**，GitHub Actions CI 自动执行测试、构建与 `npm audit`。
+当前基线：后端 **69 个 pytest 全部通过**、前端 **19 个 Vitest 用例全部通过**，GitHub Actions CI 自动执行测试、构建与 `npm audit`。
 
 ---
 

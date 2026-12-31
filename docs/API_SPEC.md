@@ -179,3 +179,8 @@
 - `POST /jobs/{id}/apply?mode=append|replace&create_assets=true`：导入时自动建卡与绑定，响应新增 `assets: {created_characters, reused_characters, created_scenes, reused_scenes}`。
 - `POST /jobs/{id}/assets`：给已导入的草稿补建缺失的角色/场景卡，并按相同动作文本关联已导入镜头（只补缺失关联，不改动已有卡），返回 `{bound_shot_count, assets}`。
 - 英文设定存在 `Character.appearance.en` / `wardrobe.en`、`Scene.environment.en` / `lighting.en`，`POST /prompts/compile` 编译各模型提示词时自动注入。
+
+## 9. GPU 显存协调与镜头成片素材查询
+- `GET /gpu/status`：并发返回 `{tela: {online, vram_loaded, busy, ...}, comfyui: {...}}` 两个本地引擎的运行与显存驻留状态（带 0.6s TCP 快速预检）。
+- `POST /gpu/free`（`{engine: "tela"|"comfyui"|"all"}`）：调用对应引擎自身的 `/free` 软释放显存（不杀任何进程）；若目标引擎正在执行任务返回 409 `GPU_ENGINE_BUSY`。
+- `GET /projects/{id}/shot-media`：按镜头顺序返回 `{items: [{shot_id, status: "ready"|"stale"|"missing", video: {download_url, source, filename, stale, fingerprint_known}}], ready_count, stale_count}`。提交 tela 或 ComfyUI 任务时会在任务行记录 `shot_fingerprint`（Alembic `0008`），与当前镜头提示词/时长/参考图指纹不一致时 `stale=true`。

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
 import { useGpuConfirm } from './gpuConfirm';
+import { GpuStatusBar } from './GpuStatusBar';
 
 type SlotTarget = { node_id: string; field: string } | null;
 type ComfyTemplate = {
@@ -340,6 +341,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   return <div>
     {gpuConfirm.modal}
+    <GpuStatusBar api={api} onNotice={onNotice} />
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="row space">
         <div>

@@ -833,6 +833,9 @@ def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None,
     finally:
         client.close()
 
+    from app.services.gpu_coordinator import prepare_engine_for_job
+    prepare_engine_for_job("tela")
+
     want_auto = settings.tela_auto_start if auto_start is None else auto_start
     if not online and want_auto:
         res = start_background(base_url=target)
@@ -840,9 +843,11 @@ def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None,
     if not online:
         raise ApiError(503, "TELA_OFFLINE", f"无法连接到本地 tela 服务（{target}）。请点击「后台启动 tela serve」或检查 TELA_BASE_URL。", details={"base_url": target})
 
+    from app.services.mv_render import compute_shot_fingerprint
     job = TelaJob(
         project_id=shot.project_id, shot_id=shot.id, mode=req["mode"], status="queued",
         compiled_prompt_text=req["prompt"], request_payload=req["body"],
+        shot_fingerprint=compute_shot_fingerprint(db, shot.id),
     )
     db.add(job)
     db.commit()

@@ -70,3 +70,32 @@ def serve_mv_file(task_id: str, filename: str):
     if p.name != safe or not p.is_file():
         raise ApiError(404, "NOT_FOUND", "MV 文件不存在")
     return FileResponse(str(p), media_type="video/mp4", filename=safe)
+
+
+@router.get("/gpu/status")
+def gpu_status_route():
+    from app.services.gpu_coordinator import gpu_status
+    return gpu_status()
+
+
+class GpuFreeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    engine: str = "all"  # tela | comfyui | all
+
+
+@router.post("/gpu/free")
+def gpu_free_route(payload: GpuFreeBody, db: Session = Depends(get_db)):
+    from app.api.errors import ApiError as _ApiError
+    if payload.engine not in ("tela", "comfyui", "all"):
+        raise _ApiError(422, "VALIDATION_ERROR", "engine 只能是 tela / comfyui / all")
+    from app.services.gpu_coordinator import free_gpu
+    return free_gpu(db, payload.engine)
+
+
+@router.get("/projects/{project_id}/shot-media")
+def shot_media_route(project_id: str, db: Session = Depends(get_db)):
+    from app.services.mv_render import shot_media_summary
+    p = db.get(Project, project_id)
+    if not p:
+        raise ApiError(404, "PROJECT_NOT_FOUND")
+    return shot_media_summary(db, project_id)

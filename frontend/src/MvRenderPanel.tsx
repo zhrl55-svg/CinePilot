@@ -4,9 +4,9 @@ import type { Project, Shot } from './types';
 
 type PlanItem = {
   index: number; shot_id: string; caption: string; duration_ms: number; start_ms: number;
-  video: { filename: string; source: 'tela' | 'comfyui'; path: string } | null;
+  video: { filename: string; source: 'tela' | 'comfyui'; path: string } | null; stale?: boolean;
 };
-type Plan = { shot_count: number; ready_count: number; missing_shot_labels: string[]; total_duration_ms: number; items: PlanItem[] };
+type Plan = { stale_count?: number; shot_count: number; ready_count: number; missing_shot_labels: string[]; total_duration_ms: number; items: PlanItem[] };
 type RenderTask = {
   task_id: string; status: 'queued' | 'running' | 'succeeded' | 'failed'; progress: number; stage: string;
   error_message?: string; download_url?: string; duration_seconds?: number; file_size_mb?: number; skipped_shots?: string[];
@@ -75,7 +75,7 @@ export function MvRenderPanel({ api, project, shots, onNotice }: {
       {plan.items.map(it => <div key={it.shot_id} className="assetCard" style={{ border: it.video ? '1px solid rgba(46,139,87,.45)' : '1px solid rgba(217,119,6,.45)' }}>
         <div className="row space">
           <strong>S{String(it.index + 1).padStart(3, '0')}</strong>
-          <span className="tag" style={it.video ? undefined : { background: 'rgba(217,119,6,.2)', color: '#e0a43a' }}>{it.video ? `已就绪（${it.video.source === 'tela' ? 'tela H3' : 'ComfyUI'}）` : '待生成视频'}</span>
+          <span className="tag" style={it.video ? undefined : { background: 'rgba(217,119,6,.2)', color: '#e0a43a' }}>{it.stale ? '⚠ 提示词已改，素材为旧版' : it.video ? `已就绪（${it.video.source === 'tela' ? 'tela H3' : 'ComfyUI'}）` : '待生成视频'}</span>
         </div>
         <p style={{ margin: '6px 0 2px', color: 'var(--text-body)' }}>{it.caption}</p>
         <span className="hint">时长 {it.duration_ms / 1000}s{it.video ? ` · 文件：${it.video.filename}` : ''}</span>

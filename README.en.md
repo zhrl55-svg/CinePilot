@@ -43,6 +43,12 @@ Includes **Dark / Light themes**, **85%–130% font scaling** (persisted locally
 
 ---
 
+## 🎛️ VRAM Coordination & Stale Asset Tracking (New)
+
+- **GPU VRAM coordinator**: A status bar at the top of the tela / ComfyUI pages shows live VRAM residency. Before submitting a generation job, CinePilot **automatically asks the other engine to release idle model memory via its own `/free` API** (never killing processes, never interrupting running jobs). If the other engine is busy, submission is refused with HTTP 409 instead of colliding on GPU memory.
+- **Play generated videos right in the Storyboard Editor**: When a shot already has generated video, the preview box plays it immediately, with a one-click toggle between **▶ Video / Reference Image**.
+- **Stale asset tracking**: Each job records a fingerprint of the shot's prompt, framing/duration, and reference images. If you later edit the prompt or refs, the previous video is flagged **"Prompt changed — outdated asset"** in the preview and MV panel (legacy jobs without fingerprints are never false-flagged).
+
 ## 🏗️ Architecture
 
 ```mermaid
@@ -67,7 +73,7 @@ flowchart LR
     LLM["OpenAI-compatible LLM<br/>Ollama / LM Studio / Cloud APIs"]
     TELA["Local tela serve :8765<br/>MiniMax H3 INT4"]
     COMFY["Local ComfyUI :8188<br/>LTX-2.5 native workflow"]
-    DB[("SQLite · cinepilot.db<br/>Alembic 0007")]
+    DB[("SQLite · cinepilot.db<br/>Alembic 0008")]
 
     FE --> BE
     B1 --> LLM
@@ -211,7 +217,7 @@ npm run build
 npm audit --audit-level=high
 ```
 
-Baseline: **66 backend pytest tests** and **19 frontend Vitest tests** all pass. GitHub Actions CI runs tests, production builds, and `npm audit` on every push.
+Baseline: **69 backend pytest tests** and **19 frontend Vitest tests** all pass. GitHub Actions CI runs tests, production builds, and `npm audit` on every push.
 
 ---
 

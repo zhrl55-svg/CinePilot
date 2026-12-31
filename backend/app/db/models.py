@@ -247,6 +247,7 @@ class TelaJob(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0)
     compiled_prompt_text: Mapped[str] = mapped_column(Text, default="")
     request_payload: Mapped[dict] = mapped_column(JSON, default=dict)  # what was sent to POST /v1/videos
+    shot_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     result_files: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, local_path, media_type, kind, download_url}]
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -265,6 +266,7 @@ class ComfyJob(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued")  # queued/running/succeeded/failed/cancelled
     submitted_workflow: Mapped[dict] = mapped_column(JSON, default=dict)
     compiled_prompt_text: Mapped[str] = mapped_column(Text, default="")
+    shot_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     result_files: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, local_path, media_type, kind}]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

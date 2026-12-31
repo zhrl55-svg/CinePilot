@@ -178,6 +178,10 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .preview p { font-size: calc(15px * var(--font-scale)); line-height: 1.6; margin: 8px 0; max-width: 100%; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .preview small { color: #a9b7e2; }
 .previewBadge { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(10, 16, 34, 0.78); color: #e8ecff; font-size: 12px; padding: 3px 9px; border-radius: 6px; }
+.previewTopBar { position: absolute; top: 8px; left: 8px; right: 8px; z-index: 3; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; pointer-events: none; }
+.previewTopBar > span { pointer-events: auto; background: rgba(10, 16, 34, 0.82); border-radius: 6px; padding: 3px 6px; }
+.previewTopBar button { padding: 3px 10px; font-size: 12px; border: 1px solid transparent; background: transparent; color: #cbd5e1; }
+.previewTopBar button.on { background: #6743d7; color: white; border-color: #a14cf0; }
 .previewStrip { position: absolute; bottom: 8px; left: 8px; right: 8px; z-index: 2; display: flex; gap: 6px; justify-content: center; overflow-x: auto; }
 .previewStrip button { padding: 2px; background: rgba(10, 16, 34, 0.8); border: 2px solid transparent; min-width: 42px; }
 .previewStrip button.on { border-color: #a58cff; }

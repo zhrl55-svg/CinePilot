@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
 import { useGpuConfirm } from './gpuConfirm';
+import { GpuStatusBar } from './GpuStatusBar';
 
 type TelaStatus = {
   online: boolean; ready?: boolean; base_url: string; source?: 'cinepilot_managed' | 'external' | 'offline';
@@ -226,6 +227,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   return <div>
     {gpuConfirm.modal}
+    <GpuStatusBar api={api} onNotice={onNotice} />
     {gpuConfirm.skipped && <div className="hint" style={{ marginBottom: 8 }}>已开启「提交本地视频不再提醒」<button type="button" style={{ marginLeft: 8 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></div>}
     <div className="panel" style={{ marginBottom: 14 }}>
       <div className="row space">
@@ -353,7 +355,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       <div className="row space"><h2>② 本地 tela 生成记录（每 4 秒自动刷新进度）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>
       {jobs.length === 0 ? <p className="hint">暂无本地 tela 生成记录。</p> : jobs.map(j => <div key={j.id} className="assetCard" style={{ marginBottom: 10 }}>
         <div className="row space">
-          <strong>{j.mode === 'ref2va' ? '参考图生视频' : '文生视频'} · {j.compiled_prompt_text.split('\n').filter(Boolean).slice(-3).join(' ').slice(0, 50) || j.compiled_prompt_text.slice(0, 50)}</strong>
+          <strong>{({ ref2va: '参考图生视频 (Ref2VA)', fl2va: '首尾帧锁定 (FL2VA)', t2va: '文生视频 (T2VA)' } as Record<string, string>)[j.mode] || j.mode} · {j.compiled_prompt_text.split('\n').filter(Boolean).slice(-3).join(' ').slice(0, 50) || j.compiled_prompt_text.slice(0, 50)}</strong>
           <span className="tag">{STATUS_TEXT[j.status] || j.status}{['queued', 'running'].includes(j.status) ? ` ${j.progress}%` : ''}</span>
         </div>
         <div className="hint">任务 ID：{j.id.slice(0, 8)} · 远端 ID：{j.remote_video_id?.slice(0, 18) || '未提交'} · 镜头 {j.shot_id.slice(0, 8)}</div>
