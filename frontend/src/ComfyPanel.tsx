@@ -3,6 +3,7 @@ import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
 import { useGpuConfirm } from './gpuConfirm';
 import { GpuStatusBar } from './GpuStatusBar';
+import { PromptEditorBox } from './PromptEditorBox';
 
 type SlotTarget = { node_id: string; field: string } | null;
 type ComfyTemplate = {
@@ -21,12 +22,6 @@ type StatusInfo = {
   managed_pid?: number | null;
   gpus?: { name: string; vram_total_mb: number; vram_free_mb: number }[];
   queue?: { running: number; pending: number } | null;
-};
-type PreflightResult = {
-  ok: boolean; summary: string; checked_node_count: number;
-  missing_node_types: { node_id: string; class_type: string }[];
-  invalid_combo_values: { node_id: string; class_type: string; field: string; value: string; is_model_file: boolean; sample_choices: string[]; choices_count: number }[];
-  cloud_risk_nodes: { node_id: string; class_type: string }[];
 };
 
 const SLOT_LABELS: Record<string, string> = {
@@ -63,8 +58,6 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [chosenInstallDir, setChosenInstallDir] = useState('');
   const [serverLogs, setServerLogs] = useState<string[]>([]);
   const [showServerLogs, setShowServerLogs] = useState(false);
-  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
-  const [preflightBusy, setPreflightBusy] = useState(false);
   const [firstFramePath, setFirstFramePath] = useState('');
   const [uploadedImageRef, setUploadedImageRef] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -173,25 +166,6 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     }
   };
 
-  const runPreflight = async () => {
-    if (!activeTpl) { onNotice('请先选择一个工作流模板'); return; }
-    setPreflightBusy(true);
-    try {
-      const r = await api<PreflightResult>('/comfyui/preflight', {
-        method: 'POST',
-        body: JSON.stringify({
-          template_id: activeTpl.id, shot_id: selectedShotId || null,
-          overrides: uploadedImageRef ? { input_image: uploadedImageRef } : {}, comfyui_base_url: baseUrl,
-        }),
-      });
-      setPreflight(r);
-      onNotice(r.summary);
-    } catch (e) {
-      setPreflight(null);
-      onNotice('预检失败：' + (e instanceof Error ? e.message : String(e)));
-    } finally { setPreflightBusy(false); }
-  };
-
   const uploadFirstFrame = async () => {
     if (!firstFramePath.trim()) { onNotice('请输入首帧图片的本机完整路径（如 .png / .jpg）'); return; }
     setUploadingImage(true);
@@ -206,7 +180,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const openTemplate = (t: ComfyTemplate) => {
     setActiveTpl(t);
-    setPreflight(null);
+   
     setUploadedImageRef('');
     const draft: Record<string, string> = {};
     for (const [slot, target] of Object.entries(t.slot_mapping || {})) {
@@ -287,10 +261,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     const shot = shots.find(s => s.id === selectedShotId);
     const targetLabel = shot ? `「${shot.action.slice(0, 24)}」` : selectedShotId;
     let msg = `即将把镜头 ${targetLabel} 提交到本地 ComfyUI（${baseUrl}）执行，会占用本机 GPU 算力。\n`;
-    if (preflight && !preflight.ok) {
-      msg += `\n⚠️ 该工作流上次运行前预检未通过（${preflight.summary}），提交到 ComfyUI 大概率会失败！\n确认仍要尝试提交吗？`;
-    }
-    const hasCloudRisk = activeTpl.cloud_risk_nodes.length > 0;
+        const hasCloudRisk = activeTpl.cloud_risk_nodes.length > 0;
     if (hasCloudRisk) {
       msg += `\n⚠️ 高危扣费警告：该工作流包含 ${activeTpl.cloud_risk_nodes.length} 个疑似云端计费节点（${activeTpl.cloud_risk_nodes.map(n => n.class_type).join('、')}），可能消耗云端 API 余额并产生真实扣费！\n确认你了解并自行承担这笔费用吗？`;
     } else {
@@ -324,7 +295,6 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const currentShot = shots.find(s => s.id === selectedShotId);
   const notesTrim = (currentShot?.director_notes || '').trim();
-  const defaultVisualPrompt = notesTrim.length >= 30 && /^[A-Za-z]/.test(notesTrim) ? notesTrim : (currentShot?.action || '');
 
   // Gather all widget inputs per node so user can map any field from dropdown
   const nodeFieldOptions: string[] = [];
@@ -460,18 +430,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       </div>
       <div className="row" style={{ marginTop: 6 }}>
         <button onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
-        <button className="primary" disabled={preflightBusy || !status?.online} onClick={() => void runPreflight()}>{preflightBusy ? '预检中…' : '🔍 运行前预检（查节点与模型文件）'}</button>
       </div>
-      {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? 'rgba(46, 139, 87, 0.12)' : 'rgba(217, 119, 6, 0.12)' }}>
-        <strong style={{ color: preflight.ok ? '#7ce8a8' : '#ffd08a' }}>{preflight.ok ? '✅ 预检通过' : '⚠️ 预检发现问题'}（检查 {preflight.checked_node_count} 个节点）</strong>
-        <p style={{ fontSize: 13, margin: '6px 0' }}>{preflight.summary}</p>
-        {preflight.missing_node_types.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18 }}>
-          {Array.from(new Set(preflight.missing_node_types.map(m => m.class_type))).map(ct => <li key={ct} style={{ color: '#d64545' }}>缺失节点类型：<code>{ct}</code>（需在 ComfyUI 安装对应插件包）</li>)}
-        </ul>}
-        {preflight.invalid_combo_values.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, maxHeight: 150, overflow: 'auto' }}>
-          {preflight.invalid_combo_values.map(c => <li key={`${c.node_id}.${c.field}`} style={{ color: '#e0a43a' }}>节点 {c.node_id}（{c.class_type}）的 <code>{c.field}</code> 值「{c.value}」在本机找不到（当前可用 {c.choices_count} 项，例如：{c.sample_choices.slice(0, 2).join('、')}）</li>)}
-        </ul>}
-      </div>}
       {activeTpl.slot_mapping.input_image && <div className="panel" style={{ marginTop: 10, background: 'var(--bg-inset)' }}>
         <div className="hint">检测到工作流含首帧图字段（当前映射：{mappingDraft.input_image || '未指定'}）。<strong>默认优先使用「分镜编辑器 → 镜头参考图」里为目标镜头挂的「首帧」（没有则取第一张）并在提交时自动上传</strong>；若在这里手动上传了图片，则优先用你上传的这张：</div>
         <div className="row" style={{ marginTop: 6 }}>
@@ -480,24 +439,34 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         </div>
         {uploadedImageRef && <div className="hint" style={{ marginTop: 4, color: '#1f8a4c' }}>已就绪首帧：{uploadedImageRef}</div>}
       </div>}
+    </section>}
 
-      <hr style={{ borderColor: 'var(--border-divider)', margin: '18px 0' }} />
+
+
+    <section className="panel" style={{ marginBottom: 14 }}>
       <h2>④ 选择镜头并提交本地生成</h2>
+      {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}</select></label>
-        <div className="panel insetBox"><span className="hint">将注入的正向提示词预览（优先使用镜头的英文视觉提示词，可在下方覆盖）：</span><p style={{ margin: '6px 0 0' }}>{defaultVisualPrompt}</p></div>
-        <label className="field">提示词覆盖（可选，留空使用上方默认提示词）<textarea rows={2} value={overridePrompt} onChange={e => setOverridePrompt(e.target.value)} placeholder="留空则自动使用上方提示词" /></label>
+        <PromptEditorBox
+            key={selectedShotId}
+            api={api}
+            shotId={selectedShotId}
+            actionText={currentShot?.action || ''}
+            compileUrl={`/shots/${selectedShotId}/compiled-prompt?engine=comfy`}
+            onPromptChange={setOverridePrompt}
+          />
         <div className="grid two" style={{ marginTop: 10 }}>
           <label className="field">覆盖宽度（留空按镜头/模板默认）<input type="number" value={overrideWidth} onChange={e => setOverrideWidth(e.target.value)} placeholder="如 1344 或 768" /></label>
           <label className="field">覆盖高度（留空自动按画幅）<input type="number" value={overrideHeight} onChange={e => setOverrideHeight(e.target.value)} placeholder="如 768 或 1344" /></label>
-          <label className="field">覆盖帧数 length（留空按镜头时长与帧网格自动换算）<input type="number" value={overrideLength} onChange={e => setOverrideLength(e.target.value)} placeholder={activeTpl.model_family === 'minimax_h3' ? '17k+5，如 124' : '8n+1，如 121'} /></label>
+          <label className="field">覆盖帧数 length（留空按镜头时长与帧网格自动换算）<input type="number" value={overrideLength} onChange={e => setOverrideLength(e.target.value)} placeholder={activeTpl?.model_family === 'minimax_h3' ? '17k+5，如 124' : '8n+1，如 121'} /></label>
           <label className="field">覆盖种子 seed（留空随机）<input type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="随机" /></label>
         </div>
-        <button className="primary" disabled={busyLocal || status?.online === false} onClick={() => void submitLocal()}>{activeTpl.cloud_risk_nodes.length ? '⚠️ 承担风险并提交（含云端节点）' : '▶ 提交到 ComfyUI 生成（本地）'}</button>
+        <button className="primary" disabled={busyLocal || status?.online === false || !activeTpl} onClick={() => void submitLocal()}>{(activeTpl?.cloud_risk_nodes.length || 0) ? '⚠️ 承担风险并提交（含云端节点）' : '▶ 提交到 ComfyUI 生成（本地）'}</button>
         {gpuConfirm.skipped && <span className="hint" style={{ marginLeft: 8 }}>已开启不再提醒（不含云端扣费节点）<button type="button" style={{ marginLeft: 6 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></span>}
         {status?.online === false && <span className="hint" style={{ marginLeft: 10 }}>ComfyUI 离线时不可提交</span>}
       </>}
-    </section>}
+    </section>
 
     <section className="panel">
       <div className="row space"><h2>本地生成记录（自动每 4 秒刷新状态）</h2><button onClick={() => void refreshAll()}>手动刷新</button></div>

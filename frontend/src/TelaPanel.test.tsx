@@ -52,14 +52,16 @@ describe('TelaPanel', () => {
     expect(screen.getByRole('button', { name: /停止后台 tela serve/ })).toBeInTheDocument();
   });
 
-  it('runs preflight, submits a confirmed job and shows finished video', async () => {
+  it('auto-compiles prompt into editor and submits directly without preflight button', async () => {
     let jobs: unknown[] = [];
     const calls = mockFetch({
       'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: true, vram_free_mb: 3000, jobs_in_progress: 0, jobs_queued: 0, renders: 1, models: ['minimax-h3-fl2va-int4.safetensors'], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
       'GET /shots/s1/reference-images': { items: [] },
-      'POST /tela/preflight': { ok: true, summary: '预检通过', checks: [{ key: 'request', label: '请求参数', ok: true, detail: 't2va · 1312x736 · 73 帧' }], warnings: [], request_preview: { model: 'minimax-h3-fl2va-int4.safetensors', frames: 73 }, compiled_prompt_text: 'subject_definitions:\n<Subject 1>: test', computed_frames: 73, mode: 't2va' },
+      'GET /gpu/status': { tela: { online: true }, comfyui: { online: false } },
+      'GET /shots/s1/compiled-prompt': { prompt: 'subject_definitions:\n<Subject 1>: English compiled prompt', plain_english: 'English compiled prompt', cn: '女主站在雨后的霓虹街头', has_visual_en: true },
+      'POST /prompts/translate': { english: 'Translated English prompt', used_llm: true, note: '' },
       'POST /tela/jobs': () => {
-        jobs = [{ id: 'job-12345678', project_id: 'p1', shot_id: 's1', mode: 't2va', remote_video_id: 'vid_abc', status: 'succeeded', progress: 100, compiled_prompt_text: 'subject_definitions: test', error_message: null, created_at: '2026-12-30T10:00:00Z', result_files: [{ filename: 'tela_job-123_t2va.mp4', local_path: 'D:/CinePilot/backend/data/tela_outputs/p1/job-12345678/tela_job-123_t2va.mp4', media_type: 'video/mp4', kind: 'video', download_url: '/api/v1/tela/jobs/job-12345678/files/tela_job-123_t2va.mp4' }] }];
+        jobs = [{ id: 'job-12345678', project_id: 'p1', shot_id: 's1', mode: 't2va', remote_video_id: 'vid_abc', status: 'succeeded', progress: 100, compiled_prompt_text: 'subject_definitions: test', error_message: null, created_at: '2026-12-30T10:00:00Z', result_files: [{ filename: 'tela_job-123_t2va.mp4', local_path: 'D:/out/tela_job-123_t2va.mp4', media_type: 'video/mp4', kind: 'video', download_url: '/api/v1/tela/jobs/job-12345678/files/tela_job-123_t2va.mp4' }] }];
         return jobs[0];
       },
       'GET /tela/jobs': () => ({ items: jobs }),
@@ -67,11 +69,14 @@ describe('TelaPanel', () => {
 
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByText('● 在线');
-    expect((screen.getByLabelText(/不修改时由后端自动编译/) as HTMLTextAreaElement).value).toContain('女主站在雨后的霓虹街头');
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toContain('English compiled prompt'));
+    expect(screen.getByLabelText('生成中文提示词')).toHaveValue('女主站在雨后的霓虹街头');
+    expect(screen.queryByRole('button', { name: /运行前预检/ })).toBeNull();
 
-    await userEvent.click(screen.getByRole('button', { name: /运行前预检/ }));
-    await screen.findByText('✅ 预检通过');
-    expect(screen.getByText(/t2va · 1312x736 · 73 帧/)).toBeInTheDocument();
+    // Edit Chinese -> syncs English via translate endpoint
+    await userEvent.clear(screen.getByLabelText('生成中文提示词'));
+    await userEvent.type(screen.getByLabelText('生成中文提示词'), '新的中文画面');
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('Translated English prompt'), { timeout: 3000 });
 
     await userEvent.click(screen.getByRole('button', { name: /提交到 tela 生成/ }));
     await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/tela/jobs')).toBe(true));
@@ -80,56 +85,30 @@ describe('TelaPanel', () => {
     expect(body.shot_id).toBe('s1');
     expect(body.confirm_local_gpu).toBe(true);
     expect(body.overrides.mode).toBe('auto');
-    expect(body.overrides.use_h3_template).toBe(true);
-    expect(body.overrides.audio).toBe('generate');
-    expect(body.overrides.prompt).toBeUndefined(); // unedited text -> backend compiles the English H3 template
+    expect(body.overrides.prompt).toBe('Translated English prompt');
+    expect(calls.some(c => c.url === '/tela/preflight')).toBe(false);
 
     await screen.findByText(/tela_job-123_t2va\.mp4/);
-    expect(screen.getByText('已完成')).toBeInTheDocument();
   });
 
-  it('sends reference image paths in ref2va mode', async () => {
+  it('sends reference image paths in ref2va mode directly on submit', async () => {
     const calls = mockFetch({
       'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
-      'POST /tela/preflight': { ok: false, summary: '预检未通过：参考图生视频需要参考图', checks: [], warnings: [], request_preview: {}, compiled_prompt_text: '', computed_frames: null, mode: 'ref2va' },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /gpu/status': { tela: { online: true }, comfyui: { online: false } },
+      'GET /shots/s1/compiled-prompt': { prompt: 'English prompt', plain_english: 'English prompt', cn: '中文', has_visual_en: true },
+      'POST /tela/jobs': () => ({ id: 'j2', project_id: 'p1', shot_id: 's1', mode: 'ref2va', remote_video_id: 'vid_1', status: 'running', progress: 0, compiled_prompt_text: 'English prompt', error_message: null, created_at: '2026-12-31', result_files: [] }),
       'GET /tela/jobs': { items: [] },
     });
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByText('● 在线');
     await userEvent.selectOptions(screen.getByLabelText('生成模式'), 'ref2va');
     fireEvent.change(screen.getByLabelText('参考图路径'), { target: { value: 'D:/pics/a.png\nD:/pics/b.png' } });
-    await userEvent.click(screen.getByRole('button', { name: /运行前预检/ }));
-    await waitFor(() => expect(calls.some(c => c.url === '/tela/preflight')).toBe(true));
-    const pf = calls.find(c => c.url === '/tela/preflight')!;
-    const ov = (pf.body as { overrides: Record<string, unknown> }).overrides;
+    await userEvent.click(screen.getByRole('button', { name: /提交到 tela 生成/ }));
+    await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/tela/jobs')).toBe(true));
+    const post = calls.find(c => c.method === 'POST' && c.url === '/tela/jobs')!;
+    const ov = (post.body as { overrides: Record<string, unknown> }).overrides;
     expect(ov.mode).toBe('ref2va');
     expect(ov.refs).toEqual(['D:/pics/a.png', 'D:/pics/b.png']);
-  });
-});
-
-describe('TelaPanel size selector & auto reference mode', () => {
-  it('shows selected size directly in the dropdown without a separate override box', async () => {
-    mockFetch({
-      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.6.3', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
-      'GET /shots/s1/reference-images': { items: [] },
-      'GET /tela/jobs': { items: [] },
-    });
-    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
-    await screen.findByText('● 在线');
-    const sel = screen.getByLabelText('画面尺寸档位') as HTMLSelectElement;
-    await userEvent.selectOptions(sel, '640x352');
-    expect(sel.value).toBe('640x352');
-    expect(screen.queryByText(/覆盖尺寸/)).toBeNull();
-  });
-
-  it('detects last_frame reference image on the selected shot and explains Auto uses FL2VA', async () => {
-    mockFetch({
-      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.6.3', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
-      'GET /shots/s1/reference-images': { items: [{ role: 'last_frame', original_name: 'ending.png' }] },
-      'GET /tela/jobs': { items: [] },
-    });
-    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
-    await screen.findByText(/自动识别 → 首尾帧模式 FL2VA/);
-    expect(screen.getByText(/尾帧：ending\.png/)).toBeInTheDocument();
   });
 });

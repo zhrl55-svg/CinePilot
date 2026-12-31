@@ -3,6 +3,7 @@ import type { ApiFn } from './api';
 import type { Shot, Project } from './types';
 import { useGpuConfirm } from './gpuConfirm';
 import { GpuStatusBar } from './GpuStatusBar';
+import { PromptEditorBox } from './PromptEditorBox';
 
 type TelaStatus = {
   online: boolean; ready?: boolean; base_url: string; source?: 'cinepilot_managed' | 'external' | 'offline';
@@ -18,11 +19,6 @@ type TelaJob = {
   status: string; progress: number; compiled_prompt_text: string; error_message: string | null;
   created_at: string; request_payload?: Record<string, unknown>;
   result_files: { filename: string; local_path?: string; media_type: string; kind: string; download_url?: string; error?: string }[];
-};
-type PreflightCheck = { key: string; label: string; ok: boolean; detail: string };
-type PreflightResult = {
-  ok: boolean; summary: string; checks: PreflightCheck[]; warnings: string[];
-  request_preview: Record<string, unknown>; compiled_prompt_text: string; computed_frames: number | null; mode: string | null;
 };
 
 const STATUS_TEXT: Record<string, string> = {
@@ -86,11 +82,9 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [overrideFrames, setOverrideFrames] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
   const [audio, setAudio] = useState('generate');
-  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [preflightBusy, setPreflightBusy] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
 
@@ -197,7 +191,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     const o: Record<string, unknown> = { mode, audio, use_h3_template: useTemplate };
     // Only override when the user edited the text; otherwise the backend compiles the English H3 template
     // (English visual prompt + English character/scene card descriptions).
-    if (promptDirty && promptText.trim()) o.prompt = promptText.trim();
+    if (promptText.trim()) o.prompt = promptText.trim();
     if (mode === 'ref2va') {
       const refs = refsText.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
       if (refs.length) o.refs = refs;
@@ -208,28 +202,12 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     return o;
   };
 
-  const runPreflight = async () => {
-    if (!selectedShotId) { onNotice('请先选择一个镜头'); return; }
-    setPreflightBusy(true);
-    try {
-      const r = await api<PreflightResult>('/tela/preflight', {
-        method: 'POST', body: JSON.stringify({ shot_id: selectedShotId, overrides: buildOverrides(), tela_base_url: baseUrl }),
-      });
-      setPreflight(r);
-      onNotice(r.summary);
-    } catch (e) {
-      setPreflight(null);
-      onNotice('预检失败：' + (e instanceof Error ? e.message : String(e)));
-    } finally { setPreflightBusy(false); }
-  };
-
   const submit = async () => {
     if (!selectedShotId) { onNotice('请先选择目标镜头'); return; }
     const shot = currentShot;
     const label = shot ? `「${shot.action.slice(0, 24)}」` : selectedShotId;
     const msg = `即将把镜头 ${label} 提交到本地 tela（MiniMax-H3，${baseUrl}）生成，会占用本机 GPU 约 2 分钟（3 秒 0.92MP）。\n` +
       (status?.online ? '' : '\n服务当前未启动：提交时会自动在后台拉起 tela serve（无窗口、懒加载权重）。\n') +
-      (preflight && !preflight.ok ? `\n⚠️ 上次预检未通过（${preflight.summary}），提交可能失败。\n` : '') +
       '\n确认提交生成吗？';
     const okConfirm = isTestMode ? confirmFn(msg) : await gpuConfirm.askGpuConfirm(msg, true);
     if (!okConfirm) return;
@@ -299,7 +277,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       {!project || !shots.length ? <p className="hint">请先在「项目中心」打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <div className="grid two">
           <label className="field">生成模式
-            <select value={mode} onChange={e => { setMode(e.target.value as 'auto' | 't2va' | 'fl2va' | 'ref2va'); setPreflight(null); }}>
+            <select value={mode} onChange={e => { setMode(e.target.value as 'auto' | 't2va' | 'fl2va' | 'ref2va'); }}>
               <option value="auto">自动（按分镜编辑器的镜头参考图自动匹配：有首尾帧走 FL2VA，有参考图走 Ref2VA，无图走文生）</option>
               <option value="fl2va">首尾帧模式 FL2VA（严格锁定画面首帧和尾帧，用分镜编辑器里标的首帧/尾帧）</option>
               <option value="ref2va">参考图模式 Ref2VA（参考图仅作人物/风格参考，不锁定具体首尾帧）</option>
@@ -307,15 +285,20 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             </select>
           </label>
           <label className="field">目标镜头
-            <select value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); setPreflight(null); }}>
+            <select value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}>
               {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}
             </select>
           </label>
         </div>
 
-        <label className="field">提示词（不修改时由后端自动编译：镜头英文视觉提示 + 角色/场景卡英文设定，可点「预检」查看完整提示词；手动修改后按你的文本提交）
-          <textarea value={promptText} onChange={e => { setPromptText(e.target.value); setPromptDirty(true); }} rows={3} />
-        </label>
+        <PromptEditorBox
+          key={`${selectedShotId}-${useTemplate}`}
+          api={api}
+          shotId={selectedShotId}
+          actionText={currentShot?.action || ''}
+          compileUrl={`/shots/${selectedShotId}/compiled-prompt?engine=tela&template=${useTemplate}`}
+          onPromptChange={p => setPromptText(p)}
+        />
         <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
           <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />
           用 MiniMax-H3 官方六段式模板编译（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music；手动改写提示词时仍以你的文本为准）
@@ -326,7 +309,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         {(mode === 'ref2va' || (mode === 'auto' && refsText.trim())) && <>
           <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
           <label className="field">手动参考图路径（可选覆盖；每行一张，png/jpg/jpeg/webp，最多 3 张；自动追加 :0.92mp 缩放）
-            <textarea value={refsText} onChange={e => { setRefsText(e.target.value); setPreflight(null); }} rows={2} placeholder="留空则自动使用分镜编辑器里挂的参考图；例如 D:/图片/主角参考.png" aria-label="参考图路径" />
+            <textarea value={refsText} onChange={e => { setRefsText(e.target.value); }} rows={2} placeholder="留空则自动使用分镜编辑器里挂的参考图；例如 D:/图片/主角参考.png" aria-label="参考图路径" />
           </label>
         </>}
 
@@ -335,7 +318,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             <select aria-label="画面尺寸档位" value={SIZE_OPTIONS.some(o => o.value === overrideSize) ? overrideSize : (overrideSize ? '__custom' : '')} onChange={e => {
               const v = e.target.value;
               setOverrideSize(v === '__custom' ? (overrideSize || '640x352') : v);
-              setPreflight(null);
             }}>
               <option value="">默认按项目画幅（16:9 → 1312×736，9:16 → 736×1312）</option>
               {SIZE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -358,26 +340,11 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         </div>
 
         <div className="row" style={{ marginTop: 6 }}>
-          <button disabled={preflightBusy} onClick={() => void runPreflight()}>{preflightBusy ? '预检中…' : '🔍 运行前预检（不占 GPU）'}</button>
           <button className="primary" disabled={busy} onClick={() => void submit()}>{busy ? '提交中…' : '▶ 提交到 tela 生成（本地）'}</button>
           {status?.online === false && <span className="hint">服务离线时提交会自动后台拉起 tela serve</span>}
         </div>
 
-        {preflight && <div className="panel" style={{ marginTop: 10, borderColor: preflight.ok ? '#2e8b57' : '#d97706', background: preflight.ok ? 'rgba(46, 139, 87, 0.12)' : 'rgba(217, 119, 6, 0.12)' }}>
-          <strong style={{ color: preflight.ok ? '#7ce8a8' : '#ffd08a' }}>{preflight.ok ? '✅ 预检通过' : '⚠️ 预检发现问题'}</strong>
-          <p style={{ fontSize: 13, margin: '6px 0' }}>{preflight.summary}</p>
-          <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18 }}>
-            {preflight.checks.map(c => <li key={c.key} style={{ color: c.ok ? '#b9e8c9' : '#ffb4b4' }}>{c.ok ? '✓' : '✗'} {c.label}：{c.detail}</li>)}
-          </ul>
-          {preflight.warnings.length > 0 && <ul style={{ fontSize: 12, margin: '4px 0', paddingLeft: 18, color: '#e0a43a' }}>
-            {preflight.warnings.map((w, i) => <li key={i}>{w}</li>)}
-          </ul>}
-          {preflight.compiled_prompt_text && <details style={{ marginTop: 6 }}>
-            <summary className="hint" style={{ cursor: 'pointer' }}>查看将提交的完整提示词（{preflight.compiled_prompt_text.length} 字符）</summary>
-            <pre className="output" style={{ maxHeight: 220, whiteSpace: 'pre-wrap' }}>{preflight.compiled_prompt_text}</pre>
-          </details>}
-          {preflight.request_preview && Object.keys(preflight.request_preview).length > 0 && <div className="hint" style={{ marginTop: 4 }}>请求预览：{JSON.stringify(preflight.request_preview)}</div>}
-        </div>}
+
       </>}
     </section>
 

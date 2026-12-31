@@ -61,7 +61,7 @@ describe('ComfyPanel', () => {
     await waitFor(() => expect(mappingSaved).toBe(true));
   });
 
-  it('supports background headless start, ownership badge, managed-only stop and preflight report', async () => {
+  it('supports background headless start, ownership badge and managed-only stop without preflight button', async () => {
     let serverOnline = false;
     const managed = { pid: 4321, base_url: 'http://127.0.0.1:8188' };
     mockFetch({
@@ -103,11 +103,8 @@ describe('ComfyPanel', () => {
     await screen.findByText(/CinePilot 后台进程/);
     expect(screen.getByRole('button', { name: /停止后台 ComfyUI/ })).toBeInTheDocument();
 
-    // Select template and run preflight against mocked 8188
     await userEvent.click(await screen.findByText('H3 预检流'));
-    await userEvent.click(await screen.findByRole('button', { name: /运行前预检/ }));
-    await screen.findByText(/missing.safetensors/);
-    expect(screen.getByText('⚠️ 预检发现问题（检查 12 个节点）')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /运行前预检/ })).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /停止后台 ComfyUI/ }));
     await screen.findByRole('button', { name: /后台启动 ComfyUI（无窗口）/ });

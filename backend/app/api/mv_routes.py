@@ -99,3 +99,21 @@ def shot_media_route(project_id: str, db: Session = Depends(get_db)):
     if not p:
         raise ApiError(404, "PROJECT_NOT_FOUND")
     return shot_media_summary(db, project_id)
+
+
+@router.get("/shots/{shot_id}/compiled-prompt")
+def shot_compiled_prompt(shot_id: str, engine: str = "tela", template: bool = True, db: Session = Depends(get_db)):
+    """Return backend-compiled prompt for a shot (English visual + character/scene English traits). No GPU calls."""
+    from app.db.models import Shot
+    shot = db.get(Shot, shot_id)
+    if not shot:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    from app.services.model_registry import english_default_prompt, english_visual_of
+    plain_en = english_default_prompt(db, shot)
+    cn = (shot.action or "").strip()
+    if engine == "tela":
+        from app.services.tela import compile_h3_prompt
+        text = compile_h3_prompt(shot, shot.project, list(shot.characters or []), shot.scene, {"use_h3_template": template})
+    else:
+        text = plain_en
+    return {"prompt": text, "plain_english": plain_en, "cn": cn, "has_visual_en": bool(english_visual_of(shot))}
