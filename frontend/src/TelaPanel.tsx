@@ -16,7 +16,7 @@ type TelaStatus = {
 type TelaJob = {
   id: string; project_id: string; shot_id: string; mode: string; remote_video_id: string | null;
   status: string; progress: number; compiled_prompt_text: string; error_message: string | null;
-  created_at: string;
+  created_at: string; request_payload?: Record<string, unknown>;
   result_files: { filename: string; local_path?: string; media_type: string; kind: string; download_url?: string; error?: string }[];
 };
 type PreflightCheck = { key: string; label: string; ok: boolean; detail: string };
@@ -28,6 +28,35 @@ type PreflightResult = {
 const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
+
+function gcd(a: number, b: number): number { return b ? gcd(b, a % b) : a; }
+
+function paramsSummary(j: TelaJob): string {
+  const rp = j.request_payload || {};
+  const sizeRaw = String(rp.size || '').trim();
+  const parts: string[] = [];
+  if (sizeRaw.includes('x')) {
+    const [w, h] = sizeRaw.split('x').map(n => parseInt(n, 10));
+    if (w > 0 && h > 0) {
+      const ratio = w / h;
+      const std: [string, number][] = [['16:9', 16 / 9], ['9:16', 9 / 16], ['1:1', 1], ['4:3', 4 / 3], ['3:4', 3 / 4], ['21:9', 21 / 9]];
+      const near = std.find(([, r]) => Math.abs(ratio - r) / r < 0.035);
+      const d = gcd(w, h);
+      parts.push(`画幅 ${near ? near[0] : `${w / d}:${h / d}`}`);
+      parts.push(`分辨率 ${w}×${h}`);
+    } else {
+      parts.push(`尺寸 ${sizeRaw}`);
+    }
+  }
+  const frames = Number(rp.frames);
+  if (frames > 0) parts.push(`${frames} 帧（约 ${(frames / 24).toFixed(2)}s）`);
+  if (rp.seed != null) parts.push(`seed ${rp.seed}`);
+  if (rp.audio) parts.push(`音频 ${String(rp.audio) === 'none' ? '静音' : String(rp.audio)}`);
+  if (rp.last_frame) parts.push(rp.first_frame ? '首帧+尾帧' : '尾帧锁定');
+  else if (rp.first_frame) parts.push('首帧图');
+  if (Array.isArray(rp.refs) && rp.refs.length) parts.push(`${rp.refs.length} 张参考图`);
+  return parts.length ? parts.join(' · ') : '默认生成参数';
+}
 
 const SIZE_OPTIONS = [
   { value: '640x352', label: '640×352 · 快速试跑档（约 40 秒，推荐先测）' },
@@ -52,7 +81,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [promptDirty, setPromptDirty] = useState(false);
   const [useTemplate, setUseTemplate] = useState(true);
   const [refsText, setRefsText] = useState('');
-  const [overrideSize, setOverrideSize] = useState('');
+  const [overrideSize, setOverrideSize] = useState(() => { try { return localStorage.getItem('cinepilot_tela_size') || ''; } catch { return ''; } });
+  useEffect(() => { try { localStorage.setItem('cinepilot_tela_size', overrideSize); } catch { /* ignore */ } }, [overrideSize]);
   const [overrideFrames, setOverrideFrames] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
   const [audio, setAudio] = useState('generate');
@@ -362,7 +392,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           })()}</strong>
           <span className="tag">{STATUS_TEXT[j.status] || j.status}{['queued', 'running'].includes(j.status) ? ` ${j.progress}%` : ''}</span>
         </div>
-        <div className="hint">{({ ref2va: '参考图模式 Ref2VA', fl2va: '首尾帧模式 FL2VA', t2va: '文生视频 T2VA' } as Record<string, string>)[j.mode] || j.mode} · {j.created_at ? new Date(j.created_at).toLocaleString() : ''} · 任务 {j.id.slice(0, 8)} · 远端 {j.remote_video_id?.slice(0, 14) || '未提交'}</div>
+        <div className="hint" style={{ marginTop: 3 }}>{paramsSummary(j)}</div>
+        <div className="hint" style={{ fontSize: 11, opacity: 0.8 }}>{j.created_at ? new Date(j.created_at).toLocaleString() : ''} · 任务 {j.id.slice(0, 8)}{j.remote_video_id ? ' · 远端 ' + j.remote_video_id.slice(0, 14) : ''}</div>
         <details style={{ marginTop: 4 }}>
           <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
           <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
