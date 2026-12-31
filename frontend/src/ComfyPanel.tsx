@@ -136,21 +136,29 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     setShowMapping(false);
   }, [activeTpl?.id]);
 
-  // Restore project's chosen workflow template once templates are loaded
+  // Restore project's chosen workflow template once templates are loaded or project changes
   const restoredProjRef = useRef<string | null>(null);
   useEffect(() => {
     if (!templates.length) return;
     const projKey = project?.id || '__global__';
-    if (restoredProjRef.current === projKey) return;
-    restoredProjRef.current = projKey;
+    const signature = `${projKey}:${templates.map(t => t.id).join(',')}`;
+    if (restoredProjRef.current === signature) return;
+    restoredProjRef.current = signature;
     try {
-      const savedId = localStorage.getItem('cinepilot_comfy_tpl:' + projKey) || localStorage.getItem('cinepilot_comfy_tpl:__global__');
+      const savedId = localStorage.getItem('cinepilot_comfy_tpl:' + projKey);
       if (savedId) {
         const found = templates.find(t => t.id === savedId);
-        if (found) setActiveTpl(prev => prev ? prev : found);
+        if (found && found.id !== activeTpl?.id) {
+          setActiveTpl(found);
+          return;
+        }
+      }
+      if (activeTpl && !templates.some(t => t.id === activeTpl.id)) {
+        // Currently selected template was deleted
+        setActiveTpl(null);
       }
     } catch { /* ignore */ }
-  }, [templates, project?.id]);
+  }, [templates, project?.id, activeTpl?.id]);
 
   const loadInstalls = useCallback(async () => {
     try {
@@ -462,17 +470,23 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       </section>
     </div>
 
-    {activeTpl && <section className="panel stepSection step-teal" style={{ marginBottom: 14 }}>
-      <div className="row space" style={{ marginBottom: showMapping ? 14 : 0 }}>
+    {activeTpl && !showMapping && (
+      <div className="row" style={{ marginTop: -4, marginBottom: 12, padding: '0 4px', fontSize: 'calc(12.5px * var(--font-scale))', color: 'var(--text-muted)', alignItems: 'center', gap: 10 }}>
+        <span style={{ color: '#3ed9c5' }}>✓ 当前工作流：{activeTpl.name}</span>
+        <span>（提示词、尺寸、帧数、种子与参考图槽位已自动完成映射，无需手动设置）</span>
+        <button type="button" style={{ padding: '3px 10px', fontSize: 'inherit' }} onClick={() => setShowMapping(true)}>手动调整槽位映射</button>
+      </div>
+    )}
+    {activeTpl && showMapping && <section className="panel stepSection step-teal" style={{ marginBottom: 14 }}>
+      <div className="row space" style={{ marginBottom: 14 }}>
         <div>
-          <h2 className="stepHead" style={{ margin: 0 }}><span className="stepBadge">③</span>槽位映射（已自动完成）</h2>
-          {!showMapping && <p className="hint" style={{ margin: '4px 0 0' }}>当前工作流：{activeTpl.name} · 提示词 {effectiveMapping.prompt ? '已映射' : '未映射'}{effectiveMapping.width ? ' · 尺寸/帧数/种子已自动适配' : ''}。自动映射已生效，无需手动调整即可直接提交。</p>}
+          <h2 className="stepHead" style={{ margin: 0 }}><span className="stepBadge">③</span>槽位映射（手动调整）</h2>
         </div>
         <div className="row">
-          <button type="button" onClick={() => setShowMapping(v => !v)}>{showMapping ? '收起槽位映射' : '编辑槽位映射（可选）'}</button>
+          <button type="button" onClick={() => setShowMapping(false)}>收起并隐藏槽位映射</button>
         </div>
       </div>
-      {showMapping && <>
+      <>
       {activeTpl.cloud_risk_nodes.length > 0 && <div className="panel" style={{ borderColor: '#d94f4f', background: 'rgba(217, 79, 79, 0.12)', marginBottom: 12 }}>
         <strong style={{ color: '#e05252' }}>⚠️ 检测到疑似云端 API 计费节点</strong>
         <p style={{ color: '#9c2b2b', fontSize: 13, marginBottom: 0 }}>{activeTpl.cloud_risk_nodes.map(n => `节点 ${n.node_id}（${n.class_type}）`).join('；')}。提交时系统会要求你再次确认扣费风险，绝不静默执行。</p>
@@ -495,7 +509,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       <div className="row" style={{ marginTop: 6 }}>
         <button className="primary" onClick={() => void saveMapping()} disabled={busyLocal}>▣ 保存映射设置</button>
       </div>
-      </>}
+      </>
     </section>}
 
 

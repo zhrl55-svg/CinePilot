@@ -57,7 +57,8 @@ describe('ComfyPanel', () => {
     fireEvent.change(screen.getByLabelText(/粘贴 ComfyUI JSON/), { target: { value: JSON.stringify({ nodes: [], links: [] }) } });
     await userEvent.click(screen.getByRole('button', { name: '解析并导入 JSON' }));
     expect(screen.queryByLabelText('正向提示词')).toBeNull();
-    await userEvent.click(await screen.findByRole('button', { name: '编辑槽位映射（可选）' }));
+    expect(screen.queryByRole('heading', { name: /槽位映射/ })).toBeNull();
+    await userEvent.click(await screen.findByRole('button', { name: '手动调整槽位映射' }));
     expect((await screen.findByLabelText('正向提示词') as HTMLSelectElement).value).toBe('3::prompt');
     await userEvent.click(screen.getByRole('button', { name: '▣ 保存映射设置' }));
     await waitFor(() => expect(mappingSaved).toBe(true));
@@ -131,5 +132,43 @@ describe('ComfyPanel resolution dropdown', () => {
     expect(screen.queryByText(/覆盖宽度/)).toBeNull();
     fireEvent.change(sel, { target: { value: '704x1280' } });
     expect(localStorage.getItem('cinepilot_comfy_size')).toBe('704x1280');
+  });
+});
+
+describe('ComfyPanel per-project template persistence', () => {
+  it('restores chosen template when switching back to a project and hides mapping panel by default', async () => {
+    localStorage.clear();
+    const mkTpl = (id: string, name: string) => ({
+      id, name, model_family: 'ltx25', source_format: 'api', node_count: 20,
+      slot_mapping: { prompt: { node_id: '9', field: 'text' } }, cloud_risk_nodes: [], is_preset: true,
+      workflow_json: { '9': { class_type: 'CLIPTextEncode', inputs: { text: 'hi' } } },
+    });
+    mockFetch({
+      'GET /comfyui/status': { online: true, base_url: 'http://127.0.0.1:8188', message: '在线' },
+      'GET /comfyui/templates': { items: [mkTpl('ta', '模板A'), mkTpl('tb', '模板B')] },
+      'GET /comfyui/jobs': { items: [] },
+    });
+    const proj1 = { id: 'p1', name: '项目一', aspect_ratio: '16:9' } as never;
+    const proj2 = { id: 'p2', name: '项目二', aspect_ratio: '16:9' } as never;
+    const shots = [{ id: 's1', action: '奔跑', duration_ms: 3000 } as never];
+    const { rerender } = render(<ComfyPanel api={createApi()} project={proj1} shots={shots} confirmFn={() => true} onNotice={() => {}} />);
+    await screen.findByText('模板A');
+    // Default: no mapping panel heading visible
+    expect(screen.queryByRole('heading', { name: /槽位映射/ })).toBeNull();
+
+    // Select 模板A in project 1
+    const cardA = screen.getByText('模板A').closest('.assetCard')!;
+    await userEvent.click(Array.from(cardA.querySelectorAll('button')).find(b => b.textContent?.includes('选用此模板'))!);
+    await waitFor(() => expect(localStorage.getItem('cinepilot_comfy_tpl:p1')).toBe('ta'));
+
+    // Switch to project 2 and select 模板B
+    rerender(<ComfyPanel api={createApi()} project={proj2} shots={shots} confirmFn={() => true} onNotice={() => {}} />);
+    const cardB = screen.getByText('模板B').closest('.assetCard')!;
+    await userEvent.click(Array.from(cardB.querySelectorAll('button')).find(b => b.textContent?.includes('选用此模板'))!);
+    await waitFor(() => expect(localStorage.getItem('cinepilot_comfy_tpl:p2')).toBe('tb'));
+
+    // Switch back to project 1 -> active template should become 模板A again
+    rerender(<ComfyPanel api={createApi()} project={proj1} shots={shots} confirmFn={() => true} onNotice={() => {}} />);
+    await waitFor(() => expect(screen.getByText('✓ 当前工作流：模板A')).toBeInTheDocument());
   });
 });
