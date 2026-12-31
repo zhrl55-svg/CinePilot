@@ -105,6 +105,7 @@ export function App({
     try { localStorage.setItem('cinepilot_font_scale', fontScale); } catch { /* storage unavailable */ }
   }, [fontScale]);
   const [busy, setBusy] = useState(false);
+  const [needProjFor, setNeedProjFor] = useState<null | 'save' | 'draft' | 'replace'>(null);
 
   const [models, setModels] = useState<ModelVersion[]>([]);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
@@ -227,6 +228,19 @@ export function App({
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
+  const createProjectAndBind = async (projName: string, projKind: string, ratio: string, secs: number): Promise<boolean> => {
+    setBusy(true);
+    try {
+      const p = await api<Project>('/projects', {
+        method: 'POST',
+        body: JSON.stringify({ name: projName.trim(), project_type: projKind, aspect_ratio: ratio, target_duration_ms: Math.round(secs * 1000), language: 'zh-CN' }),
+      });
+      await refreshProjects();
+      setProject(p);
+      return true;
+    } catch (e) { alertError(e); return false; } finally { setBusy(false); }
+  };
+
   const deleteProject = async (p: Project) => {
     if (!confirmFn(`确定删除项目「${p.name}」及其剧本、镜头、角色场景？此操作不可撤销。`)) return;
     setBusy(true);
@@ -238,7 +252,7 @@ export function App({
   };
 
   const saveScript = async () => {
-    if (!project) { setNotice('请先创建或选择项目'); return; }
+    if (!project) { setNeedProjFor('save'); return; }
     if (!script.trim()) { setNotice('剧本不能为空'); return; }
     if (new TextEncoder().encode(script).length > 100 * 1024) { setNotice('剧本超过 100KB 上限，请拆分后保存'); return; }
     setBusy(true);
@@ -249,7 +263,7 @@ export function App({
   };
 
   const generateStoryboard = async (preserveExisting = true) => {
-    if (!project) { setNotice('请先选择项目'); return; }
+    if (!project) { setNeedProjFor(preserveExisting ? 'draft' : 'replace'); setNotice('歌词已保留：请先选择或新建一个项目来存放分镜'); return; }
     setBusy(true);
     try {
       // Save latest script first so the planner uses exactly what is in the editor
@@ -275,6 +289,15 @@ export function App({
       }
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
+
+  useEffect(() => {
+    if (!project || !needProjFor) return;
+    const kind = needProjFor;
+    setNeedProjFor(null);
+    if (kind === 'save') void saveScript();
+    else void generateStoryboard(kind === 'draft');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project?.id, needProjFor]);
 
   const applyDraft = async (jobId: string, mode: 'append' | 'replace') => {
     if (!project) return;
@@ -621,14 +644,41 @@ export function App({
         <label className="field">故事 / 歌词<textarea className="large" value={script} onChange={e => setScript(e.target.value)} placeholder="夜晚，城市灯光倒映在雨后的街道上。女主站在窗前，缓缓抬头望向天空……" /></label>
         <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
         <div className="row">
-          <button disabled={busy || !project} onClick={saveScript}>▣ 保存剧本修订</button>
-          <button className="primary" disabled={!project || busy} onClick={() => void generateStoryboard(true)}>✦ 生成 AI 分镜草稿（保留现有）</button>
-          <button disabled={!project || busy} onClick={() => void generateStoryboard(false)}>直接生成并替换分镜</button>
+          <button disabled={busy || !script.trim()} onClick={saveScript}>▣ 保存剧本修订</button>
+          <button className="primary" disabled={busy || !script.trim()} onClick={() => void generateStoryboard(true)}>✦ 生成 AI 分镜草稿（保留现有）</button>
+          <button disabled={busy || !script.trim()} onClick={() => void generateStoryboard(false)}>直接生成并替换分镜</button>
           <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
           <ScriptOptimizeBar api={api} script={script} contentType={scriptType}
             onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
             onNotice={setNotice} />
         </div>
+
+        {!project && script.trim() && (
+          <div className="panel insetBox" style={{ marginTop: 12, border: '1px dashed #a58cff' }} role="region" aria-label="选择项目以继续">
+            <strong>📁 当前还没打开项目 —— 你的内容已保留在上方文本框中</strong>
+            <p className="hint">分镜、角色和参考图都保存在具体项目下。新建一个项目或打开现有项目后，即可一键生成分镜草稿：</p>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="primary" disabled={busy}
+                onClick={async () => {
+                  const title = script.trim().split('\n')[0].replace(/[《》\[\]]/g, '').slice(0, 14) || '新作品';
+                  const kindPending = needProjFor || 'draft';
+                  await createProjectAndBind(`${title}（AI 创作）`, scriptType === 'lyrics' ? 'music_video' : 'short_film', '16:9', 30);
+                  setNeedProjFor(kindPending);
+                }}>
+                ＋ 一键新建项目并继续
+              </button>
+              {projects.length > 0 && (
+                <select aria-label="选择已有项目绑定" defaultValue="" onChange={e => {
+                  const p = projects.find(x => x.id === e.target.value);
+                  if (p) setProject(p);
+                }} style={{ width: 'auto', minWidth: 240 }}>
+                  <option value="" disabled>或选择已有项目打开…</option>
+                  {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              )}
+            </div>
+          </div>
+        )}
 
         {draftJob?.result && <div className="panel" style={{ marginTop: 16 }}>
           <div className="row space"><h2>分镜草稿预览（任务 {draftJob.job_id.slice(0, 8)}）</h2><span className="tag">{draftJob.result.shots.length} 个镜头</span></div>

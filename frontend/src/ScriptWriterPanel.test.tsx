@@ -53,3 +53,26 @@ describe('ScriptOptimizeBar (in script input panel)', () => {
     expect(calls[0]).toContain('"mode":"optimize"');
   });
 });
+
+describe('Script input without a project selected', () => {
+  it('keeps storyboard button enabled when text exists and offers project creation picker', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/projects')) {
+        return new Response(JSON.stringify([{ id: 'p1', name: '已有项目', project_type: 'music_video', aspect_ratio: '16:9', target_duration_ms: 30000, language: 'zh-CN', status: 'draft', revision: 1 }]), { status: 200 });
+      }
+      return new Response(JSON.stringify({ items: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const { render: r2 } = await import('@testing-library/react');
+    const { App } = await import('./App');
+    r2(React.createElement(App, { initialProjectId: undefined }));
+    await userEvent.click((await screen.findAllByRole('button', { name: /AI 导演/ }))[0]);
+    const ta = await screen.findByPlaceholderText(/夜晚，城市灯光/);
+    await userEvent.type(ta, '月光爬上旧院墙，照见娘亲补衣裳');
+    const btn = screen.getByRole('button', { name: /生成 AI 分镜草稿（保留现有）/ }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+    await userEvent.click(btn);
+    await screen.findByText(/当前还没打开项目/);
+    expect(screen.getByRole('button', { name: /一键新建项目并继续/ })).toBeInTheDocument();
+  });
+});
