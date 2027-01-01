@@ -53,7 +53,7 @@ describe('PromptEditorBox draft persistence and save button', () => {
   it('restores an English-only draft and still translates the empty Chinese box', async () => {
     localStorage.clear();
     const compileUrl = '/shots/s1/compiled-prompt';
-    localStorage.setItem(`cinepilot_prompt_draft:s1:${compileUrl}:v2`, JSON.stringify({ en: 'Cached English prompt', cn: '' }));
+    localStorage.setItem(`cinepilot_prompt_draft:s1:${compileUrl}:v3`, JSON.stringify({ en: 'Cached English prompt', cn: '' }));
     const api = vi.fn(async (path: string) => {
       if (path.startsWith('/shots/')) return { prompt: 'Server compiled prompt' };
       return { chinese: '缓存英文的中文译文', used_llm: true };
