@@ -774,6 +774,26 @@ def cancel_job(db: Session, job: ComfyJob, base_url: str | None = None) -> Comfy
 LOCAL_MODEL_SEEDS = [
     {
         "model": {
+            "provider": "wan_local", "model_key": "wan2.2-ti2v-5b", "version_label": "TI2V 5B · ComfyUI 本地工作流",
+            "support_level": "manual_workflow", "verification_status": "partial",
+            "documentation_url": "https://docs.comfy.org/tutorials/video/wan/wan2_2",
+            "capabilities": {
+                "text_to_video": True, "image_to_video": True, "first_frame": True,
+                "last_frame": None, "reference_images": None, "native_audio": False,
+            },
+            "constraints": {
+                "durations_ms": None, "fps": 24, "aspect_ratios": ["16:9", "9:16", "1:1"],
+                "resolution_max": "720p", "parameters": "5B",
+                "workflow_note": "需要在本机 ComfyUI 导入 Wan2.2 TI2V 5B 工作流；此条目提供模型适配与提示词信息，不代表内置一键预设。",
+            },
+        },
+        "evidence": [
+            ("model_modes", "https://docs.comfy.org/tutorials/video/wan/wan2_2", "ComfyUI 官方 Wan2.2 文档列出 TI2V 5B 混合版本，支持文生视频与图生视频，分辨率最高 720p。"),
+            ("local_workflow", "https://docs.comfy.org/tutorials/video/wan/wan2_2", "官方提供本地 ComfyUI 工作流与模型文件说明；Wan2.2 TI2V 5B 通过 ComfyUI 原生工作流运行。CinePilot 当前按手动工作流支持标注，未声称已完成 Wan 本机出片实测。"),
+        ],
+    },
+    {
+        "model": {
             "provider": "minimax_local", "model_key": "minimax-h3", "version_label": "ComfyUI-local (2026-12-30 verified)",
             "support_level": "local_generation", "verification_status": "partial",
             "documentation_url": "https://docs.comfy.org/tutorials/video/minimax/minimax-h3",

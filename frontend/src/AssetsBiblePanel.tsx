@@ -1,18 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ApiFn } from './api';
-import type { Character, Scene } from './types';
+import type { AssetImage, Character, Scene } from './types';
 
 function englishTraits(a: Character | Scene): string[] {
   const dicts = 'appearance' in a ? [a.appearance, a.wardrobe] : [a.environment, a.lighting];
   return dicts.map(d => (d && typeof d.en === 'string' ? d.en.trim() : '')).filter(Boolean);
 }
 
+type ImagePromptModel = 'z-image' | 'chatgpt' | 'muse' | 'generic';
+function detailLines(dict: Record<string, string> | undefined): string[] {
+  if (!dict) return [];
+  return Object.entries(dict)
+    .filter(([key, value]) => key !== 'en' && typeof value === 'string' && value.trim())
+    .map(([key, value]) => `${key}: ${value.trim()}`);
+}
+
 export function AssetsBiblePanel({
-  api, project, characters, scenes, busy, onNotice, onError, confirmFn,
+  api, apiBase, getAuthToken, project, characters, scenes, busy, onNotice, onError, confirmFn,
   refreshBible, refreshShots, legacyAssets, onLegacyMigrated,
   onAutoGenerate, autoGenerating,
 }: {
-  api: ApiFn; project: { id: string } | null; characters: Character[]; scenes: Scene[]; busy: boolean;
+  api: ApiFn; apiBase: string; getAuthToken?: () => string; project: { id: string } | null; characters: Character[]; scenes: Scene[]; busy: boolean;
   onNotice: (msg: string) => void; onError: (e: unknown) => void;
   confirmFn: (msg: string) => boolean;
   refreshBible: (id: string) => Promise<unknown>;
@@ -29,7 +37,107 @@ export function AssetsBiblePanel({
   const [assetEnglish, setAssetEnglish] = useState('');
   const [editingEn, setEditingEn] = useState<{ id: string; text: string } | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
-  const off = busy || localBusy;
+  const [assetImages, setAssetImages] = useState<Record<string, AssetImage[]>>({});
+  const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
+  const [imageGeneratingId, setImageGeneratingId] = useState<string | null>(null);
+  const [imagePromptModel, setImagePromptModel] = useState<ImagePromptModel>('chatgpt');
+  const off = busy || localBusy || !!imageGeneratingId;
+
+  const refreshAssetImages = async () => {
+    if (!project) return;
+    const assets = [...characters.map(a => ({ type: 'character', id: a.id })), ...scenes.map(a => ({ type: 'scene', id: a.id }))];
+    const next: Record<string, AssetImage[]> = {};
+    for (const asset of assets) {
+      const res = await api<{ items: AssetImage[] }>(`/assets/${asset.type}/${asset.id}/images`);
+      next[asset.id] = res.items;
+    }
+    setAssetImages(next);
+    const auth = getAuthToken?.();
+    const pairs = await Promise.all(Object.values(next).flat().map(async item => {
+      const response = await fetch(`${apiBase}${item.file_url}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} });
+      if (!response.ok) return [item.id, ''] as const;
+      return [item.id, URL.createObjectURL(await response.blob())] as const;
+    }));
+    setImageUrls(Object.fromEntries(pairs.filter(([, url]) => !!url)));
+  };
+
+  useEffect(() => { void refreshAssetImages().catch(() => setAssetImages({})); }, [project?.id, characters, scenes]);
+  useEffect(() => () => { Object.values(imageUrls).forEach(url => URL.revokeObjectURL(url)); }, [imageUrls]);
+
+  const imagePrompt = (a: Character | Scene, model: ImagePromptModel = imagePromptModel) => {
+    const isCharacter = 'appearance' in a;
+    const detail = isCharacter
+      ? [...detailLines(a.appearance), ...detailLines(a.wardrobe)]
+      : [...detailLines(a.environment), ...detailLines(a.lighting)];
+    const fixed = [a.description.trim(), ...detail, ...(englishTraits(a) || [])].filter(Boolean).join('\n');
+    const subject = isCharacter
+      ? `角色：${a.name}\n角色设定：${fixed || '按名称和已有设定表现，不补造未提供的外貌信息'}\n锁定特征：${a.locked_fields.join('、') || '无额外锁定字段'}`
+      : `场景：${a.name}\n地点：${a.location || '未单独指定'}\n场景设定：${fixed || '按名称和已有设定表现，不补造未提供的环境信息'}\n锁定特征：${a.locked_fields.join('、') || '无额外锁定字段'}`;
+    if (isCharacter && model === 'z-image') {
+      return `生成影视分镜用的角色视觉参考图。严格依据以下角色资料，资料中的外貌、年龄感、发型、体型、服装和配色是固定事实；不要自行改动或添加未写明的身份特征。\n${subject}\n画面要求：只出现该角色一人，完整全身，站立自然的正面偏四分之三视角，双手和服装轮廓清楚，面部可辨认，纯净浅灰摄影棚背景，柔和均匀光线，写实电影概念摄影，适合后续镜头维持角色身份。单张图、单个人、单一姿势；不要多视图拼版、角色重复、文字、标签、边框、水印或额外道具。`;
+    }
+    if (!isCharacter && model === 'z-image') {
+      return `生成影视分镜用的场景视觉参考图。严格依据以下场景资料表现空间、时代、材质、天气和光线；不要添加资料中没有的建筑、标识或时代元素。\n${subject}\n画面要求：宽幅建立镜头构图，清楚呈现场景纵深、主要空间布局和关键环境特征，写实电影概念摄影，自然可信的光影，画面无人，除非场景设定明确要求有人。单张图；不要文字、字幕、标识、水印、拼贴或边框。`;
+    }
+    const base = isCharacter
+      ? `影视角色参考图。请把以下资料当作固定设定，逐项准确表现，不补造资料没有提供的外貌、服饰、配色或身份特征。\n${subject}\n生成单张全身角色概念图，正面偏四分之三自然站姿，面部和服装细节清晰，简洁浅灰背景、柔和棚拍光，写实电影概念摄影。只画一个人，不要拼版、多视图、文字、标签、水印或额外道具。`
+      : `影视场景参考图。请把以下资料当作固定设定，准确表现空间布局、材质、天气与光线，不增添资料没有提到的时代或建筑元素。\n${subject}\n生成单张宽幅场景建立镜头，突出空间纵深和关键环境特征，写实电影概念摄影、自然可信的光影。默认不出现人物；不要文字、字幕、标识、水印、拼贴或边框。`;
+    if (model === 'chatgpt') return `请为 CinePilot 影视项目创作一张可供后续分镜复用的高质量视觉参考图。\n${base}\n保持清晰、克制、容易在后续画面中复现。`;
+    if (model === 'muse') return `影视创作视觉参考图：\n${subject}\n${base}\n优先保证设定准确、主体清楚、构图简单，方便后续镜头保持一致。`;
+    return `${base}\n重要：设定准确性优先于自由发挥。`;
+  };
+
+  const copyImagePrompt = async (a: Character | Scene) => {
+    const prompt = imagePrompt(a);
+    try { await navigator.clipboard.writeText(prompt); onNotice(`已复制「${a.name}」的生图提示词`); }
+    catch { onNotice(prompt); }
+  };
+
+  const importAssetImage = async (a: Character | Scene, file?: File) => {
+    if (!project || !file) return;
+    const type = 'appearance' in a ? 'character' : 'scene';
+    const form = new FormData(); form.append('image', file); form.append('prompt', imagePrompt(a));
+    setLocalBusy(true);
+    try {
+      await api(`/assets/${type}/${a.id}/images`, { method: 'POST', body: form });
+      await refreshAssetImages();
+      onNotice(`已导入「${a.name}」候选图；确认后会自动注入使用该${type === 'character' ? '角色' : '场景'}的分镜`);
+    } catch (e) { onError(e); } finally { setLocalBusy(false); }
+  };
+
+  const generateAssetImage = async (a: Character | Scene) => {
+    if (!project) return;
+    if (!confirmFn(`将使用本地 ComfyUI + Z-Image-Turbo INT8 为「${a.name}」生图。任务会占用 GPU；当前 RTX 3060 12GB 可能需要系统内存卸载，生成速度会受影响。继续吗？`)) return;
+    const type = 'appearance' in a ? 'character' : 'scene';
+    const form = new FormData(); form.append('prompt', imagePrompt(a, 'z-image')); form.append('confirm_local_gpu', 'true');
+    setImageGeneratingId(a.id);
+    try {
+      const started = await api<{ job: { id: string; status: string; error_message?: string } }>(`/assets/${type}/${a.id}/images/generate`, { method: 'POST', body: form });
+      if (started.job.status === 'failed') throw new Error(started.job.error_message || 'ComfyUI 生图任务提交失败');
+      const deadline = Date.now() + 15 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        const result = await api<{ job: { status: string; error_message?: string } }>(`/asset-image-jobs/${started.job.id}`);
+        if (result.job.status === 'succeeded') {
+          await refreshAssetImages();
+          onNotice(`已用本地 Z-Image-Turbo 生成「${a.name}」候选图；确认后会自动注入对应分镜`);
+          return;
+        }
+        if (result.job.status === 'failed') throw new Error(result.job.error_message || 'ComfyUI 生图失败');
+      }
+      throw new Error('本地生图仍在运行，可稍后重试刷新候选图；ComfyUI 任务不会被中断。');
+    } catch (e) { onError(e); } finally { setImageGeneratingId(null); }
+  };
+
+  const confirmAssetImage = async (image: AssetImage, name: string) => {
+    setLocalBusy(true);
+    try {
+      const result = await api<{ injected_shots: number; matched_shots: number; already_present: number; skipped_limit: number }>(`/asset-images/${image.id}/confirm`, { method: 'POST' });
+      await refreshAssetImages();
+      await refreshShots(image.project_id);
+      onNotice(`已确认「${name}」图片并注入 ${result.injected_shots} 个分镜参考图${result.already_present ? `，${result.already_present} 个已存在` : ''}${result.skipped_limit ? `，${result.skipped_limit} 个因参考图数量已满而跳过` : ''}`);
+    } catch (e) { onError(e); } finally { setLocalBusy(false); }
+  };
 
   const saveAsset = async () => {
     if (!project) { onNotice('请先选择项目'); return; }
@@ -133,6 +241,11 @@ export function AssetsBiblePanel({
             {list.map(a => <div className="assetCard" key={a.id}>
               <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
               <strong>{a.name}</strong>
+              {(assetImages[a.id] || []).map(image => <div key={image.id} style={{ marginTop: 8 }}>
+                {imageUrls[image.id] && <img src={imageUrls[image.id]} alt={`${a.name}概念图`} style={{ width: '100%', maxHeight: 220, objectFit: 'contain', borderRadius: 8, background: 'rgba(0,0,0,.15)' }} />}
+                <small className="hint" style={{ display: 'block' }}>{image.is_confirmed ? '已确认' : '候选图'} · {image.original_name}</small>
+                {!image.is_confirmed && <button type="button" disabled={off} style={{ marginTop: 5 }} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
+              </div>)}
               <p>{a.description || '暂无描述'}</p>
               {englishTraits(a).length > 0 && <small className="hint" style={{ display: 'block' }} title="会注入到各模型的英文视频提示词中">英文设定：{englishTraits(a).join('；')}</small>}
               <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
@@ -141,6 +254,16 @@ export function AssetsBiblePanel({
                   placeholder={assetType === 'characters' ? 'a young man in his twenties with short black hair, wearing a simple beige linen coat' : 'vast green grassland with a winding silver river, soft golden morning light'} />
               </label>}
               <div className="row" style={{ marginTop: 8 }}>
+                <button type="button" disabled={off} onClick={() => void copyImagePrompt(a)}>复制生图提示词</button>
+                <select aria-label="生图提示词适配模型" disabled={off} value={imagePromptModel} onChange={e => setImagePromptModel(e.target.value as ImagePromptModel)}>
+                  <option value="chatgpt">ChatGPT Images</option><option value="muse">Meta Muse</option><option value="generic">通用格式</option><option value="z-image">Z-Image-Turbo</option>
+                </select>
+                <button type="button" className="primary" disabled={off || imageGeneratingId === a.id || !project} onClick={() => void generateAssetImage(a)}>
+                  {imageGeneratingId === a.id ? <><span className="workingSpinner" aria-hidden="true" />本地 ComfyUI 生图中…</> : '✦ ComfyUI 本地生图'}
+                </button>
+                <label className="button" style={{ display: 'inline-flex', alignItems: 'center', cursor: off ? 'wait' : 'pointer' }}>
+                  导入生成图<input type="file" accept="image/png,image/jpeg,image/webp" disabled={off} style={{ display: 'none' }} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void importAssetImage(a, file); }} />
+                </label>
                 {editingEn?.id === a.id
                   ? <><button type="button" className="primary" disabled={off} onClick={() => void saveEnglishTraits(a)}>保存英文设定</button><button type="button" onClick={() => setEditingEn(null)}>取消</button></>
                   : <button type="button" onClick={() => setEditingEn({ id: a.id, text: ('appearance' in a ? a.appearance?.en : a.environment?.en) || '' })}>编辑英文设定</button>}

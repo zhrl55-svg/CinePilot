@@ -7,9 +7,6 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./cinepilot.db"
     cors_origins: str = "http://localhost:5173"
 
-    # Offline commercial license verification. Private signing keys are never shipped with CinePilot.
-    license_public_key: str = ""
-    license_data_dir: str = "data/license"
     support_email: str = ""
 
     # Local-first security defaults: single-user local mode keeps auth off and allows normal editing.
@@ -34,6 +31,8 @@ class Settings(BaseSettings):
     comfyui_output_dir: str = "data/comfyui_outputs"
     # Headless background ComfyUI service launch settings (leave blank for auto-detection)
     comfyui_install_dir: str = ""       # e.g. D:\Comfy-Desktop\ComfyUI-Installs\comfyui (2)\ComfyUI
+    comfyui_workflows_dir: str = ""     # optional user workflow directory to scan
+    comfyui_image_workflow_path: str = "" # optional selected local image generation workflow JSON
     comfyui_python_path: str = ""       # defaults to <install_dir>\.venv\Scripts\python.exe
     comfyui_extra_model_paths: str = "" # comma-separated extra_model_paths.yaml files
     comfyui_input_dir: str = ""
@@ -47,6 +46,7 @@ class Settings(BaseSettings):
     tela_timeout_s: float = 10.0
     tela_output_dir: str = "data/tela_outputs"
     tela_exe_path: str = ""            # default: auto-detect tela.exe (PATH, %LOCALAPPDATA%\tela\bin, D:/tela)
+    tela_install_dir: str = ""          # selected installation root; used to find tela.exe and model folders
     tela_api_key: str = ""             # inline key (optional); prefer tela_api_key_file
     tela_api_key_file: str = ""        # default: auto-detect D:/tela/serve/api.key, else generated under data/
     tela_models_dir: str = ""          # default: TELA_MODELS env or D:/tela/models

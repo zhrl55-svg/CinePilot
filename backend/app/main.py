@@ -8,24 +8,28 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.api.comfy_routes import router as comfy_router
+from app.api.asset_image_routes import router as asset_image_router
 from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
 from app.api.llm_routes import router as llm_router
-from app.api.license_routes import router as license_router
+from app.api.local_engine_routes import router as local_engine_router
 from app.api.mv_routes import router as mv_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
 from app.api.shot_ref_routes import router as shot_ref_router
+from app.api.support_routes import router as support_router
 from app.api.tela_routes import router as tela_router
 from app.db.base import SessionLocal
 from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
+from app.services.local_engine_settings import load_local_engine_settings
 from app.services.tela import ensure_tela_model_seeds
 from app.settings import settings
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ARG001
+    load_local_engine_settings()
     try:
         with SessionLocal() as db:
             ensure_seed_models(db)
@@ -50,10 +54,12 @@ register_error_handlers(app)
 app.include_router(router)
 app.include_router(extra_router)
 app.include_router(comfy_router)
+app.include_router(asset_image_router)
 app.include_router(tela_router)
 app.include_router(mv_router)
 app.include_router(llm_router)
-app.include_router(license_router)
+app.include_router(local_engine_router)
+app.include_router(support_router)
 app.include_router(shot_ref_router)
 
 # A built frontend can be served by the local API process for a single-origin

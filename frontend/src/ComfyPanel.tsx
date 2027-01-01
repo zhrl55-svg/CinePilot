@@ -82,6 +82,15 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [presets, setPresets] = useState<{ preset_key: string; name: string; model_family: string; note: string }[]>([]);
 
   useEffect(() => {
+    api<{ settings: { comfyui_base_url?: string; comfyui_install_dir?: string; comfyui_workflows_dir?: string } }>('/settings/local-engines')
+      .then(r => {
+        if (r.settings.comfyui_base_url) setBaseUrl(r.settings.comfyui_base_url);
+        if (r.settings.comfyui_install_dir) setChosenInstallDir(r.settings.comfyui_install_dir);
+        if (r.settings.comfyui_workflows_dir) setLocalDir(r.settings.comfyui_workflows_dir);
+      }).catch(() => { /* keep local defaults */ });
+  }, [api]);
+
+  useEffect(() => {
     api<{ items: typeof presets }>('/comfyui/presets').then(r => setPresets(r.items)).catch(() => setPresets([]));
   }, [api]);
 

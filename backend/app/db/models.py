@@ -122,6 +122,40 @@ class ShotReferenceImage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class AssetImage(Base):
+    """A confirmed or candidate visual image for a project character or scene."""
+    __tablename__ = "asset_images"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20), index=True)  # character | scene
+    asset_id: Mapped[str] = mapped_column(String(36), index=True)
+    original_name: Mapped[str] = mapped_column(String(255), default="")
+    stored_path: Mapped[str] = mapped_column(Text)
+    mime_type: Mapped[str] = mapped_column(String(40), default="image/png")
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    is_confirmed: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class AssetImageGenerationJob(Base):
+    __tablename__ = "asset_image_generation_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    asset_type: Mapped[str] = mapped_column(String(20))
+    asset_id: Mapped[str] = mapped_column(String(36), index=True)
+    prompt_id: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    prompt: Mapped[str] = mapped_column(Text)
+    width: Mapped[int] = mapped_column(Integer, default=768)
+    height: Mapped[int] = mapped_column(Integer, default=1024)
+    seed: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_image_id: Mapped[str | None] = mapped_column(ForeignKey("asset_images.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ShotCharacter(Base):
     __tablename__ = "shot_characters"
     shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), primary_key=True)

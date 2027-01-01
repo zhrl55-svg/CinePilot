@@ -21,6 +21,7 @@ type TelaJob = {
   created_at: string; request_payload?: Record<string, unknown>;
   result_files: { filename: string; local_path?: string; media_type: string; kind: string; download_url?: string; error?: string }[];
 };
+type TelaUpdateCheck = { installed: boolean; version: string; latest_version?: string; update_available?: boolean; check_ok: boolean; error?: string; release_url?: string };
 
 const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
@@ -141,6 +142,14 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [showLogs, setShowLogs] = useState(false);
   const [outputDir, setOutputDir] = useState(() => { try { return localStorage.getItem('cinepilot_tela_output_dir') || ''; } catch { return ''; } });
   const [defaultOutDir, setDefaultOutDir] = useState('');
+  const [updateCheck, setUpdateCheck] = useState<TelaUpdateCheck | null>(null);
+  const [updateJob, setUpdateJob] = useState<{ id: string; status: string; progress?: number; message?: string } | null>(null);
+  useEffect(() => {
+    api<{ settings: { tela_base_url?: string; tela_models_dir?: string } }>('/settings/local-engines')
+      .then(r => {
+        if (r.settings.tela_base_url) setBaseUrl(r.settings.tela_base_url);
+      }).catch(() => { /* keep local defaults */ });
+  }, [api]);
   useEffect(() => {
     try {
       if (outputDir.trim()) localStorage.setItem('cinepilot_tela_output_dir', outputDir.trim());
@@ -152,6 +161,15 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       .then(r => setDefaultOutDir(r.default_path || ''))
       .catch(() => { /* default placeholder is optional */ });
   }, [api]);
+  const checkTelaUpdate = useCallback(async () => {
+    try { setUpdateCheck(await api<TelaUpdateCheck>('/tela/update/check')); }
+    catch (e) { setUpdateCheck({ installed: false, version: '', check_ok: false, error: e instanceof Error ? e.message : String(e) }); }
+  }, [api]);
+  useEffect(() => {
+    void checkTelaUpdate();
+    const timer = setInterval(() => { void checkTelaUpdate(); }, 6 * 60 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [checkTelaUpdate]);
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => { latestBaseUrl.current = baseUrl; }, [baseUrl]);
@@ -171,6 +189,31 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       if (latestBaseUrl.current === requestedUrl) setJobs(j.items);
     } catch { /* ignore polling errors */ }
   }, [api, baseUrl, project?.id]);
+
+  const updateTela = async () => {
+    if (!updateCheck?.update_available || !updateCheck.latest_version) return;
+    if (!confirmFn(`发现 tela 新版 ${updateCheck.latest_version}（当前 ${updateCheck.version}）。CinePilot 会下载官方 Windows 包并验证 SHA-256，停止由 CinePilot 启动的 tela 服务，后台替换程序文件后重新启动服务；模型目录会保留。现在更新吗？`)) return;
+    try {
+      const started = await api<{ job: { id: string; status: string; message?: string } }>('/tela/update', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+      setUpdateJob(started.job);
+      for (let i = 0; i < 600; i++) {
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        const latest = await api<{ job: { id: string; status: string; progress?: number; message?: string } }>(`/tela/update/${started.job.id}`);
+        setUpdateJob(latest.job);
+        if (latest.job.status === 'succeeded') {
+          onNotice(latest.job.message || 'tela 更新完成');
+          await checkTelaUpdate(); await refreshAll();
+          return;
+        }
+        if (latest.job.status === 'failed') {
+          onNotice(latest.job.message || 'tela 更新失败');
+          await checkTelaUpdate();
+          return;
+        }
+      }
+      onNotice('tela 更新仍在后台进行；可稍后刷新更新状态。');
+    } catch (e) { onNotice('tela 更新失败：' + (e instanceof Error ? e.message : String(e))); }
+  };
 
   useEffect(() => {
     void refreshAll();
@@ -333,6 +376,15 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       </p>}
       {showLogs && <pre className="logBox" style={{ marginTop: 8 }}>{logs.join('\n') || '暂无后台日志'}</pre>}
     </GpuStatusBar>
+
+    {updateCheck?.update_available && <section className="panel" style={{ margin: '0 0 12px', borderColor: 'var(--accent, #7c6cff)' }}>
+      <div className="row space" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <div><strong>发现 tela 新版本 {updateCheck.latest_version}</strong><div className="hint">当前版本 {updateCheck.version}。更新仅在你确认后开始，下载官方包并校验签名清单中的 SHA-256。</div></div>
+        <div className="row"><a href={updateCheck.release_url || 'https://github.com/sfumato-ai/tela/releases'} target="_blank" rel="noreferrer">查看官方发布</a><button className="primary" disabled={updateJob?.status === 'running' || updateJob?.status === 'queued'} onClick={() => void updateTela()}>{updateJob?.status === 'running' || updateJob?.status === 'queued' ? `后台更新中 ${updateJob.progress || 0}%` : '确认并后台更新 tela'}</button></div>
+      </div>
+      {updateJob?.message && <p className="hint" style={{ marginBottom: 0 }}>{updateJob.message}</p>}
+    </section>}
+    {updateCheck && !updateCheck.check_ok && <p className="hint" style={{ color: '#d64545' }}>tela 版本检查暂不可用：{updateCheck.error}</p>}
 
     <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
       <h2 className="stepHead"><span className="stepBadge">①</span>选择镜头与生成参数</h2>

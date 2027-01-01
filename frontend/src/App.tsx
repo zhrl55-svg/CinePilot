@@ -10,7 +10,8 @@ import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
 import { translateWithBrowser } from './browserTranslate';
-import { LicensePanel } from './LicensePanel';
+import { SupportServicesPanel } from './SupportServicesPanel';
+import { LocalEnginesSettingsPanel } from './LocalEnginesSettingsPanel';
 
 function assetNoticeText(a?: AssetSummary): string {
   if (!a) return '';
@@ -28,13 +29,17 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'models', label: '模型适配', icon: '◈' },
   { key: 'comfyui', label: '本地 ComfyUI', icon: '🎬' },
   { key: 'tela', label: '本地 tela H3', icon: '🎞️' },
+  { key: 'local_engines', label: '本地引擎设置', icon: '⚙' },
   { key: 'export', label: '导出中心', icon: '⇩' },
-  { key: 'license', label: '授权与支持', icon: '🔐' },
+  { key: 'support', label: '支持与服务', icon: '♡' },
 ];
 type ThemeMode = 'dark' | 'light' | 'midnight' | 'sand';
 const THEME_MODES: ThemeMode[] = ['dark', 'light', 'midnight', 'sand'];
 
 const STATUS_LABEL: Record<string, string> = { verified: '已验证', partial: '部分验证', unverified: '未验证', deprecated: '已弃用' };
+const MODEL_USE_LABEL: Record<string, string> = {
+  local_generation: '本地生成', manual_workflow: '本地工作流', prompt_export: '在线模型 · 提示词适配', api_generation: '用户自有 API',
+};
 
 export function App({
   apiBase = '/api/v1',
@@ -568,7 +573,7 @@ export function App({
         <label className="field">输入类型<select value={scriptType} onChange={e => setScriptType(e.target.value)}><option value="lyrics">歌词 MV</option><option value="script">故事 / 剧本</option><option value="advertisement">广告创意</option><option value="custom">自定义</option></select></label>
         <label className="field">故事 / 歌词<textarea className="large" value={script} onChange={e => setScript(e.target.value)} placeholder="夜晚，城市灯光倒映在雨后的街道上。女主站在窗前，缓缓抬头望向天空……" style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.6 }} /></label>
         <AssetsBiblePanel
-          api={api} project={project} characters={characters} scenes={scenes} busy={busy}
+          api={api} apiBase={apiBase} getAuthToken={getAuthToken} project={project} characters={characters} scenes={scenes} busy={busy}
           onNotice={setNotice} onError={alertError} confirmFn={confirmFn}
           refreshBible={refreshBible} refreshShots={refreshShots}
           legacyAssets={legacyAssets} onLegacyMigrated={() => setLegacyAssets(null)}
@@ -772,13 +777,14 @@ export function App({
         <div className="grid two">
           <section className="panel">
             <h2>◈ 选择目标模型版本（注册表）</h2>
-            <p className="hint">包含<strong>已按官方公开文档核实（2026-12-30）的真实版本</strong>（Gemini Omni 1.2 Flash、Seedance 2.0、Runway gen4.5、Kling 3.0）与两个虚构测试模型。Veo 3.1 Preview 和 Sora 2 官方均已停服，标为「已弃用」且不默认勾选。点击模型可查看能力来源证据。</p>
+            <p className="hint">列表聚焦常用目标：本地 Wan 2.2、LTX、MiniMax，以及在线 Gemini Omni、Kling。在线模型只提供提示词适配；Gemini Omni 和 Kling 不会在本机部署运行。点击模型可查看能力来源证据。</p>
             <div className="modelGrid">{models.map(m => <div key={m.id} className={'modelCard ' + (selectedModels.includes(m.id) ? 'on' : '')} style={{ opacity: m.verification_status === 'deprecated' ? 0.6 : 1 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input type="checkbox" checked={selectedModels.includes(m.id)} onChange={e => setSelectedModels(old => e.target.checked ? [...old, m.id] : old.filter(x => x !== m.id))} />
                 <strong>{m.model_key}</strong>
               </label>
               <small>{m.version_label} · {m.provider}</small>
+              <small>使用方式：{MODEL_USE_LABEL[m.support_level] || m.support_level}</small>
               <small>验证状态：{STATUS_LABEL[m.verification_status] || m.verification_status}{m.is_fictional_test_model ? '（虚构测试）' : ''}</small>
               <small>时长限制：{Array.isArray(m.constraints.durations_ms) ? m.constraints.durations_ms.map(x => Number(x) / 1000 + 's').join('/') : Array.isArray(m.constraints.duration_ms_range) ? `${Number(m.constraints.duration_ms_range[0]) / 1000}~${Number(m.constraints.duration_ms_range[1]) / 1000}s` : '未知 (null)'}</small>
               <button style={{ padding: '5px 8px', fontSize: 12 }} onClick={() => void showEvidence(m)}>查看证据与来源</button>
@@ -814,6 +820,7 @@ export function App({
 
       {page === 'comfyui' && <ComfyPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
       {page === 'tela' && <TelaPanel api={api} project={project} shots={shots} confirmFn={confirmFn} onNotice={setNotice} />}
+      {page === 'local_engines' && <LocalEnginesSettingsPanel api={api} onNotice={setNotice} onError={alertError} />}
 
       {page === 'export' && <>
       <MvRenderPanel api={api} project={project} shots={shots} onNotice={setNotice} />
@@ -831,7 +838,7 @@ export function App({
       </section>
       </>}
 
-      {page === 'license' && <LicensePanel api={api} onNotice={setNotice} confirmFn={confirmFn} />}
+{page === 'support' && <SupportServicesPanel api={api} onNotice={setNotice} />}
 
       {showFeedback && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} role="dialog" aria-modal="true" aria-label="提交试用反馈">
         <div className="panel" style={{ width: 'min(520px, 92vw)', maxHeight: '90vh', overflow: 'auto' }}>

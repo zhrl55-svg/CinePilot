@@ -1,4 +1,4 @@
-"""Model registry (fictional seed models only), compatibility checks and prompt compilation."""
+"""Curated model registry, compatibility checks and prompt compilation."""
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -13,13 +13,11 @@ from app.services.storyboard import shot_character_ids
 
 CHECKED_DATE = datetime(2026, 12, 30, tzinfo=UTC)
 OMNI_DOC_URL = "https://ai.google.dev/gemini-api/docs/omni"
-VEO_DOC_URL = "https://ai.google.dev/gemini-api/docs/video"
 SEEDANCE_DOC_URL = "https://www.volcengine.com/docs/82379/1520757"
 RUNWAY_OPENAPI_URL = "https://docs.dev.runwayml.com/openapi.json"
 RUNWAY_API_REF_URL = "https://docs.dev.runwayml.com/api/"
 KLING_T2V_DOC_URL = "https://kling.ai/document-api/api/video/3-0-omni/text-to-video"
 KLING_I2V_DOC_URL = "https://kling.ai/document-api/api/video/3-0-omni/image-to-video"
-OPENAI_OPENAPI_URL = "https://raw.githubusercontent.com/openai/openai-openapi/master/openapi.yaml"
 
 # Verified strictly from official documentation on 2026-12-30. Unknown/unlisted capabilities stay None.
 REAL_MODEL_SEEDS = [
@@ -140,6 +138,23 @@ REAL_MODEL_SEEDS = [
     },
 ]
 
+# Keep the model picker focused on common, maintained targets. Older database rows
+# remain available to historical compiled prompts but are not offered for new work.
+CURATED_MODEL_KEYS = {
+    ("google_gemini", "gemini-omni-1.2-flash"),
+    ("kling", "kling-3.0"),
+    ("wan_local", "wan2.2-ti2v-5b"),
+    ("ltxv_local", "ltx-2.3"),
+    ("ltxv_local", "ltx-2.5"),
+    ("minimax_local", "minimax-h3"),
+    ("minimax_tela", "minimax-h3-tela"),
+}
+
+
+def is_curated_model(model: ModelVersion) -> bool:
+    return (model.provider, model.model_key) in CURATED_MODEL_KEYS
+
+
 SHOT_SIZE_LABELS = {
     "extreme_wide": "Extreme wide shot", "wide": "Wide shot", "medium": "Medium shot",
     "close_up": "Close-up shot", "extreme_close_up": "Extreme close-up shot", "custom": "Custom framing",
@@ -190,6 +205,8 @@ SEED_MODELS = [
 
 def ensure_seed_models(db: Session) -> None:
     for seed in SEED_MODELS:
+        if (seed["provider"], seed["model_key"]) not in CURATED_MODEL_KEYS:
+            continue
         exists = db.scalar(select(ModelVersion).where(
             ModelVersion.provider == seed["provider"],
             ModelVersion.model_key == seed["model_key"],
@@ -201,6 +218,8 @@ def ensure_seed_models(db: Session) -> None:
     # Verified real model versions + official documentation evidence rows
     for entry in REAL_MODEL_SEEDS:
         data = entry["model"]
+        if (data["provider"], data["model_key"]) not in CURATED_MODEL_KEYS:
+            continue
         mv = db.scalar(select(ModelVersion).where(
             ModelVersion.provider == data["provider"],
             ModelVersion.model_key == data["model_key"],
@@ -221,55 +240,6 @@ def ensure_seed_models(db: Session) -> None:
                     model_version_id=mv.id, capability_key=cap_key, source_url=url,
                     source_type="official_doc", checked_at=CHECKED_DATE, notes=notes,
                 ))
-
-    # Record Veo 3.1 Preview shutdown notice from official doc so users never rely on a dead model ID.
-    veo = db.scalar(select(ModelVersion).where(
-        ModelVersion.provider == "google_gemini", ModelVersion.model_key == "veo-3.1-generate-preview",
-        ModelVersion.version_label == "preview-deprecated-20261022",
-    ))
-    if not veo:
-        veo = ModelVersion(
-            provider="google_gemini", model_key="veo-3.1-generate-preview", version_label="preview-deprecated-20261022",
-            support_level="prompt_export", verification_status="deprecated", documentation_url=VEO_DOC_URL,
-            verified_at=CHECKED_DATE,
-            capabilities={k: None for k in ["text_to_video", "image_to_video", "first_frame", "last_frame", "reference_images", "native_audio"]},
-            constraints={"durations_ms": None, "aspect_ratios": None, "resolutions": None},
-        )
-        db.add(veo)
-        db.flush()
-        db.add(ModelCapabilityEvidence(
-            model_version_id=veo.id, capability_key="lifecycle_status", source_url=VEO_DOC_URL,
-            source_type="official_doc", checked_at=CHECKED_DATE,
-            notes="Gemini API 官方视频文档 noscript 正文明确：Veo 3.1 Preview（veo-3.1-generate-preview / fast / lite）已于 2026-10-22 停服，请迁移至 Gemini Omni Flash (gemini-omni-1.2-flash) 或企业平台 GA 模型。因此所有能力参数保持 null 不沿用旧值。",
-        ))
-
-    # Sora 2 records: OpenAI official OpenAPI spec explicitly documents shutdown on September 24, 2026.
-    # Capability constraints are recorded from official OpenAPI but verification_status is deprecated so users do not call a shut-down endpoint.
-    for model_key, label in [('sora-2', 'sora-2 (shut down 2026-09-24)'), ('sora-2-pro', 'sora-2-pro (shut down 2026-09-24)')]:
-        sora = db.scalar(select(ModelVersion).where(
-            ModelVersion.provider == 'openai_sora', ModelVersion.model_key == model_key, ModelVersion.version_label == label,
-        ))
-        if not sora:
-            sora = ModelVersion(
-                provider='openai_sora', model_key=model_key, version_label=label,
-                support_level='prompt_export', verification_status='deprecated', documentation_url=OPENAI_OPENAPI_URL,
-                verified_at=CHECKED_DATE,
-                capabilities={
-                    'text_to_video': None, 'image_to_video': None, 'first_frame': None,
-                    'last_frame': None, 'reference_images': None, 'native_audio': None,
-                },
-                constraints={
-                    'historical_durations_ms': [4000, 8000, 12000], 'historical_size': ['720x1280', '1280x720', '1024x1792', '1792x1024'],
-                    'durations_ms': None, 'aspect_ratios': None, 'resolutions': None,
-                },
-            )
-            db.add(sora)
-            db.flush()
-            db.add(ModelCapabilityEvidence(
-                model_version_id=sora.id, capability_key='lifecycle_status', source_url=OPENAI_OPENAPI_URL,
-                source_type='official_openapi_github', checked_at=CHECKED_DATE,
-                notes='OpenAI 官方 GitHub openai-openapi 仓库 openapi.yaml（components.schemas.VideoModel x-openai-enum-deprecations）明确：The Videos API and Sora models shut down on September 24, 2026，POST /videos 接口 deprecated: true。官方 allowed values model: sora-2, sora-2-pro；历史参数 seconds 枚举 [4, 8, 12]、size 枚举 [720x1280, 1280x720, 1024x1792, 1792x1024]、input_reference 单张参考图（image_url 或 file_id 二选一）仅作历史参考保留在 constraints.historical_*，当前可用能力一律记 null。',
-            ))
 
     db.commit()
 

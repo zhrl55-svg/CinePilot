@@ -130,9 +130,14 @@ def get_client(base_url: str | None = None, timeout_s: float | None = None) -> T
 def find_tela_exe() -> Path | None:
     if settings.tela_exe_path:
         p = Path(settings.tela_exe_path).expanduser()
-        return p if p.is_file() else None
+        if p.is_file():
+            return p.resolve()
     names = ["tela.exe", "tela"] if os.name == "nt" else ["tela"]
     candidates: list[Path] = []
+    if settings.tela_install_dir:
+        root = Path(settings.tela_install_dir).expanduser()
+        candidates.extend(root / n for n in names)
+        candidates.extend(root / "bin" / n for n in names)
     w = shutil.which("tela")
     if w:
         candidates.append(Path(w))
@@ -149,7 +154,8 @@ def find_tela_exe() -> Path | None:
 
 
 def resolve_models_dir() -> Path:
-    raw = settings.tela_models_dir or os.environ.get("TELA_MODELS") or "D:/tela/models"
+    default_from_install = str(Path(settings.tela_install_dir).expanduser() / "models") if settings.tela_install_dir else ""
+    raw = settings.tela_models_dir or os.environ.get("TELA_MODELS") or default_from_install or "D:/tela/models"
     return Path(raw).expanduser()
 
 

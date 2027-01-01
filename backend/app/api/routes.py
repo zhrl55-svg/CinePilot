@@ -56,7 +56,7 @@ from app.services.bible import (
 )
 from app.services.draft_assets import bind_shot_to_assets, ensure_draft_assets
 from app.services.exporting import build_export_bundle, import_bundle, render_csv, render_markdown
-from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, model_to_dict
+from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, is_curated_model, model_to_dict
 from app.services.planner import generate_storyboard_draft
 from app.services.shot_refs import cleanup_orphan_files, remove_project_ref_dir
 from app.services.storyboard import (
@@ -443,6 +443,7 @@ def consistency_check(project_id: str, payload: ConsistencyCheckRequest | None =
 def list_model_versions(db: Session = Depends(get_db)):
     ensure_seed_models(db)
     rows = db.scalars(select(ModelVersion).order_by(ModelVersion.provider, ModelVersion.model_key, ModelVersion.version_label)).all()
+    rows = [model for model in rows if is_curated_model(model)]
     return {"items": [model_to_dict(m) for m in rows]}
 
 

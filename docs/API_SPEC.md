@@ -1,11 +1,11 @@
 # CinePilot API 接口规范 v0.1
 
-> 状态：**MVP 已全部实现**（2026-12-30 更新）。下表 M2~M5 全部接口（含 `POST /projects/{id}/storyboard-jobs`、`GET /jobs/{id}`、`POST /jobs/{id}/cancel` 以及扩展的 `POST /jobs/{id}/apply`、`POST /jobs/{id}/run`、`GET/POST /shots/{id}/revisions...`、`GET/POST /model-versions/{id}/evidence`）均已实现并通过测试；另补充了 `GET /projects/{id}/scripts`（修订列表，空项目返回 `[]` 而非 404）与 `POST /projects/import`（JSON 往返导入新建项目、不覆盖现有项目）。MVP 只支持提示词导出，不调用第三方视频生成 API。
+> 状态：**本地版 API 规范**。模型注册表只向新选择流程展示常用 Wan 2.2、LTX、MiniMax H3 本地目标，以及 Gemini Omni、Kling 在线提示词适配。ComfyUI/tela 本地生成接口另见下文；Gemini Omni、Kling 不由 CinePilot 在本机执行。
 >
 > 当前实现补充约定：
 > - `PUT /projects/{id}/shots/order` 支持可选 `recalculate_timeline`（默认 `true`，按新顺序紧凑重算 `start_ms`；设为 `false` 时保留原 `start_ms` 并在响应 `timeline_issues` 中报告重叠/空隙）。
 > - 角色/场景更新若修改 `locked_fields` 中的字段，需显式传 `force: true`，否则返回 `409 LOCKED_FIELD_CONFLICT`；删除被引用角色/场景返回 `409 CHARACTER_IN_USE` / `SCENE_IN_USE`，传 `?force=true` 时解除引用后删除。
-> - `GET /model-versions` 当前只内置两个**虚构测试模型**（`example_provider/fictional_video_alpha` 与 `fictional_video_beta`），能力未知处使用 `null` 并给出 `CAPABILITY_UNKNOWN` warning。
+> - `GET /model-versions` 只返回策展列表中的常用模型。旧模型记录不会作为新目标展示；未知能力使用 `null` 并给出兼容性 warning。
 
 ## 1. 基础约定
 - Base URL：`/api/v1`；HTTPS（正式部署）；JSON 请求/响应，UTF-8。
@@ -16,6 +16,16 @@
 - 失败：`400` 语法/业务参数、`401` 未认证、`403` 无权限、`404` 不存在、`409` 版本冲突、`413` 上传超限、`422` Schema校验失败、`429` 限流、`500` 内部错误、`503` 模型服务不可用。
 - 正式部署使用登录态或 Bearer Token；本地单用户模式可暂时免登录，但不得暴露在公网。
 - 写入请求携带 `X-Request-ID`（可选）；异步创建支持 `Idempotency-Key`（建议）。
+
+### 角色与场景视觉资产接口
+- `GET /assets/{character|scene}/{asset_id}/images`：读取卡片下的概念图候选和确认状态。
+- `POST /assets/{character|scene}/{asset_id}/images`：以 multipart 上传 PNG/JPG/WEBP 候选图，可附带生图提示词。
+- `POST /assets/{character|scene}/{asset_id}/images/generate`：将本地 ComfyUI 生图工作流提交到 GPU，响应 `202` 与任务 ID；`confirm_local_gpu=true` 必填。默认使用 Z-Image-Turbo INT8 8 步工作流；在本地引擎设置里选定 API 格式的工作流后，CinePilot 会填入提示词、画幅和随机种子。
+- `GET /settings/local-engines`、`PUT /settings/local-engines`、`POST /settings/local-engines/scan`：读取/保存 ComfyUI 与 tela 目录设置，并扫描工作流、模型和可执行文件。
+- `GET /tela/update/check`：对比已安装版本与 tela 官方最新 Release；`POST /tela/update`（需 `{"confirm":true}`）启动后台下载、SHA-256 校验和程序更新；`GET /tela/update/{job_id}` 查询进度。
+- `GET /asset-image-jobs/{job_id}`：读取生图状态，完成时返回已保存的候选图片。
+- `POST /asset-images/{image_id}/confirm`：确认图片，并将其复制为所有关联镜头的参考图；不会占用或替换首帧/尾帧槽位。每镜头参考图达到上限时在响应中报告跳过数。
+- `GET /asset-images/{image_id}/file`：读取图片文件；`DELETE /asset-images/{image_id}`：删除资产库候选记录。
 - 错误格式：
 ```json
 {"error":{"code":"SHOT_VERSION_CONFLICT","message":"镜头已被其他修改更新","details":{"current_version":3},"request_id":"req-123"}}
@@ -188,8 +198,6 @@
 ## 10. AI 编剧 / 作词接口
 - `POST /script/assist`（`{mode: "generate"|"optimize", content_type: "lyrics"|"script"|"advertisement"|"custom", idea?, existing_text?, instruction?}`）：调用当前配置的大模型生成故事/歌词（按场次与对话组织或带 `[主歌]/[副歌]` 段落标签）或按指令润色现有文本。返回 `{ok, title, text, summary, used_llm, note}`。未配置外部大模型（mock 模式）时返回明确标注的离线模板骨架，且不改动 `existing_text`；大模型调用失败时返回 `ok: false` 且不返回伪造文本。
 
-## 11. 本地许可证（`/api/v1/license`）
-- `GET /license`：返回状态、设备指纹、公钥配置状态、可选支持邮箱和本机许可证元数据；不返回签名私钥或原始系统机器标识。
-- `POST /license/activate`（`{token}`）：验证 `CPL1` Ed25519 离线签名、产品、设备指纹、生效/到期时间后原子写入本机 `LICENSE_DATA_DIR/license.token`。
-- `DELETE /license`：移除此设备的许可证，不修改项目数据库、媒体或备份。
-- 许可证签发及人工退款、续期、迁移工单流程见 `docs/LOCAL_LICENSE_SUPPORT.md`。本应用不接收支付信息或自动向外发送工单。
+## 11. 支持与服务（`/api/v1/support`）
+- `GET /support`：返回可选的支持服务联系邮箱 `{support_email}`，不返回设备标识或商业授权状态。
+- 支持工单在前端本机生成并由用户检查、手动发送；API 不接收工单内容、不传输项目数据。服务入口说明见 `docs/SUPPORT_SERVICES.md`。

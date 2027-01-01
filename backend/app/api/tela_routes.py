@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -27,6 +27,7 @@ from app.services.tela import (
     stop_background,
     submit_job,
 )
+from app.services.tela_updates import check_tela_update, queue_tela_update, read_tela_update_job, run_tela_update
 
 router = APIRouter(prefix="/api/v1")
 
@@ -63,6 +64,35 @@ class TelaSubmitBody(BaseModel):
 @router.get("/tela/status")
 def tela_status(tela_base_url: str | None = Query(default=None)):
     return get_status(tela_base_url)
+
+
+@router.get("/tela/update/check")
+def tela_update_check():
+    return check_tela_update()
+
+
+class TelaUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirm: bool = False
+
+
+@router.post("/tela/update", status_code=202)
+def start_tela_update(payload: TelaUpdateRequest, background_tasks: BackgroundTasks):
+    if not payload.confirm:
+        raise ApiError(400, "CONFIRMATION_REQUIRED", "更新会下载并替换本机 tela 程序文件，请先确认")
+    check = check_tela_update()
+    if not check.get("check_ok"):
+        raise ApiError(503, "TELA_UPDATE_CHECK_FAILED", check.get("error", "无法检查官方版本"))
+    if not check.get("update_available"):
+        raise ApiError(409, "TELA_ALREADY_LATEST", "当前 tela 已是最新版本")
+    job = queue_tela_update()
+    background_tasks.add_task(run_tela_update, job["id"])
+    return {"job": job}
+
+
+@router.get("/tela/update/{job_id}")
+def tela_update_status(job_id: str):
+    return {"job": read_tela_update_job(job_id)}
 
 
 @router.post("/tela/server/start")
