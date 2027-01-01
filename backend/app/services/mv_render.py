@@ -73,9 +73,9 @@ def _playback_url(source: str, job_id: str, filename: str) -> str:
     return f"{prefix}/{job_id}/files/{quote(filename or '')}"
 
 
-def find_shot_video(db: Session, shot_id: str) -> dict | None:
-    """Latest local video result for a shot, with `stale` flag when prompt/refs changed since generation."""
-    best: tuple[float, dict] | None = None
+def list_shot_videos(db: Session, shot_id: str) -> list[dict]:
+    """All available local video versions for a shot, newest first."""
+    candidates: list[tuple[float, dict]] = []
     current_fp = compute_shot_fingerprint(db, shot_id)
     for model_cls in (TelaJob, ComfyJob):
         rows = db.scalars(
@@ -98,9 +98,15 @@ def find_shot_video(db: Session, shot_id: str) -> dict | None:
                         "stale": bool(getattr(r, "shot_fingerprint", None)) and getattr(r, "shot_fingerprint", None) != current_fp,
                         "fingerprint_known": bool(getattr(r, "shot_fingerprint", None)),
                     }
-                    if best is None or created_ts > best[0]:
-                        best = (created_ts, cand)
-    return best[1] if best else None
+                    candidates.append((created_ts, cand))
+    candidates.sort(key=lambda row: row[0], reverse=True)
+    return [item for _, item in candidates]
+
+
+def find_shot_video(db: Session, shot_id: str) -> dict | None:
+    """Latest local video result for a shot."""
+    videos = list_shot_videos(db, shot_id)
+    return videos[0] if videos else None
 
 
 def build_mv_plan(db: Session, project_id: str) -> dict:
@@ -110,7 +116,8 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
     stale_count = 0
     cursor = 0
     for idx, s in enumerate(shots):
-        v = find_shot_video(db, s.id)
+        versions = list_shot_videos(db, s.id)
+        v = versions[0] if versions else None
         dur_ms = s.duration_ms
         is_stale = bool(v and v.get("stale"))
         if is_stale:
@@ -122,6 +129,7 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
             "duration_ms": dur_ms,
             "start_ms": cursor,
             "video": v,
+            "video_versions": versions,
             "stale": is_stale,
         })
         if not v:
@@ -257,6 +265,11 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
                 item = by_id.get(row["shot_id"])
                 if item:
                     item = dict(item)
+                    selected_job_id = row.get("video_job_id")
+                    if selected_job_id:
+                        selected_filename = row.get("video_filename")
+                        selected_video = next((v for v in item.get("video_versions", []) if v.get("job_id") == selected_job_id and (not selected_filename or v.get("filename") == selected_filename)), None)
+                        item["video"] = selected_video or item.get("video")
                     item["duration_ms"] = max(500, min(600000, int(row["duration_ms"])))
                     item["trim_start_ms"] = max(0, int(row.get("trim_start_ms", 0)))
                     item["transition_ms"] = max(0, min(1500, int(row.get("transition_ms", 350))))

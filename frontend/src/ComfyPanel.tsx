@@ -4,6 +4,7 @@ import type { Shot, Project } from './types';
 import { useGpuConfirm } from './gpuConfirm';
 import { GpuStatusBar } from './GpuStatusBar';
 import { PromptEditorBox } from './PromptEditorBox';
+import { useShotGenerationQueue } from './useShotGenerationQueue';
 
 type SlotTarget = { node_id: string; field: string } | null;
 type ComfyTemplate = {
@@ -315,6 +316,19 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     return o;
   };
 
+  const shotQueue = useShotGenerationQueue({
+    api, engine: 'comfyui', projectId: project?.id || '__no_project__', serviceUrl: baseUrl, onNotice,
+    submit: async shotId => {
+      if (!activeTpl) throw new Error('请先选择 ComfyUI 工作流模板');
+      const overrides = buildOverrides();
+      delete overrides.prompt;
+      delete overrides.input_image;
+      const job = await api<{ id: string }>('/comfyui/jobs', { method: 'POST', body: JSON.stringify({ template_id: activeTpl.id, shot_id: shotId, overrides, confirm_local_gpu: true, confirm_cloud_risk: false, comfyui_base_url: baseUrl }) });
+      await refreshAll();
+      return job;
+    },
+  });
+
   const submitLocal = async (cloudRiskConfirmed = false) => {
     if (!activeTpl || !selectedShotId) { onNotice('请先选择工作流模板和目标镜头'); return; }
     const shot = shots.find(s => s.id === selectedShotId);
@@ -347,24 +361,11 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const submitBatch = async () => {
     if (!activeTpl || !batchShotIds.length) return;
+    if (shotQueue.queue.entries.some(item => item.status === 'pending' || item.status === 'running')) { onNotice('当前队列尚未结束，请先继续、暂停或取消剩余任务'); return; }
     if (activeTpl.cloud_risk_nodes.length) { onNotice('批量队列仅支持无云端风险的本地工作流；请先选择纯本地模板。'); return; }
     if (!confirmFn(`将按分镜顺序把 ${batchShotIds.length} 个镜头加入本地 ComfyUI 任务队列，沿用当前模板和参数。继续？`)) return;
-    setBusyLocal(true);
-    let added = 0;
-    try {
-      for (const shotId of batchShotIds) {
-        const overrides = buildOverrides();
-        // PromptEditorBox holds text for the currently selected shot only; let the backend
-        // compile the requested shot so every queued item gets its own visual description.
-        delete overrides.prompt;
-        delete overrides.input_image; // let ComfyUI choose each shot's own reference frame
-        await api('/comfyui/jobs', { method: 'POST', body: JSON.stringify({ template_id: activeTpl.id, shot_id: shotId, overrides, confirm_local_gpu: true, confirm_cloud_risk: false, comfyui_base_url: baseUrl }) });
-        added++;
-      }
-      onNotice(`已将 ${added} 个镜头加入本地生成队列`);
-      setBatchShotIds([]); await refreshAll();
-    } catch (e) { onNotice(`队列已加入 ${added} 个镜头，后续提交失败：${e instanceof Error ? e.message : String(e)}`); await refreshAll(); }
-    finally { setBusyLocal(false); }
+    shotQueue.start(batchShotIds);
+    setBatchShotIds([]);
   };
 
   const cancelJob = async (id: string) => {
@@ -550,7 +551,17 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
         <details className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列从上到下提交；可用 ↑ ↓ 调整顺序。每个镜头使用自己的提示词和参考图。</p>
           {batchShotIds.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(batchShotIds.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 6, margin: '8px 0' }}>{batchShotIds.map((id, index) => { const s = shots.find(x => x.id === id); if (!s) return null; const shotIndex = shots.findIndex(x => x.id === id); return <div key={id} className="assetCard row space"><span><strong>{index + 1}.</strong> S{String(shotIndex + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</span><span><button type="button" aria-label={`S${shotIndex + 1}上移`} disabled={index === 0} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, -1))}>↑</button> <button type="button" aria-label={`S${shotIndex + 1}下移`} disabled={index === batchShotIds.length - 1} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, 1))}>↓</button> <button type="button" onClick={() => setBatchShotIds(ids => ids.filter(x => x !== id))}>移除</button></span></div>; })}</div>}
           <strong className="hint">添加镜头</strong><div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(shots.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 5, marginTop: 6 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</label>)}</div>
-          <button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0} onClick={() => void submitBatch()}>按当前顺序加入队列</button></details>
+          <button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0 || shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running')} onClick={() => void submitBatch()}>按当前顺序启动队列</button>
+          {shotQueue.queue.entries.length > 0 && <div style={{ marginTop: 10 }}><div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            {shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running') && (shotQueue.queue.paused ? <button type="button" onClick={shotQueue.resume}>▶ 继续队列</button> : <button type="button" onClick={shotQueue.pause}>⏸ 暂停（当前镜头完成后）</button>)}
+            <button type="button" onClick={shotQueue.cancelRemaining} disabled={!shotQueue.queue.entries.some(x => x.status === 'pending')}>取消剩余镜头</button>
+            <button type="button" onClick={shotQueue.retryFailed} disabled={!shotQueue.queue.entries.some(x => x.status === 'failed')}>重试失败镜头</button>
+            <button type="button" onClick={shotQueue.clear} disabled={shotQueue.queue.entries.some(x => x.status === 'running')}>清除队列记录</button>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(shotQueue.queue.entries.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 5, marginTop: 8 }}>
+            {shotQueue.queue.entries.map((entry, i) => { const shotIndex = shots.findIndex(s => s.id === entry.shotId); const label = shotIndex >= 0 ? `S${String(shotIndex + 1).padStart(3, '0')}` : '镜头'; const statusLabel = { pending: '等待中', running: '生成中', succeeded: '完成', failed: '失败', cancelled: '已取消' }[entry.status]; return <div key={`${entry.shotId}-${i}`} className="hint">{i + 1}. {label} · {statusLabel}{entry.error ? ` · ${entry.error.slice(0, 80)}` : ''}</div>; })}
+          </div></div>}
+        </details>
         <PromptEditorBox
             key={selectedShotId}
             api={api}

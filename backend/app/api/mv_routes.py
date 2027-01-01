@@ -53,10 +53,10 @@ def mv_handoff(project_id: str, timeline: str | None = Query(default=None), db: 
             for edit in edits:
                 item = by_id.get(edit.get("shot_id"))
                 if item:
-                    ordered.append((item, max(500, min(600000, int(edit.get("duration_ms", item["duration_ms"])))), max(0, int(edit.get("trim_start_ms", 0))), max(0, min(1500, int(edit.get("transition_ms", 350))))))
+                    ordered.append((item, max(500, min(600000, int(edit.get("duration_ms", item["duration_ms"])))), max(0, int(edit.get("trim_start_ms", 0))), max(0, min(1500, int(edit.get("transition_ms", 350)))), edit.get("video_job_id"), edit.get("video_filename")))
             if ordered:
                 plan["items"] = [x[0] for x in ordered]
-                plan["edits"] = {x[0]["shot_id"]: {"duration_ms": x[1], "trim_start_ms": x[2], "transition_ms": x[3]} for x in ordered}
+                plan["edits"] = {x[0]["shot_id"]: {"duration_ms": x[1], "trim_start_ms": x[2], "transition_ms": x[3], "video_job_id": x[4], "video_filename": x[5]} for x in ordered}
         except (ValueError, TypeError, AttributeError):
             raise ApiError(422, "INVALID_TIMELINE", "剪辑时间线参数无效")
     buffer = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b")
@@ -68,14 +68,17 @@ def mv_handoff(project_id: str, timeline: str | None = Query(default=None), db: 
         cursor = 0
         subtitles = []
         for i, item in enumerate(plan["items"], 1):
+            edit = (plan.get("edits") or {}).get(item["shot_id"], {})
+            if edit.get("video_job_id"):
+                selected = next((v for v in item.get("video_versions", []) if v.get("job_id") == edit["video_job_id"] and (not edit.get("video_filename") or v.get("filename") == edit["video_filename"])), None)
+                item = {**item, "video": selected or item.get("video")}
             video = item.get("video")
             source_name = ""
             if video and Path(video["path"]).is_file():
                 source_name = f"media/S{i:03d}_{Path(video['filename']).name}"
                 archive.write(video["path"], source_name)
-            edit = (plan.get("edits") or {}).get(item["shot_id"], {})
             dur = int(edit.get("duration_ms", item["duration_ms"]))
-            manifest["shots"].append({"index": i, "shot_id": item["shot_id"], "caption": item["caption"], "duration_ms": dur, "media": source_name, "media_status": "ready" if source_name else "missing"})
+            manifest["shots"].append({"index": i, "shot_id": item["shot_id"], "caption": item["caption"], "duration_ms": dur, "media": source_name, "media_status": "ready" if source_name else "missing", "video_job_id": video.get("job_id") if video else None, "video_source": video.get("source") if video else None, "video_filename": video.get("filename") if video else None})
             writer.writerow([i, item["shot_id"], source_name, edit.get("trim_start_ms", 0), cursor, dur, edit.get("transition_ms", 350), item["caption"]])
             if item["caption"]:
                 subtitles.append(f"{len(subtitles)+1}\n{_handoff_srt(cursor)} --> {_handoff_srt(cursor + dur)}\n{item['caption'].replace(chr(10), ' ')}\n")
