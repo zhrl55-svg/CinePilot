@@ -32,6 +32,62 @@ if not exist "%PY%" (
     popd >nul & pause & exit /b 1
 )
 
+REM ---------- Local release mode: one backend process serves the built UI ----------
+if not exist "%FRONTEND_DIR%\dist\index.html" goto dev_mode
+
+netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
+if not errorlevel 1 (
+    powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/v1/health' -TimeoutSec 2; $p = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/' -TimeoutSec 2; if ($h.service -eq 'cinepilot-api' -and $p.Content -match '/assets/') { exit 0 } } catch {}; exit 1" >nul 2>&1
+    if not errorlevel 1 (
+        echo [1/2] CinePilot local service is already running - reusing it.
+        goto local_release_ready
+    )
+    echo       Port 8000 is occupied by another service; switching to development mode.
+    goto dev_mode
+)
+
+echo [1/2] Checking local database schema...
+pushd "%BACKEND_DIR%" >nul
+"%PY%" -m alembic upgrade head
+if errorlevel 1 (
+    popd >nul
+    echo [ERROR] Database migration failed. Your database was not intentionally removed.
+    popd >nul & pause & exit /b 1
+)
+popd >nul
+
+echo       Launching CinePilot local service - http://127.0.0.1:8000 ...
+start "CinePilot Local" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+
+:local_release_ready
+echo [2/2] Waiting for CinePilot to become ready...
+set /a LOCAL_TRIES=0
+
+:local_release_wait
+set /a LOCAL_TRIES+=1
+powershell -NoProfile -Command "try { $r = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/' -TimeoutSec 2; if ($r.StatusCode -eq 200) { exit 0 } } catch {}; exit 1" >nul 2>&1
+if not errorlevel 1 goto local_release_open
+if %LOCAL_TRIES% GEQ 30 (
+    echo [ERROR] CinePilot did not become ready. Check the CinePilot Local window.
+    popd >nul & pause & exit /b 1
+)
+timeout /t 1 /nobreak >nul
+goto local_release_wait
+
+:local_release_open
+echo       Opening http://127.0.0.1:8000 ...
+start "" "http://127.0.0.1:8000"
+echo.
+echo  CinePilot is running locally. Close the CinePilot Local window to stop it.
+echo  Local generation still requires your own ComfyUI or tela installation.
+echo.
+popd >nul
+endlocal
+exit /b 0
+
+:dev_mode
+echo       No built UI found; starting the development servers.
+
 REM ---------- 1. Backend uvicorn (:8000) ----------
 netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
 if not errorlevel 1 (

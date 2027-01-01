@@ -1,7 +1,10 @@
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from app.api.comfy_routes import router as comfy_router
@@ -50,3 +53,26 @@ app.include_router(tela_router)
 app.include_router(mv_router)
 app.include_router(llm_router)
 app.include_router(shot_ref_router)
+
+# A built frontend can be served by the local API process for a single-origin
+# desktop-style install. Development still uses Vite on port 5173.
+frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+frontend_index = frontend_dist / "index.html"
+frontend_assets = frontend_dist / "assets"
+if frontend_index.is_file():
+    if frontend_assets.is_dir():
+        app.mount("/assets", StaticFiles(directory=frontend_assets), name="frontend-assets")
+
+    @app.get("/", include_in_schema=False)
+    def serve_frontend_index():
+        return FileResponse(frontend_index)
+
+    @app.get("/{asset_path:path}", include_in_schema=False)
+    def serve_frontend(asset_path: str):
+        if asset_path == "api" or asset_path.startswith("api/"):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+
+        candidate = (frontend_dist / asset_path).resolve()
+        if candidate.is_relative_to(frontend_dist.resolve()) and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(frontend_index)

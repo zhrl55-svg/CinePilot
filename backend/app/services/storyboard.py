@@ -59,6 +59,8 @@ def shot_to_dict(db: Session, shot: Shot) -> dict:
         "action": shot.action,
         "narrative_purpose": shot.narrative_purpose,
         "director_notes": shot.director_notes,
+        "review_status": shot.review_status,
+        "review_note": shot.review_note,
         "version": shot.version,
         "created_at": shot.created_at,
         "updated_at": shot.updated_at,

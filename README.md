@@ -21,6 +21,8 @@
 
 CinePilot 是一个**本地优先（Local-first）**的 AI 影视创作工作台。它把「剧本理解 → 分层分镜 → 角色/场景一致性 → 多模型提示词编译 → 本地视频生成 → 成片合成」串成一条可追踪、可回滚、安全可控的工作流。
 
+**产品方向：本地专业工具。** CinePilot 不提供云端账号、项目托管、云 GPU、代充或代付。项目数据与本地生成素材保存在你的电脑上；如选择在线 LLM，使用你自己的 API Key，提交前由你控制数据发送和费用。ComfyUI 工作流若包含第三方计费节点，CinePilot 会单独提示并要求确认。
+
 - 🪄 **AI 编剧 / 作词工作台**：说出想法或构思，让大模型一键生成故事剧本或歌词，也可按指令润色现有文本；支持一键直达生成分镜草稿（优先调用你配置的 LLM，未配置时提供明确标注的离线基础骨架）。
 - 🧠 **聪明的剧本分镜**：支持调用你自接的大模型（OpenAI 兼容接口 / Ollama / LM Studio / DeepSeek / 豆包），内置电影语法导演提示词（动作三拍拆解、正反打 Shot / Reverse-Shot、180° 轴线、景别节奏）；即使不配任何 Key，本地离线引擎也能识别场次、角色台词与动作，自动生成定场全景 + 正反打。
 - 🎭 **自动建角色与场景卡**：分镜草稿自动抽取角色外貌/服装与场景环境/光线，同名卡自动复用、不重复建，并自动绑定到对应镜头。支持锁定关键属性做一致性检查。
@@ -92,29 +94,34 @@ flowchart LR
 
 ### 环境要求
 - **Python 3.12+**
-- **Node.js 20+**
-- **FFmpeg**（用于 MV 合成与视频抽帧，需加入 PATH）
+- **Node.js 20+**（仅首次安装/构建界面时需要；构建后运行不需要 Node 常驻）
+- **FFmpeg**（仅 MV 合成与视频抽帧需要，需加入 PATH）
 - 可选：**ComfyUI**（用于本地 LTX-2.5 出片）或 **tela**（用于本地 MiniMax H3 出片）
 
 ### 方式一：Windows 一键启动（推荐）
 
-在仓库根目录配置好一次依赖：
+首次安装先运行安装准备脚本。它会创建后端虚拟环境、安装 Python/前端依赖、构建静态界面并迁移数据库；不会下载模型权重或自动安装第三方生成引擎：
 
 ```powershell
-cd backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-cd ..\frontend
-npm install
+powershell -ExecutionPolicy Bypass -File .\scripts\install_cinepilot.ps1
 ```
 
-之后双击运行 [`scripts/start_cinepilot.bat`](scripts/start_cinepilot.bat)（也可以直接复制到桌面）：
-- 自动执行 `alembic upgrade head` 检查并升级数据库（保留已有数据）
-- 后台拉起后端 `uvicorn`（:8000）与前端 Vite 开发服务器（:5173），自动打开浏览器
-- 重复运行是幂等的，会复用已在运行的服务进程
+也可以双击 [`scripts/install_cinepilot.bat`](scripts/install_cinepilot.bat) 执行相同准备流程。
+
+脚本会检查 Python 3.12+ 与 Node.js 20+。FFmpeg 缺失时会警告，分镜可继续使用，但 MV 合成与视频抽帧不可用。之后双击运行 [`scripts/start_cinepilot.bat`](scripts/start_cinepilot.bat)：
+- 检测到构建好的界面时，以单个本机服务启动，浏览器打开 `http://127.0.0.1:8000`；此运行模式不需要 Node.js 常驻。
+- 尚未构建界面时回退到开发模式，分别启动后端与 Vite。
+- 每次启动前执行数据库迁移，原有数据库不会被安装准备脚本删除。
+
+只想检查环境、不安装依赖时，可运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\check_local_prerequisites.ps1
+```
 
 ### 方式二：手动启动（Windows / macOS / Linux）
+
+开发者可按以下方式启动开发服务器：
 
 **后端（终端 1）**
 ```bash
@@ -141,7 +148,7 @@ npm run dev
 ```bash
 docker compose up --build
 ```
-访问 `http://localhost:5173`（SQLite 数据保存在独立 Docker 数据卷中）。
+访问 `http://localhost:5173`（SQLite 数据保存在独立 Docker 数据卷中；端口只绑定本机回环地址，Compose 内的 Vite 通过容器网络连接 API）。
 
 ---
 
@@ -234,6 +241,8 @@ npm audit --audit-level=high
 
 ## 🗃️ 数据备份与恢复
 
+双击 [`scripts/backup_cinepilot.bat`](scripts/backup_cinepilot.bat) 可创建本地快照，包含经完整性校验的 SQLite 备份和 `backend/data` 副本。快照**未加密**，可能包含 LLM API Key、tela 凭据、参考图和生成视频，请只保存在受控磁盘，不要上传或分享。脚本不会自动删除旧快照。
+
 ```bash
 cd backend
 # 在线一致性备份到 backups/（可执行 verify 校验备份文件完整性）
@@ -243,6 +252,8 @@ cd backend
 # 恢复到独立文件（绝不默认覆盖现有非空数据库；覆盖需显式加 --overwrite，覆盖前会自动做安全备份）
 .venv/Scripts/python.exe scripts/db_backup.py restore --file backups/<备份文件>.db --target restore_check.db
 ```
+
+恢复默认写入新目标文件。确认内容后，关闭 CinePilot，再按需使用 `--overwrite` 恢复到正式数据库；覆盖前会先创建安全备份。`backend/data` 中的本地文件需从同一快照手动恢复。
 
 ## 📚 详细文档
 
@@ -255,9 +266,9 @@ cd backend
 
 ## 🚧 路线图与已知边界
 
-- 云端视频生成模型（Gemini Omni / Seedance / Runway / Kling）目前已具备**官方文档核实的提示词编译与离线预览**，**真实云端提交/扣费网关尚未接入**（需要时可在 `adapters/` 扩展，且强制显式确认扣费）。
+- 在线模型（Gemini Omni / Seedance / Runway / Kling）目前提供版本化提示词编译与离线预览；CinePilot 不会托管这些模型的生成、密钥或费用。用户自有 API/ComfyUI 计费节点属于可选的第三方服务，费用由用户与服务商结算。
 - 本地多引擎的全局显存串行调度器仍在完善中，跨引擎切换前建议手动释放前一个引擎的显存。
-- 多用户隔离与云端托管部署属于后续规划。
+- 后续商业化工作聚焦 Windows 安装包、首次运行诊断、升级回滚、本地数据备份恢复、商用许可清单和付费试点；不规划 CinePilot 云端版或多租户 SaaS。详见 [本地商业交付开发计划](docs/DEVELOPMENT_PLAN.md)。
 
 ## 📄 开源许可证
 

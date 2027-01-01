@@ -67,6 +67,8 @@ class ShotRead(BaseModel):
     action: str
     narrative_purpose: str
     director_notes: str
+    review_status: Literal["pending", "approved", "revision"] = "pending"
+    review_note: str = ""
     version: int
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -84,6 +86,8 @@ class ShotChanges(BaseModel):
     action: str | None = Field(default=None, min_length=1)
     narrative_purpose: str | None = None
     director_notes: str | None = None
+    review_status: Literal["pending", "approved", "revision"] | None = None
+    review_note: str | None = None
 
 
 class ShotPatch(BaseModel):

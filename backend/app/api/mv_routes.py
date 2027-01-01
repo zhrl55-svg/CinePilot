@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import os
+import csv
+import io
+import json
+import tempfile
+import zipfile
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
@@ -23,6 +28,7 @@ class MVRenderBody(BaseModel):
     height: int = 720
     burn_subtitles: bool = True
     use_score: bool = True
+    timeline: list[dict] | None = None
 
 
 @router.get("/projects/{project_id}/mv/plan")
@@ -31,6 +37,68 @@ def mv_plan(project_id: str, db: Session = Depends(get_db)):
     if not p:
         raise ApiError(404, "PROJECT_NOT_FOUND")
     return build_mv_plan(db, project_id)
+
+
+@router.get("/projects/{project_id}/mv/handoff")
+def mv_handoff(project_id: str, timeline: str | None = Query(default=None), db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if not project:
+        raise ApiError(404, "PROJECT_NOT_FOUND")
+    plan = build_mv_plan(db, project_id)
+    if timeline:
+        try:
+            edits = json.loads(timeline)
+            by_id = {it["shot_id"]: it for it in plan["items"]}
+            ordered = []
+            for edit in edits:
+                item = by_id.get(edit.get("shot_id"))
+                if item:
+                    ordered.append((item, max(500, min(600000, int(edit.get("duration_ms", item["duration_ms"])))), max(0, int(edit.get("trim_start_ms", 0))), max(0, min(1500, int(edit.get("transition_ms", 350))))))
+            if ordered:
+                plan["items"] = [x[0] for x in ordered]
+                plan["edits"] = {x[0]["shot_id"]: {"duration_ms": x[1], "trim_start_ms": x[2], "transition_ms": x[3]} for x in ordered}
+        except (ValueError, TypeError, AttributeError):
+            raise ApiError(422, "INVALID_TIMELINE", "剪辑时间线参数无效")
+    buffer = tempfile.SpooledTemporaryFile(max_size=16 * 1024 * 1024, mode="w+b")
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        manifest = {"project": {"id": project.id, "name": project.name, "aspect_ratio": project.aspect_ratio}, "shots": []}
+        edl = io.StringIO()
+        writer = csv.writer(edl)
+        writer.writerow(["edit", "shot_id", "source_file", "source_in_ms", "timeline_start_ms", "duration_ms", "transition_ms", "caption"])
+        cursor = 0
+        subtitles = []
+        for i, item in enumerate(plan["items"], 1):
+            video = item.get("video")
+            source_name = ""
+            if video and Path(video["path"]).is_file():
+                source_name = f"media/S{i:03d}_{Path(video['filename']).name}"
+                archive.write(video["path"], source_name)
+            edit = (plan.get("edits") or {}).get(item["shot_id"], {})
+            dur = int(edit.get("duration_ms", item["duration_ms"]))
+            manifest["shots"].append({"index": i, "shot_id": item["shot_id"], "caption": item["caption"], "duration_ms": dur, "media": source_name, "media_status": "ready" if source_name else "missing"})
+            writer.writerow([i, item["shot_id"], source_name, edit.get("trim_start_ms", 0), cursor, dur, edit.get("transition_ms", 350), item["caption"]])
+            if item["caption"]:
+                subtitles.append(f"{len(subtitles)+1}\n{_handoff_srt(cursor)} --> {_handoff_srt(cursor + dur)}\n{item['caption'].replace(chr(10), ' ')}\n")
+            cursor += dur
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        archive.writestr("timeline.edl.csv", edl.getvalue())
+        archive.writestr("subtitles.srt", "\n".join(subtitles))
+        archive.writestr("README.txt", "CinePilot 本地剪辑交接包\nmedia/ 为按分镜编号整理的源片段；timeline.edl.csv 提供顺序与时长；subtitles.srt 为字幕草稿。可导入常见剪辑软件后继续精剪。\n")
+    buffer.seek(0)
+    def chunks():
+        try:
+            while chunk := buffer.read(1024 * 1024):
+                yield chunk
+        finally:
+            buffer.close()
+    return StreamingResponse(chunks(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="CinePilot-{project_id[:8]}-handoff.zip"'})
+
+
+def _handoff_srt(ms: int) -> str:
+    h, rem = divmod(max(0, ms), 3600000)
+    m, rem = divmod(rem, 60000)
+    s, milli = divmod(rem, 1000)
+    return f"{h:02}:{m:02}:{s:02},{milli:03}"
 
 
 @router.post("/projects/{project_id}/mv/render", status_code=202)
@@ -43,7 +111,7 @@ def mv_render(project_id: str, payload: MVRenderBody, db: Session = Depends(get_
     import app.main as main_mod
     return start_mv_render(
         db, project_id, main_mod.SessionLocal, width=w, height=h,
-        burn_subtitles=payload.burn_subtitles, use_score=payload.use_score,
+        burn_subtitles=payload.burn_subtitles, use_score=payload.use_score, timeline=payload.timeline,
     )
 
 

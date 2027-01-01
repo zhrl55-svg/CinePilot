@@ -51,6 +51,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [showMapping, setShowMapping] = useState(false);
   const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
   const [selectedShotId, setSelectedShotId] = useState('');
+  const [batchShotIds, setBatchShotIds] = useState<string[]>([]);
   const [overrideSize, setOverrideSize] = useState(() => localStorage.getItem('cinepilot_comfy_size') || '');
   const [overrideLength, setOverrideLength] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
@@ -339,6 +340,26 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     } catch (e) { onNotice('提交失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusyLocal(false); }
   };
 
+  const submitBatch = async () => {
+    if (!activeTpl || !batchShotIds.length) return;
+    if (activeTpl.cloud_risk_nodes.length) { onNotice('批量队列仅支持无云端风险的本地工作流；请先选择纯本地模板。'); return; }
+    if (!confirmFn(`将按分镜顺序把 ${batchShotIds.length} 个镜头加入本地 ComfyUI 任务队列，沿用当前模板和参数。继续？`)) return;
+    setBusyLocal(true);
+    let added = 0;
+    try {
+      const orderedShotIds = shots.filter(s => batchShotIds.includes(s.id)).map(s => s.id);
+      for (const shotId of orderedShotIds) {
+        const overrides = buildOverrides();
+        delete overrides.input_image; // let ComfyUI choose each shot's own reference frame
+        await api('/comfyui/jobs', { method: 'POST', body: JSON.stringify({ template_id: activeTpl.id, shot_id: shotId, overrides, confirm_local_gpu: true, confirm_cloud_risk: false, comfyui_base_url: baseUrl }) });
+        added++;
+      }
+      onNotice(`已将 ${added} 个镜头加入本地生成队列`);
+      setBatchShotIds([]); await refreshAll();
+    } catch (e) { onNotice(`队列已加入 ${added} 个镜头，后续提交失败：${e instanceof Error ? e.message : String(e)}`); await refreshAll(); }
+    finally { setBusyLocal(false); }
+  };
+
   const cancelJob = async (id: string) => {
     try {
       await api(`/comfyui/jobs/${id}/cancel?comfyui_base_url=${encodeURIComponent(baseUrl)}`, { method: 'POST' });
@@ -519,6 +540,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)} style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '6px 8px', height: 'auto' }}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 30)}（{s.duration_ms / 1000}s）</option>)}</select></label>
+        <details className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><div className="grid two" style={{ marginTop: 8 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 36)}</label>)}</div><button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0} onClick={() => void submitBatch()}>按分镜顺序加入队列</button></details>
         <PromptEditorBox
             key={selectedShotId}
             api={api}

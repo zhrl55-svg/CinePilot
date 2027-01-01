@@ -21,6 +21,8 @@
 
 CinePilot is a **local-first** AI filmmaking workbench that connects **script understanding → hierarchical storyboarding → character/scene consistency → model-specific prompt compilation → local video generation → final film assembly** into a traceable, reversible, and safe workflow.
 
+**Product direction: a local professional tool.** CinePilot does not provide hosted accounts, cloud project storage, cloud GPUs, or managed model billing. Projects and locally generated media stay on your computer. If you configure an online LLM, you use your own API key and control what is sent and billed. Third-party billing nodes in ComfyUI workflows require a separate warning and confirmation.
+
 - 🪄 **AI Writer & Lyricist**: Describe an idea to generate a full story script or lyrics via your LLM, or refine existing text with custom instructions. One-click handoff to storyboard generation (offline scaffold fallback with clear labeling when no LLM is set).
 - 🧠 **Smarter storyboarding**: Plug in any OpenAI-compatible LLM (Ollama, LM Studio, DeepSeek, Doubao, or your own gateway) powered by a director-grade system prompt (action beat breakdown, shot/reverse-shot, 180° rule, shot pacing). Even **without any API key**, the built-in offline planner recognizes scenes, character dialogue, and actions to produce establishing shots and shot/reverse-shot sequences.
 - 🎭 **Automatic character & scene cards**: Storyboard drafts automatically extract character looks/wardrobe and scene environment/lighting, reusing existing cards by name (never duplicating) and binding them to shots. Supports locked attributes and consistency checks.
@@ -92,26 +94,32 @@ flowchart LR
 
 ### Requirements
 - **Python 3.12+**
-- **Node.js 20+**
-- **FFmpeg** (for MV assembly and frame extraction, on `PATH`)
+- **Node.js 20+** (needed for initial setup/UI builds; Node does not need to stay running afterward)
+- **FFmpeg** (only for MV assembly and frame extraction; add it to `PATH`)
 - Optional: **ComfyUI** (for local LTX-2.5 generation) or **tela** (for local MiniMax H3 generation)
 
 ### Option 1: One-click Windows launcher (Recommended)
 
-Install dependencies once:
+For the first setup, run the bootstrap script. It creates the backend virtual environment, installs Python and frontend dependencies, builds the static UI, and migrates the database. It does not download model weights or install third-party generation engines:
 
 ```powershell
-cd backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-
-cd ..\frontend
-npm install
+powershell -ExecutionPolicy Bypass -File .\scripts\install_cinepilot.ps1
 ```
 
-Then double-click [`scripts/start_cinepilot.bat`](scripts/start_cinepilot.bat) (you can copy it to your Desktop):
-- Runs `alembic upgrade head` safely (preserves existing data)
-- Starts the backend `uvicorn` server (:8000) and frontend Vite dev server (:5173) in the background and opens your browser
+You can also double-click [`scripts/install_cinepilot.bat`](scripts/install_cinepilot.bat) to run the same setup.
+
+The script checks for Python 3.12+ and Node.js 20+. If FFmpeg is missing, it warns and continues; storyboard work remains available, while MV assembly and frame extraction do not. Then double-click [`scripts/start_cinepilot.bat`](scripts/start_cinepilot.bat):
+- With a built UI, it starts one local service at `http://127.0.0.1:8000`; Node.js does not need to stay running.
+- Without a built UI, it falls back to the development setup with separate backend and Vite servers.
+- The launcher applies database migrations; the setup script does not delete an existing database.
+
+To check the environment without installing dependencies:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\check_local_prerequisites.ps1
+```
+
+For development, you can still run the backend and Vite server separately:
 - Idempotent: re-running reuses already running instances
 
 ### Option 2: Manual start (Windows / macOS / Linux)
@@ -141,7 +149,7 @@ Open:
 ```bash
 docker compose up --build
 ```
-Visit `http://localhost:5173` (SQLite data persists in a dedicated Docker volume).
+Visit `http://localhost:5173` (SQLite data persists in a dedicated Docker volume; host ports bind to loopback, and Vite reaches the API over the Compose network).
 
 ---
 
@@ -231,6 +239,8 @@ Baseline: **69 backend pytest tests** and **19 frontend Vitest tests** all pass.
 
 ## 🗃️ Backup & Restore
 
+Double-click [`scripts/backup_cinepilot.bat`](scripts/backup_cinepilot.bat) to create a local snapshot with a verified SQLite backup and a copy of `backend/data`. The snapshot is **not encrypted** and may contain LLM API keys, tela credentials, reference images, and generated videos. Keep it on a controlled local drive; do not upload or share it. Old snapshots are not pruned automatically.
+
 ```bash
 cd backend
 .venv/Scripts/python.exe scripts/db_backup.py backup --db cinepilot.db --dir backups
@@ -238,6 +248,7 @@ cd backend
 .venv/Scripts/python.exe scripts/db_backup.py restore --file backups/<backup_file>.db --target restore_check.db
 ```
 Restore never overwrites a non-empty database by default (`--overwrite` is required, and a safety backup is made first).
+Restore writes to a new target by default. After reviewing it, stop CinePilot before restoring over the live database with `--overwrite`. Restore files under `backend/data` manually from the same snapshot.
 
 ## 📚 Documentation
 
@@ -250,9 +261,9 @@ Restore never overwrites a non-empty database by default (`--overwrite` is requi
 
 ## 🚧 Roadmap & Known Limitations
 
-- **Cloud video generation** adapters (Gemini Omni / Seedance / Runway / Kling) currently provide official-doc-verified prompt compilation and offline dry-run previews. **Real cloud submission/billing gateways are not yet wired up.**
+- Online model adapters (Gemini Omni / Seedance / Runway / Kling) provide versioned prompt compilation and offline previews. CinePilot does not host generation, credentials, or billing for these providers; users may configure their own third-party services.
 - **Global GPU scheduler** across local engines is still being refined; manually free VRAM when switching between tela and ComfyUI.
-- Multi-user isolation and hosted deployment are future work.
+- Commercial work focuses on Windows installation, first-run diagnostics, upgrades and rollback, local backup/restore, license review, and paid pilots. A CinePilot hosted edition or multi-tenant SaaS is out of scope. See the [local commercial delivery plan](docs/DEVELOPMENT_PLAN.md).
 
 ## 📄 License
 

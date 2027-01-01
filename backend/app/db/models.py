@@ -92,6 +92,8 @@ class Shot(Base):
     action: Mapped[str] = mapped_column(Text)
     narrative_purpose: Mapped[str] = mapped_column(Text, default="")
     director_notes: Mapped[str] = mapped_column(Text, default="")
+    review_status: Mapped[str] = mapped_column(String(20), default="pending")
+    review_note: Mapped[str] = mapped_column(Text, default="")
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)

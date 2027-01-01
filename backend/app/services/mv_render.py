@@ -241,7 +241,7 @@ def _write_srt(srt_path: Path, plan_items: list[dict], end_ms: int) -> None:
     srt_path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def _execute_mv_render(task_id: str, session_factory, project_id: str, width: int, height: int, burn_subtitles: bool, use_score: bool) -> None:
+def _execute_mv_render(task_id: str, session_factory, project_id: str, width: int, height: int, burn_subtitles: bool, use_score: bool, timeline: list[dict] | None = None) -> None:
     def _update(**kw):
         with _LOCK:
             _TASKS[task_id].update(kw)
@@ -250,6 +250,18 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
     try:
         with session_factory() as db:
             plan = build_mv_plan(db, project_id)
+        if timeline:
+            by_id = {it["shot_id"]: it for it in plan["items"]}
+            edited = []
+            for row in timeline:
+                item = by_id.get(row["shot_id"])
+                if item:
+                    item = dict(item)
+                    item["duration_ms"] = max(500, min(600000, int(row["duration_ms"])))
+                    item["trim_start_ms"] = max(0, int(row.get("trim_start_ms", 0)))
+                    item["transition_ms"] = max(0, min(1500, int(row.get("transition_ms", 350))))
+                    edited.append(item)
+            plan["items"] = edited
         ready_items = [it for it in plan["items"] if it["video"]]
         if not ready_items:
             raise RuntimeError("项目中还没有任何镜头生成结果（succeeded），请先生成镜头视频后再合成 MV。")
@@ -269,6 +281,7 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
         for idx, it in enumerate(ready_items):
             src = it["video"]["path"]
             target_s = it["duration_ms"] / 1000.0
+            trim_s = it.get("trim_start_ms", 0) / 1000.0
             dst = work_dir / f"_clip_{idx:03d}.mp4"
             # Probe source duration
             pr = subprocess.run(
@@ -288,7 +301,7 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
                 f"crop={width}:{height},fps=24,setsar=1,setpts={pts_factor:.5f}*PTS"
             )
             cmd = [
-                "ffmpeg", "-y", "-v", "error", "-stream_loop", "-1", "-i", src,
+                "ffmpeg", "-y", "-v", "error", "-ss", f"{trim_s:.3f}", "-stream_loop", "-1", "-i", src,
                 "-t", f"{target_s:.3f}", "-vf", vf, "-an",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", str(dst),
             ]
@@ -307,6 +320,7 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
         prev_label = "0:v"
         acc_dur = norm_durs[0]
         for i in range(1, len(norm_paths)):
+            fade_d = max(0.0, min(1.5, ready_items[i].get("transition_ms", 350) / 1000.0))
             offset = max(0.05, acc_dur - fade_d)
             out_label = f"v{i}"
             filter_parts.append(f"[{prev_label}][{i}:v]xfade=transition=fade:duration={fade_d}:offset={offset:.3f}[{out_label}]")
@@ -386,7 +400,7 @@ def _execute_mv_render(task_id: str, session_factory, project_id: str, width: in
         _update(status="failed", stage="合成失败", error_message=str(exc)[:600])
 
 
-def start_mv_render(db: Session, project_id: str, session_factory, *, width: int = 1280, height: int = 720, burn_subtitles: bool = True, use_score: bool = True) -> dict:
+def start_mv_render(db: Session, project_id: str, session_factory, *, width: int = 1280, height: int = 720, burn_subtitles: bool = True, use_score: bool = True, timeline: list[dict] | None = None) -> dict:
     plan = build_mv_plan(db, project_id)
     if plan["ready_count"] == 0:
         raise ApiError(409, "MV_NO_SHOTS_READY", "当前项目还没有已生成成功的镜头视频（tela 或 ComfyUI），请先在「本地 tela H3」或「本地 ComfyUI」页面为镜头生成视频。")
@@ -397,7 +411,7 @@ def start_mv_render(db: Session, project_id: str, session_factory, *, width: int
             "stage": "排队中", "ready_shots": plan["ready_count"], "total_shots": plan["shot_count"],
             "skipped_shots": plan["missing_shot_labels"],
         }
-    th = threading.Thread(target=_execute_mv_render, args=(task_id, session_factory, project_id, width, height, burn_subtitles, use_score), daemon=True)
+    th = threading.Thread(target=_execute_mv_render, args=(task_id, session_factory, project_id, width, height, burn_subtitles, use_score, timeline), daemon=True)
     th.start()
     return dict(_TASKS[task_id])
 

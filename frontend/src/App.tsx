@@ -29,6 +29,8 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'tela', label: '本地 tela H3', icon: '🎞️' },
   { key: 'export', label: '导出中心', icon: '⇩' },
 ];
+type ThemeMode = 'dark' | 'light' | 'midnight' | 'sand';
+const THEME_MODES: ThemeMode[] = ['dark', 'light', 'midnight', 'sand'];
 
 const STATUS_LABEL: Record<string, string> = { verified: '已验证', partial: '部分验证', unverified: '未验证', deprecated: '已弃用' };
 
@@ -93,9 +95,9 @@ export function App({
   const [script, setScript] = useState('');
   const [scriptType, setScriptType] = useState('lyrics');
   const [notice, setNotice] = useState('');
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+  const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('cinepilot_theme') : null;
-    return saved === 'light' ? 'light' : 'dark';
+    return THEME_MODES.includes(saved as ThemeMode) ? saved as ThemeMode : 'dark';
   });
   const [fontScale, setFontScale] = useState<string>(() => {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem('cinepilot_font_scale') : null;
@@ -499,9 +501,11 @@ export function App({
           <button className="primary" onClick={() => setPage('export')}>⇩ 导出</button>
           <div className="appearanceBar">
             <label>外观
-              <select aria-label="界面主题" value={theme} onChange={e => setTheme(e.target.value as 'dark' | 'light')}>
-                <option value="dark">🌙 暗色模式</option>
-                <option value="light">☀️ 浅色模式</option>
+              <select aria-label="界面主题" value={theme} onChange={e => setTheme(e.target.value as ThemeMode)}>
+                <option value="dark">🌙 暗色 · 紫夜</option>
+                <option value="midnight">🌌 暗色 · 深海</option>
+                <option value="light">☀️ 浅色 · 云雾</option>
+                <option value="sand">🌤️ 浅色 · 暖沙</option>
               </select>
             </label>
             <label>字号
@@ -518,7 +522,6 @@ export function App({
           <button onClick={() => setShowFeedback(true)}>💬 反馈</button>
         </div>
       </header>
-      <div className="tabs">{PAGES.map(p => <button key={p.key} className={page === p.key ? 'selected' : ''} onClick={() => setPage(p.key)}>{p.label}</button>)}</div>
       <p className="notice" role="status" aria-live="polite">{busy ? '正在处理… ' : ''}{notice}</p>
 
       {page === 'projects' && <div className="grid two">
@@ -660,12 +663,26 @@ export function App({
             title="把参考图拖到此处即可移入该镜头">
             <span className="miniThumb" title={refCounts[s.id] ? `${refCounts[s.id]} 张参考图` : '暂无参考图'}>{refCounts[s.id] ? `🖼${refCounts[s.id]}` : '✦'}</span>
             <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{s.action.slice(0, 17)}</small></span>
-            <small>{s.duration_ms / 1000}s</small>
+            <small>{s.review_status === 'approved' ? '✓ 已通过' : s.review_status === 'revision' ? '↻ 需修改' : '待审'} · {s.duration_ms / 1000}s</small>
           </button>)}
           <button className="wideButton" disabled={!project || busy} onClick={() => void addShot()}>＋ 添加镜头</button>
         </section>
         <section className="panel centerPanel">
           <div className="row space"><h2>{current ? `镜头预览（顺序 #${current.order_index + 1}）` : '镜头预览'}</h2><span className="hint">{current ? `v${current.version}` : '0 / 0'}</span></div>
+          {current && <div className="assetCard" style={{ margin: '10px 0', display: 'grid', gap: 8 }}>
+            <strong>镜头审片</strong>
+            <div className="row">
+              <select aria-label="审片状态" value={current.review_status || 'pending'} onChange={async e => {
+                try { await api(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes: { review_status: e.target.value } }) }); await refreshShots(current.project_id); }
+                catch (err) { alertError(err); }
+              }}><option value="pending">待审</option><option value="approved">已通过</option><option value="revision">需修改</option></select>
+              <input aria-label="审片备注" defaultValue={current.review_note || ''} placeholder="审片备注" style={{ flex: 1 }} onBlur={async e => {
+                if (e.target.value === (current.review_note || '')) return;
+                try { await api(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes: { review_note: e.target.value } }) }); await refreshShots(current.project_id); }
+                catch (err) { alertError(err); }
+              }} />
+            </div>
+          </div>}
           <div className="preview">
             {(() => {
               const mediaItem = current ? shotMedia[current.id] : undefined;
