@@ -42,7 +42,7 @@ export function GpuStatusBar({ api, onNotice }: { api: ApiFn; onNotice: (msg: st
   };
 
   return (
-    <div className="panel" style={{ marginBottom: 14, padding: '10px 14px' }}>
+    <div className="panel" style={{ marginBottom: 10, padding: '8px 14px' }}>
       <div className="row space" style={{ flexWrap: 'wrap', gap: 8 }}>
         <div className="row" style={{ gap: 8 }}>
           <strong style={{ fontSize: 14 }}>🖥 GPU 显存协调</strong>
@@ -57,7 +57,6 @@ export function GpuStatusBar({ api, onNotice }: { api: ApiFn; onNotice: (msg: st
           <button type="button" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => void refresh()}>刷新</button>
         </div>
       </div>
-      <div className="hint" style={{ marginTop: 4 }}>提交生成前会自动让另一引擎释放空闲模型显存（不杀进程、不中断任务）；若对方正在生成会提示等待完成，避免双引擎抢显存卡死。</div>
     </div>
   );
 }
