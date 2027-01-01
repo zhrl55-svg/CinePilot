@@ -7,7 +7,10 @@ type EngineInfo = {
 };
 type GpuState = { tela: EngineInfo; comfyui: EngineInfo };
 
-export function GpuStatusBar({ api, onNotice }: { api: ApiFn; onNotice: (msg: string) => void }) {
+export function GpuStatusBar({ api, onNotice, extra, children }: {
+  api: ApiFn; onNotice: (msg: string) => void;
+  extra?: React.ReactNode; children?: React.ReactNode;
+}) {
   const [st, setSt] = useState<GpuState | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -44,19 +47,21 @@ export function GpuStatusBar({ api, onNotice }: { api: ApiFn; onNotice: (msg: st
   return (
     <div className="panel" style={{ marginBottom: 10, padding: '8px 14px' }}>
       <div className="row space" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <div className="row" style={{ gap: 8 }}>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center', flex: '1 1 auto', minWidth: 0 }}>
           <strong style={{ fontSize: 14 }}>🖥 GPU 显存协调</strong>
           {chip('tela H3', st?.tela)}
           {chip('ComfyUI', st?.comfyui)}
           {st?.comfyui?.online && st?.comfyui.vram_total_mb && st?.comfyui.vram_free_mb != null && (
             <span className="hint">可用显存 {Math.round(st.comfyui.vram_free_mb / 1024 * 10) / 10} / {Math.round(st.comfyui.vram_total_mb / 1024 * 10) / 10} GB</span>
           )}
+          {extra}
         </div>
-        <div className="row" style={{ gap: 6 }}>
+        <div className="row" style={{ gap: 6, flex: '0 0 auto' }}>
           <button type="button" style={{ padding: '6px 10px', fontSize: 12 }} disabled={busy} onClick={() => void free('all')}>释放空闲显存</button>
-          <button type="button" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => void refresh()}>刷新</button>
+          <button type="button" style={{ padding: '6px 10px', fontSize: 12 }} onClick={() => void refresh()}>刷新显存</button>
         </div>
       </div>
+      {children}
     </div>
   );
 }

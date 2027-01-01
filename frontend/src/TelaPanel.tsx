@@ -272,21 +272,19 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   return <div className="telaCompactPage">
     {gpuConfirm.modal}
-    <GpuStatusBar api={api} onNotice={onNotice} />
-    <div className="panel telaStatusCompact" style={{ marginBottom: 10, padding: '8px 10px' }}>
-      <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input style={{ maxWidth: 240, flex: '0 1 240px', padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
-        <button style={{ padding: '5px 10px' }} onClick={() => void refreshAll()}>刷新</button>
-        {!status?.online && <button className="primary" style={{ padding: '5px 10px' }} disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
-        {status?.online && status.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
-        {status?.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} onClick={() => void toggleLogs()}>{showLogs ? '收起日志' : '日志'}</button>}
-      </div>
+    <GpuStatusBar api={api} onNotice={onNotice} extra={<>
+      <input style={{ maxWidth: 210, flex: '0 1 210px', minWidth: 150, padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
+      <button style={{ padding: '5px 10px' }} onClick={() => void refreshAll()}>刷新</button>
+      {!status?.online && <button className="primary" style={{ padding: '5px 10px' }} disabled={starting} onClick={() => void startServer()}>{starting ? '后台启动中…' : '▶ 后台启动 tela serve（无窗口）'}</button>}
+      {status?.online && status.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} disabled={stopping} onClick={() => void stopServer()}>{stopping ? '停止中…' : '■ 停止后台 tela serve'}</button>}
+      {status?.source === 'cinepilot_managed' && <button style={{ padding: '5px 10px' }} onClick={() => void toggleLogs()}>{showLogs ? '收起日志' : '日志'}</button>}
+    </>}>
       {status && !status.online && <p className="hint" style={{ color: '#e0a43a', margin: '6px 0 0' }}>{status.message}</p>}
       {status?.paths && (!status.paths.tela_exe_found || !status.paths.models_dir_found) && <p className="hint" style={{ color: '#d64545', margin: '6px 0 0' }}>
         诊断：tela.exe {status.paths.tela_exe_found ? '已找到' : '未找到'}；模型目录 {status.paths.models_dir_found ? '正常' : '不存在'}
       </p>}
       {showLogs && <pre className="logBox" style={{ marginTop: 8 }}>{logs.join('\n') || '暂无后台日志'}</pre>}
-    </div>
+    </GpuStatusBar>
 
     <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
       <h2 className="stepHead"><span className="stepBadge">①</span>选择镜头与生成参数</h2>

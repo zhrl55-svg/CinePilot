@@ -143,6 +143,38 @@ describe('TelaPanel size dropdown and compact prompt area', () => {
   });
 });
 
+describe('TelaPanel GPU row and tela address merged', () => {
+  it('renders the tela address input inside the GPU coordination row', async () => {
+    localStorage.clear();
+    mockFetch({
+      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
+      'GET /tela/jobs': { items: [] },
+      'GET /gpu/status': { tela: { online: true }, comfyui: { offline: true, online: false } },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /shots/s1/compiled-prompt': { prompt: 'English prompt', plain_english: 'English prompt', cn: '中文', has_visual_en: true },
+      'POST /prompts/translate': { chinese: '中文', english: 'English prompt', used_llm: true },
+    });
+    const { container } = render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    const input = await screen.findByLabelText('tela 服务地址');
+    const gpuTitle = await screen.findByText(/GPU 显存协调/);
+    // 同一个面板、同一行容器内：地址输入紧跟 GPU 显存协调一行
+    const panel = gpuTitle.closest('.panel');
+    expect(panel).not.toBeNull();
+    expect(panel?.contains(input)).toBe(true);
+    const gpuRow = gpuTitle.closest('.row');
+    expect(gpuRow?.contains(input)).toBe(true);
+    expect(gpuRow?.querySelectorAll('.panel').length).toBe(0);
+    // tela 的「刷新」按钮也在同一行，不再被挤到下一行
+    const telaRefresh = screen.getByRole('button', { name: '刷新' });
+    expect(gpuRow?.contains(telaRefresh)).toBe(true);
+    // 不再有独立的 tela 状态面板
+    expect(container.querySelector('.telaStatusCompact')).toBeNull();
+    // 该行仍保留 GPU 操作按钮
+    expect(screen.getByRole('button', { name: '释放空闲显存' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '刷新显存' })).toBeInTheDocument();
+  });
+});
+
 describe('TelaPanel reminder restore hint placement', () => {
   it('renders the "不再提醒 / 恢复提醒" line right after the submit button', async () => {
     localStorage.clear();

@@ -229,7 +229,7 @@ export function App({
       .catch(() => setRevisions([]));
   }, [project?.id, selected, shots]);
 
-  const openProject = (p: Project) => { setProject(p); setPage('storyboard'); setNotice('已打开项目'); };
+  const openProject = (p: Project) => { setProject(p); setPage('storyboard'); setNotice(''); };
 
   const createProject = async () => {
     if (!name.trim() || !Number.isInteger(seconds) || seconds < 1 || seconds > 3600) { setNotice('请输入有效名称和 1～3600 秒的整数时长'); return; }
