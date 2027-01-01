@@ -182,6 +182,70 @@ describe('App frontend tests (Vitest)', () => {
   });
 });
 
+describe('AI 导演 / 剧本: 角色与场景 workflow', () => {
+  it('shows 角色与场景 below the script and before AI storyboard generation, with auto-generate and manual add', async () => {
+    localStorage.clear();
+    let chars: unknown[] = [];
+    let scenes: unknown[] = [];
+    const { calls } = mockFetch({
+      'GET /projects': () => [makeProject()],
+      'GET /projects/p1': () => makeProject(),
+      'GET /model-versions': () => ({ items: MODELS }),
+      'GET /projects/p1/shots': () => [],
+      'GET /projects/p1/characters': () => chars,
+      'GET /projects/p1/scenes': () => scenes,
+      'GET /projects/p1/scripts': () => [],
+      'GET /projects/p1/jobs': () => ({ items: [] }),
+      'POST /projects/p1/scripts': (_i, b) => ({ id: 'sr1', revision_no: 1, ...(b as object) }),
+      'POST /projects/p1/script-assets': (_i, b) => {
+        expect((b as { content: string }).content).toContain('雨夜石洞');
+        chars = [{ id: 'c1', project_id: 'p1', name: '石石', description: '洞穴男孩', appearance: { en: 'a small cave boy' }, wardrobe: {}, locked_fields: [] }];
+        scenes = [{ id: 'sc1', project_id: 'p1', name: '雨夜石洞', location: '山洞', description: '', environment: { en: 'a stone cave at night' }, lighting: {}, locked_fields: [] }];
+        return { ok: true, assets: { created_characters: ['石石'], reused_characters: [], created_scenes: ['雨夜石洞'], reused_scenes: [] }, characters: [], scenes: [] };
+      },
+      'POST /projects/p1/characters': (_i, b) => {
+        const ch = { id: 'c2', project_id: 'p1', name: (b as { name: string }).name, description: '', appearance: {}, wardrobe: {}, locked_fields: [] };
+        chars = [...chars, ch];
+        return ch;
+      },
+    });
+    render(<App />);
+    await screen.findByText('测试 MV');
+    await userEvent.click(screen.getByRole('button', { name: /测试 MV/ }));
+    await screen.findByText('镜头列表');
+    await userEvent.click(screen.getByRole('button', { name: 'AI 导演 / 剧本' }));
+
+    // standalone tab is gone; the panel now lives inside the AI 导演 / 剧本 page
+    expect(screen.queryByRole('button', { name: '角色与场景' })).toBeNull();
+    const scriptBox = await screen.findByLabelText('故事 / 歌词') as HTMLTextAreaElement;
+    expect(scriptBox.style.fontSize).toContain('12.5px');
+    const panel = screen.getByRole('region', { name: '角色与场景' });
+    const genBtn = screen.getByRole('button', { name: /生成 AI 分镜草稿/ });
+    // order: 故事/歌词 -> 角色与场景 -> 生成 AI 分镜
+    expect(scriptBox.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(panel.compareDocumentPosition(genBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    // auto-generate characters & scenes from the script
+    await userEvent.type(scriptBox, '男孩和狐狸在雨夜石洞烤火');
+    await userEvent.click(screen.getByRole('button', { name: /自动生成角色和场景/ }));
+    await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/api/v1/projects/p1/script-assets')).toBe(true));
+    await screen.findByText('石石');
+    expect(screen.getByRole('button', { name: '角色库 (1)' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '场景库 (1)' })).toBeInTheDocument();
+    expect(await screen.findByText(/已自动生成角色和场景：新建角色：石石；新建场景：雨夜石洞/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '场景库 (1)' }));
+    await screen.findByText('雨夜石洞');
+    await userEvent.click(screen.getByRole('button', { name: '角色库 (1)' }));
+
+    // manual add
+    await userEvent.type(within(panel).getByLabelText('名称'), '小灰');
+    await userEvent.click(within(panel).getByRole('button', { name: '保存设定' }));
+    await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/api/v1/projects/p1/characters')).toBe(true));
+    expect((calls.find(c => c.method === 'POST' && c.url === '/api/v1/projects/p1/characters')!.body as { name: string }).name).toBe('小灰');
+    await screen.findByText('角色库 (2)');
+  });
+});
+
 describe('Trial feedback dialog', () => {
   it('submits trial feedback via POST /feedback and closes dialog', async () => {
     const { calls } = mockFetch({

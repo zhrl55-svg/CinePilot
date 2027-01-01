@@ -914,6 +914,47 @@ def backfill_job_assets(job_id: str, db: Session = Depends(get_db)):
     return {"bound_shot_count": bound, "assets": assets["summary"]}
 
 
+class ScriptAssetsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str = ""
+    input_type: str = "script"
+
+
+@router.post("/projects/{project_id}/script-assets")
+def generate_script_assets(project_id: str, payload: ScriptAssetsBody, db: Session = Depends(get_db)):
+    """Auto-generate Character / Scene cards from the script (before storyboard generation).
+
+    Reuses existing cards by name via ensure_draft_assets (never overwrites manual card text).
+    Refuses to invent cards when no real OpenAI-compatible LLM is configured.
+    """
+    from app.services.script_assets import extract_assets_from_script
+
+    get_project_or_404(db, project_id)
+    content = payload.content.strip()
+    if not content:
+        latest = db.scalars(select(ScriptRevision).where(ScriptRevision.project_id == project_id).order_by(ScriptRevision.revision_no.desc())).first()
+        content = (latest.content or "").strip() if latest else ""
+    if not content:
+        raise ApiError(422, "VALIDATION_ERROR", "请先填写故事 / 歌词，再自动生成角色和场景")
+    existing: list[str] = []
+    for c in db.scalars(select(Character).where(Character.project_id == project_id).order_by(Character.name)).all():
+        existing.append(f"角色「{c.name}」：{(c.description or '')[:120]}")
+    for s in db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.name)).all():
+        existing.append(f"场景「{s.name}」：{(s.location or s.description or '')[:120]}")
+    try:
+        draft = extract_assets_from_script(content, existing_context="\n".join(existing))
+    except LLMConfigError as exc:
+        raise ApiError(400, "LLM_NOT_CONFIGURED", str(exc)) from exc
+    except Exception as exc:
+        raise ApiError(502, "ASSET_GENERATION_FAILED", str(exc)[:300]) from exc
+    assets = ensure_draft_assets(db, project_id, draft, create=True)
+    summary = assets["summary"]
+    if summary["created_characters"] or summary["created_scenes"]:
+        get_project_or_404(db, project_id).revision += 1
+    db.commit()
+    return {"ok": True, "assets": summary, "characters": draft["characters"], "scenes": draft["scenes"]}
+
+
 # ---------- Model Capability Evidence (T402) ----------
 
 def evidence_to_dict(e: ModelCapabilityEvidence) -> dict:

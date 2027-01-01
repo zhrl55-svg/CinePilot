@@ -5,15 +5,11 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
+import { AssetsBiblePanel } from './AssetsBiblePanel';
 import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
 import { translateWithBrowser } from './browserTranslate';
-
-function englishTraits(a: Character | Scene): string[] {
-  const dicts = 'appearance' in a ? [a.appearance, a.wardrobe] : [a.environment, a.lighting];
-  return dicts.map(d => (d && typeof d.en === 'string' ? d.en.trim() : '')).filter(Boolean);
-}
 
 function assetNoticeText(a?: AssetSummary): string {
   if (!a) return '';
@@ -28,7 +24,6 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'projects', label: '项目中心', icon: '▦' },
   { key: 'script', label: 'AI 导演 / 剧本', icon: '✦' },
   { key: 'storyboard', label: '分镜编辑器', icon: '▤' },
-  { key: 'assets', label: '角色与场景', icon: '♧' },
   { key: 'models', label: '模型适配', icon: '◈' },
   { key: 'comfyui', label: '本地 ComfyUI', icon: '🎬' },
   { key: 'tela', label: '本地 tela H3', icon: '🎞️' },
@@ -117,7 +112,8 @@ export function App({
     try { localStorage.setItem('cinepilot_font_scale', fontScale); } catch { /* storage unavailable */ }
   }, [fontScale]);
   const [busy, setBusy] = useState(false);
-  const [needProjFor, setNeedProjFor] = useState<null | 'save' | 'draft' | 'replace'>(null);
+  const [needProjFor, setNeedProjFor] = useState<null | 'save' | 'draft' | 'replace' | 'assets'>(null);
+  const [autoAssetsBusy, setAutoAssetsBusy] = useState(false);
 
   const [models, setModels] = useState<ModelVersion[]>([]);
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
@@ -135,12 +131,6 @@ export function App({
   const [characters, setCharacters] = useState<Character[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
   const [legacyAssets, setLegacyAssets] = useState<{ type: string; name: string; description: string }[] | null>(null);
-  const [assetType, setAssetType] = useState<'characters' | 'scenes'>('characters');
-  const [assetName, setAssetName] = useState('');
-  const [assetDescription, setAssetDescription] = useState('');
-  const [assetLocked, setAssetLocked] = useState('');
-  const [assetEnglish, setAssetEnglish] = useState('');
-  const [editingEn, setEditingEn] = useState<{ id: string; text: string } | null>(null);
   const [consistencyText, setConsistencyText] = useState('');
 
   // AI storyboard generation state
@@ -307,6 +297,7 @@ export function App({
     const kind = needProjFor;
     setNeedProjFor(null);
     if (kind === 'save') void saveScript();
+    else if (kind === 'assets') void generateAssetsFromScript();
     else void generateStoryboard(kind === 'draft');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, needProjFor]);
@@ -377,72 +368,23 @@ export function App({
     } finally { setBusy(false); }
   };
 
-  const saveAsset = async () => {
-    if (!project) { setNotice('请先选择项目'); return; }
-    if (!assetName.trim()) { setNotice('请填写名称'); return; }
-    setBusy(true);
+  const generateAssetsFromScript = async () => {
+    if (!project) { setNeedProjFor('assets'); setNotice('角色和场景需要保存在项目里：请先选择或新建一个项目'); return; }
+    if (!script.trim()) { setNotice('请先填写故事 / 歌词，再自动生成角色和场景'); return; }
+    setAutoAssetsBusy(true);
     try {
-      if (assetType === 'characters') {
-        await api(`/projects/${project.id}/characters`, {
-          method: 'POST',
-          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), appearance: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, wardrobe: assetLocked.trim() ? { top: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['wardrobe.top'] : [] }),
-        });
-      } else {
-        await api(`/projects/${project.id}/scenes`, {
-          method: 'POST',
-          body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), environment: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, lighting: assetLocked.trim() ? { style: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['lighting.style'] : [] }),
-        });
-      }
+      try { await api(`/projects/${project.id}/scripts`, { method: 'POST', body: JSON.stringify({ input_type: scriptType, content: script }) }); } catch { /* non-fatal */ }
+      const r = await api<{ assets?: AssetSummary }>(`/projects/${project.id}/script-assets`, {
+        method: 'POST', body: JSON.stringify({ content: script, input_type: scriptType }),
+      });
       await refreshBible(project.id);
-      setAssetName(''); setAssetDescription(''); setAssetLocked(''); setAssetEnglish('');
-      setNotice('设定已保存到后端数据库');
-    } catch (e) { alertError(e); } finally { setBusy(false); }
-  };
-
-  const saveEnglishTraits = async (a: Character | Scene) => {
-    if (!project || !editingEn) return;
-    const text = editingEn.text.trim();
-    setBusy(true);
-    try {
-      if ('appearance' in a) {
-        await api(`/characters/${a.id}`, { method: 'PATCH', body: JSON.stringify({ appearance: { ...a.appearance, en: text } }) });
-      } else {
-        await api(`/scenes/${a.id}`, { method: 'PATCH', body: JSON.stringify({ environment: { ...a.environment, en: text } }) });
-      }
-      await refreshBible(project.id);
-      setEditingEn(null);
-      setNotice(`「${a.name}」的英文设定已保存，之后编译各模型提示词时会自动注入`);
-    } catch (e) { alertError(e); } finally { setBusy(false); }
-  };
-
-  const removeAsset = async (id: string, nameItem: string) => {
-    if (!project) return;
-    const url = assetType === 'characters' ? `/characters/${id}` : `/scenes/${id}`;
-    try {
-      await api(url, { method: 'DELETE' });
-      await refreshBible(project.id); await refreshShots(project.id);
-      setNotice(`已删除「${nameItem}」`);
-    } catch (e) {
-      if ((e as { status?: number }).status === 409 && confirmFn(`「${nameItem}」正被镜头引用。是否确认解除引用并删除？`)) {
-        await api(url + '?force=true', { method: 'DELETE' });
-        await refreshBible(project.id); await refreshShots(project.id);
-        setNotice(`已解除引用并删除「${nameItem}」`);
-      } else alertError(e);
-    }
-  };
-
-  const migrateLegacyAssets = async () => {
-    if (!project || !legacyAssets) return;
-    setBusy(true);
-    try {
-      for (const item of legacyAssets) {
-        if (item.type === 'characters') await api(`/projects/${project.id}/characters`, { method: 'POST', body: JSON.stringify({ name: item.name, description: item.description }) });
-        else await api(`/projects/${project.id}/scenes`, { method: 'POST', body: JSON.stringify({ name: item.name, description: item.description }) });
-      }
-      await refreshBible(project.id);
-      setLegacyAssets(null);
-      setNotice('旧浏览器设定已迁移到数据库（原 localStorage 数据未删除）');
-    } catch (e) { alertError(e); } finally { setBusy(false); }
+      const s = r.assets;
+      const parts: string[] = [];
+      if (s?.created_characters.length) parts.push(`新建角色：${s.created_characters.join('、')}`);
+      if (s?.created_scenes.length) parts.push(`新建场景：${s.created_scenes.join('、')}`);
+      if (s?.reused_characters.length || s?.reused_scenes.length) parts.push(`复用已有卡 ${s.reused_characters.length + s.reused_scenes.length} 张`);
+      setNotice('已自动生成角色和场景' + (parts.length ? '：' + parts.join('；') : '') + '。确认后可继续生成 AI 分镜');
+    } catch (e) { alertError(e); } finally { setAutoAssetsBusy(false); }
   };
 
   const runConsistency = async () => {
@@ -615,7 +557,14 @@ export function App({
         <div className="row space"><h2>✦ AI 导演 / 剧本输入</h2><span className="tag">修订持久化 + LLM 分镜生成</span></div>
         <p className="hint">剧本保存为不可变修订版本。点击「生成 AI 分镜草稿」会调用后端分镜规划任务（默认使用本地内置 Mock Provider，零费用、不联网；也可由运维配置真实 LLM）。草稿生成后先预览，确认后才会导入当前项目，失败不会覆盖原分镜。</p>
         <label className="field">输入类型<select value={scriptType} onChange={e => setScriptType(e.target.value)}><option value="lyrics">歌词 MV</option><option value="script">故事 / 剧本</option><option value="advertisement">广告创意</option><option value="custom">自定义</option></select></label>
-        <label className="field">故事 / 歌词<textarea className="large" value={script} onChange={e => setScript(e.target.value)} placeholder="夜晚，城市灯光倒映在雨后的街道上。女主站在窗前，缓缓抬头望向天空……" /></label>
+        <label className="field">故事 / 歌词<textarea className="large" value={script} onChange={e => setScript(e.target.value)} placeholder="夜晚，城市灯光倒映在雨后的街道上。女主站在窗前，缓缓抬头望向天空……" style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.6 }} /></label>
+        <AssetsBiblePanel
+          api={api} project={project} characters={characters} scenes={scenes} busy={busy}
+          onNotice={setNotice} onError={alertError} confirmFn={confirmFn}
+          refreshBible={refreshBible} refreshShots={refreshShots}
+          legacyAssets={legacyAssets} onLegacyMigrated={() => setLegacyAssets(null)}
+          onAutoGenerate={generateAssetsFromScript} autoGenerating={autoAssetsBusy}
+        />
         <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
         <div className="row">
           <button disabled={busy || !script.trim()} onClick={saveScript}>▣ 保存剧本修订</button>
@@ -796,46 +745,6 @@ export function App({
         </section>
       </div>}
 
-      {page === 'assets' && <div>
-        {legacyAssets && <div className="panel" style={{ marginBottom: 14 }}>
-          <div className="row space"><span>检测到本项目有 {legacyAssets.length} 条早期保存在浏览器 localStorage 的角色/场景草稿。</span><button onClick={migrateLegacyAssets}>迁移到后端数据库（保留本地原数据）</button></div>
-        </div>}
-        <div className="grid two">
-          <section className="panel">
-            <h2>♧ 角色与场景库（数据库持久化）</h2>
-            <div className="row"><button className={assetType === 'characters' ? 'primary' : ''} onClick={() => setAssetType('characters')}>角色库 ({characters.length})</button><button className={assetType === 'scenes' ? 'primary' : ''} onClick={() => setAssetType('scenes')}>场景库 ({scenes.length})</button></div>
-            <div className="assetGrid" style={{ marginTop: 14 }}>
-              {(assetType === 'characters' ? characters : scenes).map(a => <div className="assetCard" key={a.id}>
-                <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
-                <strong>{a.name}</strong>
-                <p>{a.description || '暂无描述'}</p>
-                {englishTraits(a).length > 0 && <small className="hint" style={{ display: 'block' }} title="会注入到各模型的英文视频提示词中">英文设定：{englishTraits(a).join('；')}</small>}
-                <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
-                {editingEn?.id === a.id && <label className="field" style={{ marginTop: 6 }}>{assetType === 'characters' ? '英文外观与服装（写入视频提示词）' : '英文环境与光线（写入视频提示词）'}
-                  <textarea value={editingEn.text} onChange={e => setEditingEn({ id: a.id, text: e.target.value })} rows={3}
-                    placeholder={assetType === 'characters' ? 'a young man in his twenties with short black hair, wearing a simple beige linen coat' : 'vast green grassland with a winding silver river, soft golden morning light'} />
-                </label>}
-                <div className="row" style={{ marginTop: 8 }}>
-                  {editingEn?.id === a.id
-                    ? <><button className="primary" disabled={busy} onClick={() => void saveEnglishTraits(a)}>保存英文设定</button><button onClick={() => setEditingEn(null)}>取消</button></>
-                    : <button onClick={() => setEditingEn({ id: a.id, text: ('appearance' in a ? a.appearance?.en : a.environment?.en) || '' })}>编辑英文设定</button>}
-                  <button onClick={() => void removeAsset(a.id, a.name)}>删除</button>
-                </div>
-              </div>)}
-            </div>
-          </section>
-          <section className="panel">
-            <h2>＋ 新增{assetType === 'characters' ? '角色' : '场景'}</h2>
-            <p className="hint">锁定字段会进入一致性检查：镜头文本与锁定设定冲突时给出警告；修改角色锁定属性需显式确认。被镜头引用的卡删除时会提示确认。</p>
-            <label className="field">名称<input value={assetName} onChange={e => setAssetName(e.target.value)} /></label>
-            <label className="field">外貌 / 服装 / 环境描述<textarea value={assetDescription} onChange={e => setAssetDescription(e.target.value)} /></label>
-            <label className="field">{assetType === 'characters' ? '英文外观与服装（可选，会注入各模型英文视频提示词）' : '英文环境与光线（可选，会注入各模型英文视频提示词）'}<textarea value={assetEnglish} onChange={e => setAssetEnglish(e.target.value)} placeholder={assetType === 'characters' ? 'a young woman with a short black bob, wearing a charcoal trench coat' : 'a quiet coffee shop at night, warm tungsten lamps, rain on the windows'} /></label>
-            <label className="field">{assetType === 'characters' ? '锁定服装（如 white shirt，可留空）' : '锁定光线风格（如 moonlit / night，可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} placeholder={assetType === 'characters' ? 'white shirt' : 'moonlit'} /></label>
-            <button className="primary" disabled={busy} onClick={saveAsset}>保存设定</button>
-          </section>
-        </div>
-      </div>}
-
       {page === 'models' && <div>
         <div className="grid two">
           <section className="panel">
@@ -1000,7 +909,7 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, ap
   return <>
     <label className="field fieldInline">时长（秒）<input type="number" min="0.1" max="600" step="0.1" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
     <label className="field fieldInline">场景<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">未指定场景</option>{scenes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-    <div className="field fieldInline">引用角色（可多选）<div className="row" style={{ flex: '1 1 0', minWidth: 0 }}>{characters.length === 0 && <small className="hint">暂无角色，请先在「角色与场景」页创建</small>}{characters.map(c => <label key={c.id} style={{ fontSize: 12, whiteSpace: 'nowrap' }}><input type="checkbox" checked={charIds.includes(c.id)} onChange={e => setCharIds(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.name}</label>)}</div></div>
+    <div className="field fieldInline">引用角色（可多选）<div className="row" style={{ flex: '1 1 0', minWidth: 0 }}>{characters.length === 0 && <small className="hint">暂无角色，请先在「AI 导演 / 剧本」页的角色与场景中自动生成或手动添加</small>}{characters.map(c => <label key={c.id} style={{ fontSize: 12, whiteSpace: 'nowrap' }}><input type="checkbox" checked={charIds.includes(c.id)} onChange={e => setCharIds(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.name}</label>)}</div></div>
     <label className="field fieldInline">景别<select value={size} onChange={e => setSize(e.target.value)}><option value="extreme_wide">大远景</option><option value="wide">远景</option><option value="medium">中景</option><option value="close_up">特写</option><option value="extreme_close_up">大特写</option></select></label>
     <label className="field fieldInline">机位 / 角度<select value={angle} onChange={e => setAngle(e.target.value)}><option value="eye_level">平视</option><option value="low_angle">仰视</option><option value="high_angle">俯视</option><option value="overhead">顶视</option><option value="dutch">倾斜机位</option><option value="over_shoulder">过肩视角</option><option value="pov">第一人称主观视角</option><option value="worm_eye">极低仰拍</option><option value="profile">侧面视角</option><option value="three_quarter">斜侧四分之三视角</option></select></label>
     <label className="field fieldInline">运镜<select value={motion} onChange={e => setMotion(e.target.value)}><option value="static">固定</option><option value="dolly_in">缓慢推进</option><option value="dolly_out">拉远</option><option value="pan">横摇</option><option value="tilt">俯仰摇镜</option><option value="tracking">跟拍</option><option value="handheld">手持</option><option value="arc">环绕运镜</option><option value="crane_up">升降摇臂·上升</option><option value="crane_down">升降摇臂·下降</option><option value="whip_pan">甩镜快摇</option><option value="steadicam">斯坦尼康平滑移动</option></select></label>
