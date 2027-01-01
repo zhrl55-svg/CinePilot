@@ -125,4 +125,57 @@ describe('ShotReferencePanel', () => {
     expect(screen.getByRole('button', { name: /识别图片描述/ })).toBeTruthy();
     window.removeEventListener('cinepilot:vision-updated', listener);
   });
+
+  it('replaces a reference image in place and re-analyzes it to sync cards and prompt', async () => {
+    const oldItem: ShotReferenceImage = {
+      ...makeItem('r1', 'hero.png', 'reference', 0),
+      vision: { summary: 'Old red coat on a neon street' },
+      vision_summary: 'Old red coat on a neon street', vision_description: 'Old red coat on a neon street',
+    };
+    const newItem: ShotReferenceImage = {
+      ...oldItem, original_name: 'new.png', vision: null, vision_summary: '', vision_description: '',
+    };
+    const describedNew: ShotReferenceImage = {
+      ...newItem, vision: { summary: 'New blue linen shirt on a sunny beach' },
+      vision_summary: 'New blue linen shirt on a sunny beach', vision_description: 'New blue linen shirt on a sunny beach',
+    };
+    let replaced = false;
+    let analyzed = false;
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).replace('/api/v1', '');
+      const method = init?.method || 'GET';
+      calls.push(`${method} ${url}`);
+      if (url.startsWith('/reference-images/') && url.endsWith('/file')) {
+        return new Response(new Blob([new Uint8Array([1, 2])], { type: 'image/png' }), { status: 200 });
+      }
+      if (method === 'GET' && url === '/shots/s1/reference-images') {
+        return new Response(JSON.stringify({ items: [analyzed ? describedNew : replaced ? newItem : oldItem] }), { status: 200 });
+      }
+      if (method === 'POST' && url.startsWith('/reference-images/r1/replace')) {
+        replaced = true;
+        return new Response(JSON.stringify({ item: newItem, items: [newItem], cards_updated: true }), { status: 200 });
+      }
+      if (method === 'POST' && url === '/shots/s1/reference-images/analyze') {
+        analyzed = true;
+        return new Response(JSON.stringify({
+          items: [describedNew], analyzed: 1, skipped: 0, failed: 0, remaining: 0,
+          vision_available: true, errors: [], cards_updated: true,
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const notices: string[] = [];
+    render(<ShotReferencePanel api={createApi()} shot={SHOT} onNotice={m => notices.push(m)} confirmFn={() => true} />);
+    await screen.findByText('Old red coat on a neon street');
+    const replaceBtn = screen.getByTestId('ref-card').querySelector('button[title^="替换图片"]') as HTMLButtonElement;
+    fireEvent.click(replaceBtn);
+    fireEvent.change(screen.getByLabelText('替换参考图'), { target: { files: [new File(['newimg'], 'new.png', { type: 'image/png' })] } });
+    await waitFor(() => expect(screen.getByText('New blue linen shirt on a sunny beach')).toBeTruthy());
+    expect(calls.some(c => c.startsWith('POST /reference-images/r1/replace'))).toBe(true);
+    expect(calls.some(c => c === 'POST /shots/s1/reference-images/analyze')).toBe(true);
+    expect(notices.some(n => n.includes('已替换参考图'))).toBe(true);
+    expect(notices.some(n => n.includes('已识别 1 张图片描述'))).toBe(true);
+  });
 });

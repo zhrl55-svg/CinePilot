@@ -252,7 +252,7 @@ def ensure_refs_described(db: Any, shot: Any, *, limit: int = 5, force: bool = F
             return analyzed, err or reason
         elif err:
             last_err = err
-    if analyzed:
+    if analyzed or any(load_vision(r) for r in list_shot_refs(db, shot.id)):
         try:
             apply_vision_to_cards(db, shot, refs=list_shot_refs(db, shot.id))
             db.commit()
@@ -286,14 +286,61 @@ def analyze_ref(db: Any, ref: Any, *, force: bool = False, provider: Any = None)
     return "analyzed", ""
 
 
-def _has_english_text(d: dict | None) -> bool:
-    if not isinstance(d, dict):
+def _auto_en_sync(cur: dict | None, text: str) -> tuple[dict | None, bool]:
+    """Set/update `en` only when blank or still the previously auto-filled value (tracked in `en_auto`).
+
+    Manually written English text (no matching `en_auto` marker) is never overwritten.
+    Returns (new_dict_or_None, changed).
+    """
+    cur = dict(cur or {})
+    en = cur.get("en") if isinstance(cur.get("en"), str) else ""
+    auto = cur.get("en_auto") if isinstance(cur.get("en_auto"), str) else ""
+    text = (text or "").strip()
+    if not text:
+        if auto and en.strip() and en.strip() == auto.strip():
+            cur.pop("en", None)
+            cur.pop("en_auto", None)
+            return cur, True
+        return None, False
+    if not en.strip():
+        cur["en"] = text
+        cur["en_auto"] = text
+        return cur, True
+    if auto and en.strip() == auto.strip() and en.strip() != text:
+        cur["en"] = text
+        cur["en_auto"] = text
+        return cur, True
+    return None, False
+
+
+def clear_auto_cards(db: Any, shot: Any) -> bool:
+    """Remove English card fields that were auto-filled from vision (still equal to their `en_auto` marker)."""
+    if shot is None:
         return False
-    return any(isinstance(v, str) and v.strip() and not _CJK_RE.search(v) for v in d.values())
+    changed = False
+    targets: list[tuple[Any, tuple[str, ...]]] = [(c, ("appearance", "wardrobe")) for c in list(shot.characters or [])]
+    if shot.scene is not None:
+        targets.append((shot.scene, ("environment", "lighting")))
+    for obj, attrs in targets:
+        for attr in attrs:
+            cur = getattr(obj, attr) or {}
+            if not isinstance(cur, dict):
+                continue
+            en = cur.get("en") if isinstance(cur.get("en"), str) else ""
+            auto = cur.get("en_auto") if isinstance(cur.get("en_auto"), str) else ""
+            if auto and en.strip() and en.strip() == auto.strip():
+                setattr(obj, attr, {k: v for k, v in cur.items() if k not in ("en", "en_auto")})
+                db.add(obj)
+                changed = True
+    return changed
 
 
 def apply_vision_to_cards(db: Any, shot: Any, *, refs: list | None = None) -> bool:
-    """Fill blank English character/scene card fields from analyzed reference images (never overwrites existing text)."""
+    """Fill/refresh English character & scene card fields from the shot's analyzed reference images.
+
+    Blank fields are filled; fields auto-filled by an earlier vision run (tracked via `en_auto`) are
+    refreshed when the images change. Manually written English text is never overwritten.
+    """
     if shot is None:
         return False
     from app.services.shot_refs import list_shot_refs
@@ -319,30 +366,43 @@ def apply_vision_to_cards(db: Any, shot: Any, *, refs: list | None = None) -> bo
     chars = list(shot.characters or [])
     for i, c in enumerate(chars):
         desc = c.description or ""
-        if _has_english_text(c.appearance) or _has_english_text(c.wardrobe) or (desc and not _CJK_RE.search(desc) and len(desc.strip()) >= 12):
+        if desc and not _CJK_RE.search(desc) and len(desc.strip()) >= 12:
             continue
         if len(chars) == 1:
             text = "; ".join(subjects[:3]) if subjects else summary
         else:
             text = subjects[i] if i < len(subjects) else ""
-        if text:
-            c.appearance = {**(c.appearance or {}), "en": text}
+        nxt, ch = _auto_en_sync(c.appearance, text)
+        if ch:
+            c.appearance = nxt or {}
             db.add(c)
             changed = True
     scene = shot.scene
     if scene is not None:
-        if scene_text and not _has_english_text(scene.environment):
-            scene.environment = {**(scene.environment or {}), "en": scene_text}
+        nxt, ch = _auto_en_sync(scene.environment, scene_text or summary)
+        if ch:
+            scene.environment = nxt or {}
             db.add(scene)
             changed = True
-        if lighting_text and not _has_english_text(scene.lighting):
-            scene.lighting = {**(scene.lighting or {}), "en": lighting_text}
+        nxt, ch = _auto_en_sync(scene.lighting, lighting_text)
+        if ch:
+            scene.lighting = nxt or {}
             db.add(scene)
             changed = True
-        if not scene_text and summary and not _has_english_text(scene.environment):
-            scene.environment = {**(scene.environment or {}), "en": summary}
-            db.add(scene)
-            changed = True
+    return changed
+
+
+def resync_cards_from_refs(db: Any, shot: Any) -> bool:
+    """After reference images are replaced / removed / moved: drop stale auto-filled card text, then
+    re-apply descriptions from the shot's remaining analyzed images (if any)."""
+    if shot is None:
+        return False
+    from app.services.shot_refs import list_shot_refs
+
+    changed = clear_auto_cards(db, shot)
+    refs = list_shot_refs(db, shot.id)
+    if any(load_vision(r) for r in refs):
+        changed = apply_vision_to_cards(db, shot, refs=refs) or changed
     return changed
 
 

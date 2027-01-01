@@ -18,6 +18,7 @@ from app.services.shot_refs import (
     list_project_refs,
     list_shot_refs,
     ref_to_dict,
+    replace_shot_ref,
     update_shot_ref,
 )
 from app.services.storyboard import get_project_or_404
@@ -140,6 +141,31 @@ async def upload_reference_image(
     return ref_to_dict(ref)
 
 
+@router.post("/reference-images/{ref_id}/replace")
+async def replace_reference_image(
+    ref_id: str,
+    request: Request,
+    filename: str = Query(default="", max_length=255),
+    db: Session = Depends(get_db),
+):
+    """Replace the image file of an existing reference image in place (keeps id, role and order).
+
+    Clears the cached vision description; auto-filled character/scene card text derived from the old image
+    is removed so the next vision analysis / prompt compilation reflects the new picture.
+    """
+    from app.services.image_vision import resync_cards_from_refs
+
+    ref = _ref_or_404(db, ref_id)
+    data = await request.body()
+    if len(data) > MAX_REF_BYTES:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", "单张参考图不能超过 25MB")
+    replace_shot_ref(db, ref, data, filename)
+    shot = db.get(Shot, ref.shot_id)
+    cards_changed = resync_cards_from_refs(db, shot) if shot is not None else False
+    db.commit()
+    return {"item": ref_to_dict(ref), "items": [ref_to_dict(r) for r in list_shot_refs(db, ref.shot_id)], "cards_updated": cards_changed}
+
+
 class ImportLocalBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     file_path: str = Field(min_length=1, max_length=800)
@@ -176,7 +202,12 @@ def patch_reference_image(ref_id: str, payload: RefPatchBody, db: Session = Depe
 
 @router.delete("/reference-images/{ref_id}", status_code=204)
 def remove_reference_image(ref_id: str, db: Session = Depends(get_db)):
-    delete_shot_ref(db, _ref_or_404(db, ref_id))
+    ref = _ref_or_404(db, ref_id)
+    shot = db.get(Shot, ref.shot_id)
+    delete_shot_ref(db, ref)
+    if shot is not None:
+        from app.services.image_vision import resync_cards_from_refs
+        resync_cards_from_refs(db, shot)
     db.commit()
     return Response(status_code=204)
 
@@ -266,6 +297,10 @@ def move_or_copy_reference_images(shot_id: str, payload: MoveRefBody, db: Sessio
     # Normalize source shot order after moves
     for i, r in enumerate(list_shot_refs(db, src_shot.id)):
         r.order_index = i
+    db.flush()
+    from app.services.image_vision import resync_cards_from_refs
+    resync_cards_from_refs(db, src_shot)
+    resync_cards_from_refs(db, dst_shot)
     db.commit()
     return {
         "items": [ref_to_dict(r) for r in list_shot_refs(db, src_shot.id)],

@@ -382,7 +382,8 @@ def _english_values(*dicts: dict) -> list[str]:
         if is_english(str(d.get("en") or "")):
             out.append(str(d["en"]).strip().rstrip("."))
         for k, v in d.items():
-            if k != "en" and v and is_english(str(v)):
+            key = str(k)
+            if key != "en" and not key.startswith("_") and not key.endswith("_auto") and v and is_english(str(v)):
                 out.append(str(v).strip().rstrip("."))
     return list(dict.fromkeys(out))
 

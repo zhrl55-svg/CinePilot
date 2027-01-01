@@ -33,6 +33,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   const [targetShotId, setTargetShotId] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
   const autoAnalyzeSigRef = useRef('');
+  const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
+  const replaceInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const urlsRef = useRef<Record<string, string>>({});
 
@@ -95,6 +97,10 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
 
   useEffect(() => () => { Object.values(urlsRef.current).forEach(u => URL.revokeObjectURL?.(u)); }, []);
 
+  const notifyPromptRefresh = (cardsUpdated = false) => {
+    window.dispatchEvent(new CustomEvent('cinepilot:vision-updated', { detail: { shotId: shot.id, cardsUpdated } }));
+  };
+
   const uploadFiles = async (files: File[]) => {
     const imgs = files.filter(f => /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name));
     if (!imgs.length) { onNotice('只支持 PNG / JPG / WEBP 图片'); return; }
@@ -139,6 +145,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     try {
       const r = await api<{ items: ShotReferenceImage[] }>(`/reference-images/${id}`, { method: 'PATCH', body: JSON.stringify(body) });
       apply(r.items);
+      notifyPromptRefresh();
     } catch (e) { onNotice('更新参考图失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
@@ -149,7 +156,24 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       await api(`/reference-images/${it.id}`, { method: 'DELETE' });
       if (urlsRef.current[it.id]) { URL.revokeObjectURL?.(urlsRef.current[it.id]); delete urlsRef.current[it.id]; }
       await load();
+      notifyPromptRefresh();
     } catch (e) { onNotice('删除失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
+  };
+
+  const replaceImage = async (id: string, f: File) => {
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type) && !/\.(png|jpe?g|webp)$/i.test(f.name)) { onNotice('只支持 PNG / JPG / WEBP 图片'); return; }
+    setBusy(true);
+    try {
+      await api(`/reference-images/${id}/replace?filename=${encodeURIComponent(f.name)}`, {
+        method: 'POST', body: f, headers: { 'Content-Type': f.type || 'application/octet-stream' },
+      });
+      if (urlsRef.current[id]) { URL.revokeObjectURL?.(urlsRef.current[id]); delete urlsRef.current[id]; }
+      await load();
+      onNotice('已替换参考图，正在按新图片识别描述并更新角色/场景与提示词…');
+      // 新图片没有识图缓存 → 清掉去重标记后立即识别，完成后会刷新提示词编辑器
+      autoAnalyzeSigRef.current = '';
+      void runAnalyze(false, false);
+    } catch (e) { onNotice('替换图片失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
   type AnalyzeResp = {
@@ -157,7 +181,10 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     vision_available?: boolean; message?: string; errors?: string[]; cards_updated?: boolean;
   };
 
+  const analyzeRunningRef = useRef(false);
   const runAnalyze = async (force = false, silent = false): Promise<void> => {
+    if (analyzeRunningRef.current) return;
+    analyzeRunningRef.current = true;
     setAnalyzing(true);
     try {
       let last: AnalyzeResp | null = null;
@@ -170,22 +197,27 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         apply(r.items || []);
         if (r.vision_available === false) {
           if (!silent) onNotice(r.message || '未配置支持视觉的大语言模型，无法识别图片描述');
+          notifyPromptRefresh();
           return;
         }
         if (!r.remaining) break;
       }
       if (!last) return;
       if ((last.analyzed || 0) > 0) {
-        if (!silent || last.cards_updated) {
-          onNotice(`已识别 ${last.analyzed} 张图片描述：角色、场景与提示词已按图片内容更新`);
+        onNotice(last.cards_updated
+          ? `已识别 ${last.analyzed} 张图片描述：角色/场景卡与提示词已同步更新`
+          : `已识别 ${last.analyzed} 张图片描述：提示词已按图片内容更新`);
+        notifyPromptRefresh(!!last.cards_updated);
+      } else {
+        if (!silent && (last.failed || 0) > 0) {
+          onNotice('图片描述识别失败：' + (last.errors?.[0] || '视觉模型未返回有效结果'));
         }
-        window.dispatchEvent(new CustomEvent('cinepilot:vision-updated', { detail: { shotId: shot.id, cardsUpdated: !!last.cards_updated } }));
-      } else if (!silent && (last.failed || 0) > 0) {
-        onNotice('图片描述识别失败：' + (last.errors?.[0] || '视觉模型未返回有效结果'));
+        notifyPromptRefresh();
       }
     } catch (e) {
       if (!silent) onNotice('识别图片描述失败：' + (e instanceof Error ? e.message : String(e)));
-    } finally { setAnalyzing(false); }
+      notifyPromptRefresh();
+    } finally { analyzeRunningRef.current = false; setAnalyzing(false); }
   };
 
   const analyzeOne = async (id: string): Promise<void> => {
@@ -197,7 +229,9 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       if (r.vision_available === false) { onNotice(r.message || '未配置支持视觉的大语言模型，无法识别图片描述'); return; }
       await load();
       if (r.status === 'analyzed') {
-        onNotice('已重新识别图片描述：角色、场景与提示词已按图片内容更新');
+        onNotice(r.cards_updated
+          ? '已重新识别图片描述：角色/场景卡与提示词已同步更新'
+          : '已重新识别图片描述：提示词已按图片内容更新');
         window.dispatchEvent(new CustomEvent('cinepilot:vision-updated', { detail: { shotId: shot.id, cardsUpdated: !!r.cards_updated } }));
       } else if (r.error) {
         onNotice('识别失败：' + r.error);
@@ -235,6 +269,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         await onMoveToShot(ids, dstShotId);
         setSelectedIds(new Set());
         await load();
+        notifyPromptRefresh();
         window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
       } catch (e) {
         onNotice('移动参考图失败：' + (e instanceof Error ? e.message : String(e)));
@@ -246,6 +281,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       await api(`/shots/${shot.id}/reference-images/move`, { method: 'POST', body: JSON.stringify({ ref_ids: ids, target_shot_id: dstShotId, mode: 'move' }) });
       setSelectedIds(new Set());
       await load();
+      notifyPromptRefresh();
       window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
       onNotice(`已把 ${ids.length} 张参考图移动到目标镜头`);
     } catch (e) {
@@ -308,6 +344,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
               <div className="row" style={{ marginTop: 4, gap: 4, flexWrap: 'nowrap', justifyContent: 'space-between' }}>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
+                <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => { setReplaceTargetId(it.id); replaceInput.current?.click(); }} title="替换图片（保留角色与顺序，自动重新识别描述）">🔁</button>
                 <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => void analyzeOne(it.id)} title="重新识别图片描述">🔍</button>
                 <button type="button" style={iconBtnStyle} disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
               </div>
@@ -376,6 +413,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
           <span className="hint">或把图片拖到这里</span>
           <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden aria-label="上传参考图"
             onChange={e => { const fs = Array.from(e.target.files || []); e.target.value = ''; void uploadFiles(fs); }} />
+          <input ref={replaceInput} type="file" accept={ACCEPT} hidden aria-label="替换参考图"
+            onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; const id = replaceTargetId; setReplaceTargetId(null); if (f && id) void replaceImage(id, f); }} />
         </div>
         <div className="row" style={{ marginTop: 8, gap: 8 }}>
           <input value={localPath} onChange={e => setLocalPath(e.target.value)} placeholder="或粘贴本机图片路径，如 D:/素材/主角.png" aria-label="本机参考图路径" style={{ flex: 1 }} disabled={off} />

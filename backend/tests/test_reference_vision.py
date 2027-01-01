@@ -19,13 +19,29 @@ VISION_REPLY = json.dumps({
 }, ensure_ascii=False)
 
 
+VISION_REPLY_2 = json.dumps({
+    "summary": "A young man in a blue linen shirt stands on a sunny beach at noon.",
+    "subjects": [
+        "a young man with short blond hair, wearing a blue linen shirt and beige shorts, relaxed smile"
+    ],
+    "scene": "a sunny sandy beach with turquoise sea and palm trees",
+    "lighting": "bright midday sunlight, warm golden tones",
+    "camera": "wide shot, eye level",
+    "action": "standing and looking toward the sea",
+    "style": "cinematic photorealistic film still",
+    "text_in_image": "",
+}, ensure_ascii=False)
+
+
 class FakeVisionProvider:
-    def __init__(self):
+    def __init__(self, replies=None):
         self.calls = []
+        self.replies = list(replies or [VISION_REPLY])
 
     def complete_vision(self, system_prompt, user_text, image_data_url, *, timeout_s=None):
         self.calls.append({"system": system_prompt, "user": user_text, "image": image_data_url[:32]})
-        return "```json\n" + VISION_REPLY + "\n```"
+        idx = min(len(self.calls) - 1, len(self.replies) - 1)
+        return "```json\n" + self.replies[idx] + "\n```"
 
 
 def _make_shot(client, duration_ms=3000):
@@ -108,6 +124,88 @@ def test_analyze_reference_images_fills_cards_and_compiles_prompts(client, monke
     assert "overall_soundscape:" in text and "non_diegetic_music: N/A" in text
     assert "red wool coat" in text and "neon" in text
     assert "subject_definitions:" not in text
+
+
+def test_replace_reference_image_refreshes_auto_cards_and_prompt(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Character, Scene
+    from app.services import image_vision
+
+    fake = FakeVisionProvider([VISION_REPLY, VISION_REPLY_2])
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    pid, shot = _make_shot(client)
+    cid, sid = _attach_blank_cards(pid, shot["id"])
+    ref = _upload(client, shot["id"], "hero.png", "reference")
+    first = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={}).json()
+    assert first["analyzed"] == 1 and first["cards_updated"] is True
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "red wool coat" in c.appearance["en"]
+        assert c.appearance["en_auto"] == c.appearance["en"]  # auto-filled provenance marker
+        assert "neon" in s.environment["en"] and s.environment["en_auto"] == s.environment["en"]
+
+    # Replace the image in place (same id/role/order): vision cache cleared, stale auto-filled card text removed
+    rep = client.post(
+        f"/api/v1/reference-images/{ref['id']}/replace?filename=new.png",
+        content=PNG + b"\x01", headers={"Content-Type": "image/png"},
+    )
+    assert rep.status_code == 200, rep.text
+    body = rep.json()
+    assert body["item"]["id"] == ref["id"] and body["item"]["vision"] is None
+    assert body["item"]["original_name"] == "new.png" and body["cards_updated"] is True
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "en" not in (c.appearance or {}) and "en_auto" not in (c.appearance or {})
+        assert "en" not in (s.environment or {}) and "en" not in (s.lighting or {})
+
+    # Analyzing the new image updates the cards and the compiled prompt to the new picture
+    second = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={}).json()
+    assert second["analyzed"] == 1 and second["cards_updated"] is True
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "blue linen shirt" in c.appearance["en"]
+        assert "sunny sandy beach" in s.environment["en"]
+        assert "bright midday sunlight" in s.lighting["en"]
+    prompt = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert "blue linen shirt" in prompt and "sunny sandy beach" in prompt
+    assert "red wool coat" not in prompt and "neon" not in prompt.lower()
+
+    # Deleting the reference removes its auto-filled card text (no stale description remains)
+    assert client.delete(f"/api/v1/reference-images/{ref['id']}").status_code == 204
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "en" not in (c.appearance or {})
+        assert "en" not in (s.environment or {}) and "en" not in (s.lighting or {})
+
+
+def test_manual_english_card_text_is_not_overwritten_by_vision(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Character
+    from app.services import image_vision
+
+    fake = FakeVisionProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    pid, shot = _make_shot(client)
+    cid, _ = _attach_blank_cards(pid, shot["id"])
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        c.appearance = {"en": "a custom user-written appearance in a yellow raincoat"}
+        db.add(c)
+        db.commit()
+    _upload(client, shot["id"], "hero.png", "reference")
+    r = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={}).json()
+    assert r["analyzed"] == 1
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        assert c.appearance["en"] == "a custom user-written appearance in a yellow raincoat"
+        assert "en_auto" not in c.appearance
+    # Prompt keeps the user's card text and also includes the image description (not overwritten)
+    prompt = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert "yellow raincoat" in prompt and "red wool coat" in prompt
 
 
 def test_analyze_without_vision_llm_degrades_gracefully(client):

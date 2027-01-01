@@ -98,6 +98,32 @@ def add_shot_ref(db: Session, shot: Shot, data: bytes, original_name: str, role:
     return ref
 
 
+def replace_shot_ref(db: Session, ref: ShotReferenceImage, data: bytes, original_name: str = "") -> ShotReferenceImage:
+    """Replace the stored image file of an existing reference image in place (keeps id, role and order)."""
+    if not data:
+        raise ApiError(422, "VALIDATION_ERROR", "参考图内容为空")
+    if len(data) > MAX_REF_BYTES:
+        raise ApiError(413, "PAYLOAD_TOO_LARGE", "单张参考图不能超过 25MB")
+    mime = sniff_image_mime(data)
+    if not mime:
+        raise ApiError(422, "REF_IMAGE_UNSUPPORTED", "参考图仅支持 PNG / JPG / WEBP 图片")
+    old_path = ref.stored_path
+    folder = Path(old_path).parent
+    folder.mkdir(parents=True, exist_ok=True)
+    new_path = folder / f"{uuid.uuid4().hex}{_EXT_FOR_MIME[mime]}"
+    new_path.write_bytes(data)
+    ref.stored_path = str(new_path.resolve())
+    ref.mime_type = mime
+    ref.size_bytes = len(data)
+    if original_name:
+        ref.original_name = (Path(original_name).name or new_path.name)[:255]
+    ref.vision_json = None
+    db.add(ref)
+    db.flush()
+    _unlink_quiet(old_path)
+    return ref
+
+
 def update_shot_ref(db: Session, ref: ShotReferenceImage, *, role: str | None = None, note: str | None = None, order_index: int | None = None) -> ShotReferenceImage:
     refs = list_shot_refs(db, ref.shot_id)
     if role is not None:
