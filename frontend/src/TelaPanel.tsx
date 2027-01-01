@@ -289,7 +289,11 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     try {
       const orderedShotIds = shots.filter(s => batchShotIds.includes(s.id)).map(s => s.id);
       for (const shotId of orderedShotIds) {
-        await api('/tela/jobs', { method: 'POST', body: JSON.stringify({ shot_id: shotId, overrides: buildOverrides(), confirm_local_gpu: true, tela_base_url: baseUrl, output_dir: outputDir.trim() || undefined }) });
+        const overrides = buildOverrides();
+        // PromptEditorBox contains the currently selected shot's compiled text. In a batch,
+        // leave prompt unset so the backend compiles each target shot independently.
+        delete overrides.prompt;
+        await api('/tela/jobs', { method: 'POST', body: JSON.stringify({ shot_id: shotId, overrides, confirm_local_gpu: true, tela_base_url: baseUrl, output_dir: outputDir.trim() || undefined }) });
         added++;
       }
       onNotice(`已将 ${added} 个镜头加入本地 tela 生成队列`); setBatchShotIds([]); await refreshAll();
@@ -336,7 +340,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             <option value="t2va">文生视频 T2VA（不使用参考图）</option>
           </select>
         </div>
-        <details className="assetCard" style={{ margin: '8px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><div className="grid two" style={{ marginTop: 8 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 36)}</label>)}</div><button type="button" className="primary" disabled={!batchShotIds.length || busy} onClick={() => void submitBatch()}>按分镜顺序加入队列</button></details>
+        <details className="assetCard" style={{ margin: '8px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列会逐镜头使用各自的提示词和参考图。</p><div className="grid two" style={{ marginTop: 8 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 36)}</label>)}</div><button type="button" className="primary" disabled={!batchShotIds.length || busy} onClick={() => void submitBatch()}>按分镜顺序加入队列</button></details>
         <div className="telaInlineRow">
           <span className="telaRowLabel">目标镜头</span>
           <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}
