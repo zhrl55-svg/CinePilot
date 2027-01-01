@@ -175,6 +175,42 @@ describe('TelaPanel GPU row and tela address merged', () => {
   });
 });
 
+describe('TelaPanel video output directory', () => {
+  it('lets the user pick an output folder and sends it with the submit', async () => {
+    localStorage.clear();
+    const calls = mockFetch({
+      'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
+      'GET /tela/jobs': { items: [] },
+      'GET /tela/output-dir': { default_path: 'D:/CinePilot/backend/data/tela_outputs' },
+      'POST /tela/pick-output-dir': { path: 'D:/我的视频/输出' },
+      'GET /gpu/status': { tela: { online: true }, comfyui: { online: false } },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /shots/s1/compiled-prompt': { prompt: 'English prompt', plain_english: 'English prompt', cn: '中文', has_visual_en: true },
+      'POST /prompts/translate': { chinese: '中文', english: 'English prompt', used_llm: true },
+      'POST /tela/jobs': { id: 'j-out', project_id: 'p1', shot_id: 's1', mode: 't2va', remote_video_id: 'vid_1', status: 'running', progress: 0, compiled_prompt_text: '', error_message: null, created_at: '2027-01-01', result_files: [], output_dir: 'D:/我的视频/输出' },
+    });
+    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    const input = await screen.findByLabelText('视频输出路径') as HTMLInputElement;
+    await waitFor(() => expect(input.placeholder).toBe('D:/CinePilot/backend/data/tela_outputs'));
+    expect(input.value).toBe('');
+    await userEvent.click(screen.getByRole('button', { name: '选择文件夹…' }));
+    await waitFor(() => expect(input.value).toBe('D:/我的视频/输出'));
+    expect(localStorage.getItem('cinepilot_tela_output_dir')).toBe('D:/我的视频/输出');
+    expect(calls.some(c => c.method === 'POST' && c.url === '/tela/pick-output-dir')).toBe(true);
+
+    await userEvent.click(screen.getByRole('button', { name: /提交到 tela 生成/ }));
+    await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/tela/jobs')).toBe(true));
+    const post = calls.find(c => c.method === 'POST' && c.url === '/tela/jobs')!;
+    expect((post.body as { output_dir?: string }).output_dir).toBe('D:/我的视频/输出');
+
+    // 「默认」按钮清空自定义路径，恢复后端默认目录
+    await userEvent.click(screen.getByRole('button', { name: '默认' }));
+    expect(input.value).toBe('');
+    expect(localStorage.getItem('cinepilot_tela_output_dir')).toBeNull();
+    localStorage.clear();
+  });
+});
+
 describe('TelaPanel reminder restore hint placement', () => {
   it('renders the "不再提醒 / 恢复提醒" line right after the submit button', async () => {
     localStorage.clear();

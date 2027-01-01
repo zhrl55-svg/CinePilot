@@ -16,9 +16,11 @@ from app.db.base import get_db
 from app.db.models import Shot, TelaJob
 from app.services.tela import (
     cancel_job,
+    default_output_dir,
     get_status,
     job_to_dict,
     logs_for_managed,
+    pick_output_dir_dialog,
     preflight,
     refresh_job_status,
     start_background,
@@ -55,6 +57,7 @@ class TelaSubmitBody(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
     confirm_local_gpu: bool = False
     tela_base_url: str | None = None
+    output_dir: str | None = None
 
 
 @router.get("/tela/status")
@@ -96,8 +99,20 @@ def create_tela_job(payload: TelaSubmitBody, db: Session = Depends(get_db)):
     s = db.get(Shot, payload.shot_id)
     if not s:
         raise ApiError(404, "SHOT_NOT_FOUND")
-    job = submit_job(db, s, payload.overrides, base_url=payload.tela_base_url)
+    job = submit_job(db, s, payload.overrides, base_url=payload.tela_base_url, output_dir=payload.output_dir)
     return job_to_dict(job)
+
+
+@router.get("/tela/output-dir")
+def tela_output_dir():
+    """Default folder for downloaded tela videos (placeholder shown when no custom path is chosen)."""
+    return {"default_path": default_output_dir()}
+
+
+@router.post("/tela/pick-output-dir")
+def tela_pick_output_dir():
+    """Open the native folder picker on this machine; returns the chosen path (empty when cancelled)."""
+    return {"path": pick_output_dir_dialog()}
 
 
 @router.get("/tela/jobs")

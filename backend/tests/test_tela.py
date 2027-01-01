@@ -212,6 +212,43 @@ def test_tela_preflight_submit_poll_download(client, tela_env, monkeypatch):
     assert any(x["id"] == job["id"] and x["status"] == "succeeded" for x in listed)
 
 
+def test_tela_custom_output_dir(client, tela_env, tmp_path, monkeypatch):
+    base_url, record = tela_env
+    from app.settings import settings
+    monkeypatch.setattr(settings, "tela_base_url", base_url)
+    _pid, shot = _make_shot(client, duration_ms=3000)
+
+    # default output folder is exposed as the placeholder
+    default = client.get("/api/v1/tela/output-dir").json()["default_path"]
+    assert default.replace("\\", "/").endswith("tela_out")
+
+    # relative path must be rejected before submitting anything to tela
+    bad = client.post("/api/v1/tela/jobs", json={
+        "shot_id": shot["id"], "confirm_local_gpu": True, "overrides": {}, "output_dir": "relative/out",
+    })
+    assert bad.status_code == 400 and record["submitted"] == []
+
+    # custom absolute folder: directory is created and the downloaded mp4 lands directly in it
+    custom = tmp_path / "我的视频" / "输出"
+    sub = client.post("/api/v1/tela/jobs", json={
+        "shot_id": shot["id"], "confirm_local_gpu": True, "overrides": {}, "output_dir": str(custom),
+    })
+    assert sub.status_code == 201, sub.text
+    job = sub.json()
+    assert job["output_dir"] == str(custom.resolve())
+
+    client.get(f"/api/v1/tela/jobs/{job['id']}")  # running
+    done = client.get(f"/api/v1/tela/jobs/{job['id']}").json()
+    assert done["status"] == "succeeded", done
+    local = Path(done["result_files"][0]["local_path"])
+    assert local.parent == custom.resolve() and local.read_bytes() == FAKE_MP4
+
+    # native picker endpoint returns the folder chosen in the dialog
+    monkeypatch.setattr("app.api.tela_routes.pick_output_dir_dialog", lambda: str(custom))
+    picked = client.post("/api/v1/tela/pick-output-dir").json()
+    assert picked["path"] == str(custom)
+
+
 def test_tela_ref2va_and_validation(client, tela_env, tmp_path, monkeypatch):
     base_url, record = tela_env
     from app.settings import settings

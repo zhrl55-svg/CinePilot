@@ -14,6 +14,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime
@@ -51,6 +52,65 @@ _LOG_HANDLES: dict[int, object] = {}
 
 def _out_root() -> Path:
     return Path(settings.tela_output_dir or "data/tela_outputs")
+
+
+def default_output_dir() -> str:
+    """Absolute default folder where downloaded tela videos are stored."""
+    try:
+        return str(_out_root().resolve())
+    except OSError:
+        return str(_out_root())
+
+
+def resolve_output_dir(raw: str | None) -> Path | None:
+    """Validate/normalize a user-chosen output folder. Empty/None -> backend default (returns None)."""
+    if raw is None or not str(raw).strip():
+        return None
+    text = str(raw).strip().strip('"').strip("'")
+    p = Path(text).expanduser()
+    if not p.is_absolute():
+        raise ApiError(400, "INVALID_OUTPUT_DIR", "视频输出路径必须是绝对路径，例如 D:/tela_outputs")
+    if len(str(p)) > 480:
+        raise ApiError(400, "INVALID_OUTPUT_DIR", "视频输出路径过长")
+    if p.exists() and not p.is_dir():
+        raise ApiError(400, "INVALID_OUTPUT_DIR", "视频输出路径指向的是文件而不是文件夹")
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ApiError(400, "INVALID_OUTPUT_DIR", f"无法创建或写入视频输出路径：{str(exc)[:200]}") from exc
+    return p.resolve()
+
+
+_PICK_DIR_SCRIPT = (
+    "import tkinter as tk\n"
+    "from tkinter import filedialog\n"
+    "root = tk.Tk()\n"
+    "root.withdraw()\n"
+    "try:\n"
+    "    root.attributes('-topmost', True)\n"
+    "except Exception:\n"
+    "    pass\n"
+    "path = filedialog.askdirectory(parent=root, title='选择视频输出路径', mustexist=False)\n"
+    "print(path or '')\n"
+)
+
+
+def pick_output_dir_dialog() -> str:
+    """Open a native folder picker on this machine (the backend runs locally on the user's PC)."""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _PICK_DIR_SCRIPT],
+            capture_output=True, text=True, encoding="utf-8", timeout=600,
+            creationflags=creationflags, env=env,
+        )
+    except Exception as exc:
+        raise ApiError(501, "PICKER_UNAVAILABLE", f"无法打开文件夹选择窗口：{str(exc)[:200]}") from exc
+    if proc.returncode != 0:
+        raise ApiError(501, "PICKER_UNAVAILABLE", f"无法打开文件夹选择窗口：{(proc.stderr or '').strip()[:200]}")
+    return (proc.stdout or "").strip()
 
 
 def _backend_data_dir() -> Path:
@@ -938,16 +998,18 @@ def job_to_dict(j: TelaJob) -> dict:
         "remote_video_id": j.remote_video_id, "status": j.status, "progress": j.progress or 0,
         "compiled_prompt_text": j.compiled_prompt_text, "request_payload": j.request_payload or {},
         "result_files": j.result_files or [], "error_message": j.error_message,
+        "output_dir": j.output_dir,
         "created_at": j.created_at.isoformat() if j.created_at else None,
         "started_at": j.started_at.isoformat() if j.started_at else None,
         "finished_at": j.finished_at.isoformat() if j.finished_at else None,
     }
 
 
-def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, base_url: str | None = None, auto_start: bool | None = None) -> TelaJob:
+def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, base_url: str | None = None, auto_start: bool | None = None, output_dir: str | None = None) -> TelaJob:
     p = db.get(Project, shot.project_id)
     if not p or p.id != shot.project_id:
         raise ApiError(400, "CROSS_PROJECT_REFERENCE")
+    chosen_out_dir = resolve_output_dir(output_dir)
     req = build_request(db, shot, overrides)
     target = (base_url or settings.tela_base_url or "http://127.0.0.1:8765").strip().rstrip("/")
 
@@ -976,6 +1038,7 @@ def submit_job(db: Session, shot: Shot, overrides: dict[str, Any] | None = None,
         project_id=shot.project_id, shot_id=shot.id, mode=req["mode"], status="queued",
         compiled_prompt_text=req["prompt"], request_payload=req["body"],
         shot_fingerprint=compute_shot_fingerprint(db, shot.id),
+        output_dir=str(chosen_out_dir) if chosen_out_dir else None,
     )
     db.add(job)
     db.commit()
@@ -1050,7 +1113,7 @@ def refresh_job_status(db: Session, job: TelaJob, base_url: str | None = None) -
     if remote_status == "completed":
         try:
             content = client.download_content(job.remote_video_id)
-            out_dir = _out_root() / job.project_id / job.id
+            out_dir = Path(job.output_dir) if job.output_dir else _out_root() / job.project_id / job.id
             out_dir.mkdir(parents=True, exist_ok=True)
             safe_name = f"tela_{job.id[:8]}_{job.mode}.mp4"
             dest = out_dir / safe_name

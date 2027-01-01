@@ -132,6 +132,19 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [stopping, setStopping] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [showLogs, setShowLogs] = useState(false);
+  const [outputDir, setOutputDir] = useState(() => { try { return localStorage.getItem('cinepilot_tela_output_dir') || ''; } catch { return ''; } });
+  const [defaultOutDir, setDefaultOutDir] = useState('');
+  useEffect(() => {
+    try {
+      if (outputDir.trim()) localStorage.setItem('cinepilot_tela_output_dir', outputDir.trim());
+      else localStorage.removeItem('cinepilot_tela_output_dir');
+    } catch { /* ignore */ }
+  }, [outputDir]);
+  useEffect(() => {
+    api<{ default_path?: string }>('/tela/output-dir')
+      .then(r => setDefaultOutDir(r.default_path || ''))
+      .catch(() => { /* default placeholder is optional */ });
+  }, [api]);
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => { latestBaseUrl.current = baseUrl; }, [baseUrl]);
@@ -221,6 +234,13 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     }
   };
 
+  const pickOutputDir = async () => {
+    try {
+      const r = await api<{ path?: string }>('/tela/pick-output-dir', { method: 'POST' });
+      if (r.path) { setOutputDir(r.path); onNotice('视频输出路径已设为：' + r.path); }
+    } catch (e) { onNotice('选择输出文件夹失败：' + (e instanceof Error ? e.message : String(e))); }
+  };
+
   const buildOverrides = () => {
     const o: Record<string, unknown> = { mode, audio, use_h3_template: useTemplate };
     // Only override when the user edited the text; otherwise the backend compiles the English H3 template
@@ -252,9 +272,9 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
       }
       await api('/tela/jobs', {
         method: 'POST',
-        body: JSON.stringify({ shot_id: selectedShotId, overrides: { ...buildOverrides(), prompt: enForSubmit.trim() || promptText.trim() }, confirm_local_gpu: true, tela_base_url: baseUrl }),
+        body: JSON.stringify({ shot_id: selectedShotId, overrides: { ...buildOverrides(), prompt: enForSubmit.trim() || promptText.trim() }, confirm_local_gpu: true, tela_base_url: baseUrl, output_dir: outputDir.trim() || undefined }),
       });
-      onNotice('任务已提交到本地 tela，正在后台跟踪进度（约 2 分钟）');
+      onNotice('任务已提交到本地 tela，正在后台跟踪进度（约 2 分钟）' + (outputDir.trim() ? `；生成后保存到 ${outputDir.trim()}` : ''));
       await refreshAll();
     } catch (e) { onNotice('提交失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
@@ -371,6 +391,14 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             已开启「提交本地视频不再提醒」<button type="button" onClick={gpuConfirm.restoreReminders}>恢复提醒</button>
           </span>}
           {status?.online === false && <span className="hint">服务离线时提交会自动后台拉起 tela serve</span>}
+          <span className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 0, flexWrap: 'wrap' }}>
+            视频输出路径
+            <input aria-label="视频输出路径" value={outputDir} onChange={e => setOutputDir(e.target.value)}
+              placeholder={defaultOutDir || '默认（data/tela_outputs）'}
+              style={{ width: 220, flex: '0 1 220px', maxWidth: '100%', padding: '5px 8px', fontSize: 'calc(12.5px * var(--font-scale))' }} />
+            <button type="button" style={{ padding: '5px 10px' }} onClick={() => void pickOutputDir()}>选择文件夹…</button>
+            {outputDir.trim() && <button type="button" style={{ padding: '5px 10px' }} onClick={() => setOutputDir('')}>默认</button>}
+          </span>
         </div>
 
 

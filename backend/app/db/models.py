@@ -250,6 +250,7 @@ class TelaJob(Base):
     request_payload: Mapped[dict] = mapped_column(JSON, default=dict)  # what was sent to POST /v1/videos
     shot_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     result_files: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, local_path, media_type, kind, download_url}]
+    output_dir: Mapped[str | None] = mapped_column(String(500), nullable=True)  # optional user-chosen folder for the downloaded mp4
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
