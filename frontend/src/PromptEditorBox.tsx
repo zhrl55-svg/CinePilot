@@ -3,6 +3,11 @@ import type { ApiFn } from './api';
 import { browserTranslateAvailability, hasBrowserTranslator, translateWithBrowser } from './browserTranslate';
 
 /** Reusable bilingual prompt editor: English prompt source + Chinese translation below (two-way sync). */
+function isJsonWrappedText(s: string): boolean {
+  const t = (s || '').trim();
+  return t.startsWith('{') && t.endsWith('}') && /"type"\s*:\s*"json_object"/.test(t);
+}
+
 export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange, persistKey, onSaveToShot }: {
   api: ApiFn; shotId: string; actionText: string; compileUrl: string;
   onPromptChange: (en: string) => void;
@@ -90,7 +95,12 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
       if (r.chinese) setCn(r.chinese);
       setEngineLabel('本地词组映射（未接入大模型）');
       void refreshOffer();
-    } catch { /* ignore */ } finally {
+    } catch (e) {
+      if (seq === seqCn.current) {
+        setEngineLabel('自动翻译失败（' + (e instanceof Error ? e.message : String(e)).slice(0, 80) + '），点击中文输入框可重试');
+        void refreshOffer();
+      }
+    } finally {
       if (seq === seqCn.current) setBusyDir(null);
     }
   };
@@ -143,9 +153,16 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
         if (!alive || editing.current) return;
         if (cached && cached.en) {
           setEn(cached.en);
-          setCn(cached.cn || '');
+          lastEnRef.current = cached.en;
           onPromptChange(cached.en);
           setSaveState('saved');
+          // A draft saved while translation was still running has an empty/broken Chinese side:
+          // restore the English text and translate it now instead of leaving the Chinese box blank.
+          if (cached.cn && !isJsonWrappedText(cached.cn)) {
+            setCn(cached.cn);
+          } else {
+            void enToCn(cached.en);
+          }
           return;
         }
         const text = r.prompt || actionText;
@@ -157,9 +174,9 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
         if (alive) {
           const text = cached?.en || actionText;
           setEn(text);
-          if (cached?.cn) setCn(cached.cn);
+          if (cached?.cn && !isJsonWrappedText(cached.cn)) setCn(cached.cn);
           onPromptChange(text);
-          if (!cached) void enToCn(text);
+          if (!cached?.cn || isJsonWrappedText(cached.cn)) void enToCn(text);
         }
       }
     })();
@@ -273,6 +290,8 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
       <label className="field" style={{ marginBottom: 6 }}>
         中文提示词（上方英文的中文翻译{buysLabel(busyDir)}；修改中文也会同步翻译回上方英文）
         <textarea aria-label="生成中文提示词" rows={en.includes('subject_definitions:') ? 10 : 4} value={cn}
+          placeholder={busyDir === 'en2cn' ? '正在翻译英文提示词，请稍候…' : '暂无中文译文：点击此处会自动翻译上方英文'}
+          onFocus={() => { if (!cn.trim() && en.trim() && !busyDir) void enToCn(en); }}
           onChange={e => onCnChange(e.target.value)} onBlur={onBlur} />
       </label>
       {(engineLabel || browserOffer || onSaveToShot) && <div className="hint" style={{ marginTop: -2, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>

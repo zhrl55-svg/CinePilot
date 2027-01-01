@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PromptEditorBox } from './PromptEditorBox';
 
@@ -47,6 +47,37 @@ describe('PromptEditorBox draft persistence and save button', () => {
     await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('Custom edited English prompt'));
     fireEvent.click(screen.getByRole('button', { name: /保存提示词到镜头/ }));
     await waitFor(() => expect(saved.length).toBe(1));
+    cleanup();
+  });
+
+  it('restores an English-only draft and still translates the empty Chinese box', async () => {
+    localStorage.clear();
+    const compileUrl = '/shots/s1/compiled-prompt';
+    localStorage.setItem(`cinepilot_prompt_draft:s1:${compileUrl}:v2`, JSON.stringify({ en: 'Cached English prompt', cn: '' }));
+    const api = vi.fn(async (path: string) => {
+      if (path.startsWith('/shots/')) return { prompt: 'Server compiled prompt' };
+      return { chinese: '缓存英文的中文译文', used_llm: true };
+    });
+    render(<PromptEditorBox api={api as never} shotId="s1" actionText="动作" compileUrl={compileUrl} onPromptChange={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('Cached English prompt'));
+    await waitFor(() => expect((screen.getByLabelText('生成中文提示词') as HTMLTextAreaElement).value).toBe('缓存英文的中文译文'));
+    cleanup();
+  });
+
+  it('translates when clicking the Chinese textarea after an earlier translation failure', async () => {
+    localStorage.clear();
+    let fail = true;
+    const api = vi.fn(async (path: string) => {
+      if (path.startsWith('/shots/')) return { prompt: 'Wide shot of a horse' };
+      if (fail) { fail = false; throw new Error('network down'); }
+      return { chinese: '马在草原上的远景镜头', used_llm: true };
+    });
+    render(<PromptEditorBox api={api as never} shotId="s1" actionText="马在草原" compileUrl="/shots/s1/compiled-prompt" onPromptChange={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('Wide shot of a horse'));
+    await waitFor(() => expect(screen.getByText(/自动翻译失败/)).toBeTruthy());
+    expect((screen.getByLabelText('生成中文提示词') as HTMLTextAreaElement).value).toBe('');
+    fireEvent.focus(screen.getByLabelText('生成中文提示词'));
+    await waitFor(() => expect((screen.getByLabelText('生成中文提示词') as HTMLTextAreaElement).value).toBe('马在草原上的远景镜头'));
     cleanup();
   });
 });
