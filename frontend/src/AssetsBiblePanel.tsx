@@ -40,6 +40,8 @@ export function AssetsBiblePanel({
   const [assetImages, setAssetImages] = useState<Record<string, AssetImage[]>>({});
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [imageGeneratingId, setImageGeneratingId] = useState<string | null>(null);
+  const [imageGenerationMessage, setImageGenerationMessage] = useState('');
+  const [imageGenerationErrorId, setImageGenerationErrorId] = useState<string | null>(null);
   const [imagePromptModel, setImagePromptModel] = useState<ImagePromptModel>('chatgpt');
   const off = busy || localBusy || !!imageGeneratingId;
 
@@ -66,25 +68,26 @@ export function AssetsBiblePanel({
 
   const imagePrompt = (a: Character | Scene, model: ImagePromptModel = imagePromptModel) => {
     const isCharacter = 'appearance' in a;
-    const detail = isCharacter
-      ? [...detailLines(a.appearance), ...detailLines(a.wardrobe)]
-      : [...detailLines(a.environment), ...detailLines(a.lighting)];
-    const fixed = [a.description.trim(), ...detail, ...(englishTraits(a) || [])].filter(Boolean).join('\n');
-    const subject = isCharacter
-      ? `角色：${a.name}\n角色设定：${fixed || '按名称和已有设定表现，不补造未提供的外貌信息'}\n锁定特征：${a.locked_fields.join('、') || '无额外锁定字段'}`
-      : `场景：${a.name}\n地点：${a.location || '未单独指定'}\n场景设定：${fixed || '按名称和已有设定表现，不补造未提供的环境信息'}\n锁定特征：${a.locked_fields.join('、') || '无额外锁定字段'}`;
-    if (isCharacter && model === 'z-image') {
-      return `生成影视分镜用的角色视觉参考图。严格依据以下角色资料，资料中的外貌、年龄感、发型、体型、服装和配色是固定事实；不要自行改动或添加未写明的身份特征。\n${subject}\n画面要求：只出现该角色一人，完整全身，站立自然的正面偏四分之三视角，双手和服装轮廓清楚，面部可辨认，纯净浅灰摄影棚背景，柔和均匀光线，写实电影概念摄影，适合后续镜头维持角色身份。单张图、单个人、单一姿势；不要多视图拼版、角色重复、文字、标签、边框、水印或额外道具。`;
+    const visualPrompt = isCharacter ? a.appearance.image_prompt_en : a.environment.image_prompt_en;
+    const english = englishTraits(a);
+    const details = isCharacter
+      ? [...english, ...detailLines(a.appearance), ...detailLines(a.wardrobe), ...(english.length ? [] : [a.description])]
+      : [...english, ...detailLines(a.environment), ...detailLines(a.lighting), a.location, ...(english.length ? [] : [a.description])];
+    const facts = visualPrompt?.trim() || details.filter(Boolean).join('; ') || a.name;
+    if (isCharacter) {
+      const framing = 'single character design reference, one subject only, full body visible from head to shoes, natural front three-quarter standing pose, both hands visible, clear face and clothing silhouette, plain light gray studio background, soft even studio lighting, polished cinematic concept art';
+      const avoid = 'no extra people, no duplicate character, no turnaround sheet, no collage, no text, no labels, no watermark, no frame';
+      if (model === 'z-image') return `${facts}. ${framing}. Preserve the stated identity, facial features, hairstyle, body shape, outfit, colors and accessories consistently. ${avoid}.`;
+      if (model === 'muse') return `Character reference: ${facts}. Show one full-body character in a relaxed three-quarter pose on a clean light-gray studio background. Keep face, silhouette, clothing layers, materials and colors easy to read and reproduce. ${avoid}.`;
+      if (model === 'chatgpt') return `Create a polished, reusable character design reference for a film project. Character name: ${a.name}. Visual design: ${facts}. Show the character alone, full length, facing slightly three-quarter toward camera, with the entire outfit and both hands visible. Use a simple light-gray studio background and soft even lighting. Keep every stated feature consistent. ${avoid}.`;
+      return `single full-body character reference, ${facts}, front three-quarter standing pose, one subject, complete silhouette, visible face and outfit details, light gray studio background, soft even lighting, cinematic concept art, consistent design; avoid: ${avoid}`;
     }
-    if (!isCharacter && model === 'z-image') {
-      return `生成影视分镜用的场景视觉参考图。严格依据以下场景资料表现空间、时代、材质、天气和光线；不要添加资料中没有的建筑、标识或时代元素。\n${subject}\n画面要求：宽幅建立镜头构图，清楚呈现场景纵深、主要空间布局和关键环境特征，写实电影概念摄影，自然可信的光影，画面无人，除非场景设定明确要求有人。单张图；不要文字、字幕、标识、水印、拼贴或边框。`;
-    }
-    const base = isCharacter
-      ? `影视角色参考图。请把以下资料当作固定设定，逐项准确表现，不补造资料没有提供的外貌、服饰、配色或身份特征。\n${subject}\n生成单张全身角色概念图，正面偏四分之三自然站姿，面部和服装细节清晰，简洁浅灰背景、柔和棚拍光，写实电影概念摄影。只画一个人，不要拼版、多视图、文字、标签、水印或额外道具。`
-      : `影视场景参考图。请把以下资料当作固定设定，准确表现空间布局、材质、天气与光线，不增添资料没有提到的时代或建筑元素。\n${subject}\n生成单张宽幅场景建立镜头，突出空间纵深和关键环境特征，写实电影概念摄影、自然可信的光影。默认不出现人物；不要文字、字幕、标识、水印、拼贴或边框。`;
-    if (model === 'chatgpt') return `请为 CinePilot 影视项目创作一张可供后续分镜复用的高质量视觉参考图。\n${base}\n保持清晰、克制、容易在后续画面中复现。`;
-    if (model === 'muse') return `影视创作视觉参考图：\n${subject}\n${base}\n优先保证设定准确、主体清楚、构图简单，方便后续镜头保持一致。`;
-    return `${base}\n重要：设定准确性优先于自由发挥。`;
+    const framing = 'wide cinematic environment establishing image, clear foreground middle ground and background, readable spatial layout, no people, realistic materials, natural perspective, balanced film lighting';
+    const avoid = 'no text, no captions, no logos, no watermark, no collage, no frame';
+    if (model === 'z-image') return `${facts}. ${framing}. Preserve the specified location, architecture, weather, time of day, materials and color palette; do not add conflicting elements. ${avoid}.`;
+    if (model === 'muse') return `Environment reference: ${facts}. Show a wide establishing composition with clear depth and recognizable layout. Keep architecture, materials, weather, time of day and light coherent with the description. ${avoid}.`;
+    if (model === 'chatgpt') return `Create a reusable cinematic environment reference for a film project. Scene name: ${a.name}. Location and visual design: ${facts}. Use a wide establishing composition with clear foreground, middle ground and background. Preserve the stated architecture, materials, weather, time of day and palette; leave out people. ${avoid}.`;
+    return `wide cinematic environment reference, ${facts}, clear foreground middle ground and background, readable spatial layout, natural perspective, coherent weather and lighting, realistic materials; avoid: ${avoid}`;
   };
 
   const copyImagePrompt = async (a: Character | Scene) => {
@@ -111,9 +114,12 @@ export function AssetsBiblePanel({
     const type = 'appearance' in a ? 'character' : 'scene';
     const form = new FormData(); form.append('prompt', imagePrompt(a, 'z-image')); form.append('confirm_local_gpu', 'true');
     setImageGeneratingId(a.id);
+    setImageGenerationErrorId(null);
+    setImageGenerationMessage('正在连接 ComfyUI 并准备工作流…');
     try {
       const started = await api<{ job: { id: string; status: string; error_message?: string } }>(`/assets/${type}/${a.id}/images/generate`, { method: 'POST', body: form });
       if (started.job.status === 'failed') throw new Error(started.job.error_message || 'ComfyUI 生图任务提交失败');
+      setImageGenerationMessage('工作流已提交，等待 ComfyUI 开始生成…');
       const deadline = Date.now() + 15 * 60 * 1000;
       while (Date.now() < deadline) {
         await new Promise(resolve => window.setTimeout(resolve, 2000));
@@ -124,9 +130,14 @@ export function AssetsBiblePanel({
           return;
         }
         if (result.job.status === 'failed') throw new Error(result.job.error_message || 'ComfyUI 生图失败');
+        setImageGenerationMessage(result.job.status === 'queued' ? '任务已排队，等待 GPU 空闲…' : 'ComfyUI 正在生成图片，首次加载模型可能需要较长时间…');
       }
       throw new Error('本地生图仍在运行，可稍后重试刷新候选图；ComfyUI 任务不会被中断。');
-    } catch (e) { onError(e); } finally { setImageGeneratingId(null); }
+    } catch (e) {
+      setImageGenerationMessage(`生成失败：${e instanceof Error ? e.message : String(e)}`);
+      setImageGenerationErrorId(a.id);
+      onError(e);
+    } finally { setImageGeneratingId(null); }
   };
 
   const confirmAssetImage = async (image: AssetImage, name: string) => {
@@ -238,7 +249,7 @@ export function AssetsBiblePanel({
           </div>
           {list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}：可点上方「自动生成角色和场景」，或在右侧手动添加。</p>}
           <div className="assetGrid" style={{ marginTop: 10 }}>
-            {list.map(a => <div className="assetCard" key={a.id}>
+            {list.map(a => <div className="assetCard bibleAssetCard" key={a.id}>
               <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
               <strong>{a.name}</strong>
               {(assetImages[a.id] || []).map(image => <div key={image.id} style={{ marginTop: 8 }}>
@@ -247,13 +258,14 @@ export function AssetsBiblePanel({
                 {!image.is_confirmed && <button type="button" disabled={off} style={{ marginTop: 5 }} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
               </div>)}
               <p>{a.description || '暂无描述'}</p>
+              <details className="assetImagePromptPreview"><summary>文生图专用提示词（{( 'appearance' in a ? a.appearance.image_prompt_en : a.environment.image_prompt_en) ? '已由模型整理' : '按现有设定生成'}）</summary><p>{imagePrompt(a, 'generic')}</p></details>
               {englishTraits(a).length > 0 && <small className="hint" style={{ display: 'block' }} title="会注入到各模型的英文视频提示词中">英文设定：{englishTraits(a).join('；')}</small>}
               <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
               {editingEn?.id === a.id && <label className="field" style={{ marginTop: 6 }}>{assetType === 'characters' ? '英文外观与服装（写入视频提示词）' : '英文环境与光线（写入视频提示词）'}
                 <textarea value={editingEn.text} onChange={e => setEditingEn({ id: a.id, text: e.target.value })} rows={3}
                   placeholder={assetType === 'characters' ? 'a young man in his twenties with short black hair, wearing a simple beige linen coat' : 'vast green grassland with a winding silver river, soft golden morning light'} />
               </label>}
-              <div className="row" style={{ marginTop: 8 }}>
+              <div className="row bibleAssetActions" style={{ marginTop: 8 }}>
                 <button type="button" disabled={off} onClick={() => void copyImagePrompt(a)}>复制生图提示词</button>
                 <select aria-label="生图提示词适配模型" disabled={off} value={imagePromptModel} onChange={e => setImagePromptModel(e.target.value as ImagePromptModel)}>
                   <option value="chatgpt">ChatGPT Images</option><option value="muse">Meta Muse</option><option value="generic">通用格式</option><option value="z-image">Z-Image-Turbo</option>
@@ -269,6 +281,8 @@ export function AssetsBiblePanel({
                   : <button type="button" onClick={() => setEditingEn({ id: a.id, text: ('appearance' in a ? a.appearance?.en : a.environment?.en) || '' })}>编辑英文设定</button>}
                 <button type="button" disabled={off} onClick={() => void removeAsset(a.id, a.name)}>删除</button>
               </div>
+              {imageGeneratingId === a.id && <div className="bibleImageProgress" role="status" aria-live="polite"><span className="workingSpinner" aria-hidden="true" />{imageGenerationMessage}</div>}
+              {imageGeneratingId !== a.id && imageGenerationErrorId === a.id && <div className="bibleImageProgress isError" role="status">{imageGenerationMessage}</div>}
             </div>)}
           </div>
         </section>

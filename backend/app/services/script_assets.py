@@ -17,18 +17,22 @@ SYSTEM_PROMPT = (
     "【要求】\n"
     "1. characters：列出所有有名字或反复出现的人物/动物/主体（MV 意境里的「孤独身影」等也算，给一个简短中文称呼）。"
     "已在项目角色库中的角色必须沿用原名，不要改名或重复创建。"
-    "appearance_en / wardrobe_en 用英文写可直接拼进视频提示词的固定外貌与服装"
-    "（年龄段、性别、发型发色、脸部特征、体型；服装款式颜色材质）。description 用中文写人设（年龄身份性格）。\n"
+    "appearance_en / wardrobe_en 仍只写简洁固定事实，供视频提示词沿用。另必须生成 image_prompt_en：这是专门给文生图模型的完整英文正向提示词，"
+    "不是人物小传。必须写清单一主体、年龄感/性别呈现、体型轮廓、脸、发型发色、服装层次/颜色/材质、可辨识配件和统一视觉风格；"
+    "要求单人全身、正面偏四分之三站姿、手脚完整、纯净浅灰背景、柔和棚拍光、可复用角色设定图。明确不出现第二个人、拼版、多视图、文字、水印。"
+    "只从剧本可确认的信息推导；未明确的造型可按时代与人物身份做克制且自洽的设计，并保证不与明确设定冲突。description 只写中文人物身份性格。\n"
     "2. scenes：列出所有主要场景，给简短中文名 name、中文地点 location、中文时间氛围 summary，"
-    "environment_en 英文环境描述、lighting_en 英文时间与光线描述；scene_label 用 SC01、SC02 依次编号。\n"
+    "environment_en / lighting_en 仍只写简洁固定事实。另必须生成 image_prompt_en：完整英文文生图正向提示词，具体说明空间结构、地面/墙面/植被等材质、远中近景层次、天气、时间、光线、主色调和画面构图，"
+    "用于宽幅电影场景建立图，默认无人，不能只写场景名称或剧情摘要；不得加入与剧本冲突的时代/建筑元素。scene_label 用 SC01、SC02 依次编号。\n"
     "3. 只提炼角色与场景设定，不要生成分镜或镜头列表。\n"
     "【输出格式】\n"
     "只输出一个合法 JSON 对象（不要 Markdown 代码围栏、不要任何解释文字）。结构：\n"
     '{"characters": [{"name": "角色中文名", "description": "中文人设（年龄身份性格）", '
-    '"appearance_en": "English fixed appearance: age, gender, hair, face, build", '
-    '"wardrobe_en": "English fixed outfit: garments, colors, materials"}], '
+    '"appearance_en": "concise English fixed appearance facts", "wardrobe_en": "concise English outfit facts", '
+    '"image_prompt_en": "complete English text-to-image prompt for a single full-body character reference"}], '
     '"scenes": [{"scene_label": "SC01", "name": "场景短名", "location": "中文地点", "summary": "中文时间氛围", '
-    '"environment_en": "English environment description", "lighting_en": "English time of day and lighting"}]}'
+    '"environment_en": "concise English environment facts", "lighting_en": "concise English lighting facts", '
+    '"image_prompt_en": "complete English text-to-image prompt for a cinematic environment reference"}]}'
 )
 
 
@@ -48,6 +52,7 @@ def _clean_characters(raw: Any) -> list[dict[str, str]]:
         out.append({
             "name": nm, "description": c.description.strip(),
             "appearance_en": c.appearance_en.strip(), "wardrobe_en": c.wardrobe_en.strip(),
+            "image_prompt_en": c.image_prompt_en.strip(),
         })
     return out[:30]
 
@@ -64,6 +69,7 @@ def _clean_scenes(raw: Any) -> list[dict[str, str]]:
             "scene_label": s.scene_label.strip() or f"SC{idx + 1:02d}",
             "name": s.name.strip(), "location": s.location.strip(), "summary": s.summary.strip(),
             "environment_en": s.environment_en.strip(), "lighting_en": s.lighting_en.strip(),
+            "image_prompt_en": s.image_prompt_en.strip(),
         })
     return out
 

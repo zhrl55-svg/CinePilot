@@ -32,6 +32,7 @@ class PlannedCharacter(BaseModel):
     description: str = ""
     appearance_en: str = ""
     wardrobe_en: str = ""
+    image_prompt_en: str = ""
 
     @model_validator(mode="before")
     @classmethod
@@ -43,6 +44,7 @@ class PlannedCharacter(BaseModel):
                 "name": _clip(v.get("name"), 80), "description": _clip(v.get("description"), 1000),
                 "appearance_en": _clip(v.get("appearance_en") or v.get("appearance"), 1000),
                 "wardrobe_en": _clip(v.get("wardrobe_en") or v.get("wardrobe"), 1000),
+                "image_prompt_en": _clip(v.get("image_prompt_en") or v.get("image_prompt"), 2400),
             }
         return v
 
@@ -55,6 +57,7 @@ class PlannedScene(BaseModel):
     summary: str = ""
     environment_en: str = ""
     lighting_en: str = ""
+    image_prompt_en: str = ""
 
     @model_validator(mode="before")
     @classmethod
@@ -66,6 +69,7 @@ class PlannedScene(BaseModel):
                 "scene_label": _clip(v.get("scene_label"), 40), "name": _clip(v.get("name"), 80),
                 "location": _clip(v.get("location"), 200), "summary": _clip(v.get("summary") or v.get("description"), 1000),
                 "environment_en": _clip(v.get("environment_en"), 1000), "lighting_en": _clip(v.get("lighting_en"), 600),
+                "image_prompt_en": _clip(v.get("image_prompt_en") or v.get("image_prompt"), 2400),
             }
         return v
 

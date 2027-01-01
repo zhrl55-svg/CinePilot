@@ -78,7 +78,7 @@ def ensure_draft_assets(db: Session, project_id: str, draft: dict, *, create: bo
             found = Scene(
                 project_id=project_id, name=name, location=location[:200],
                 description=str(sc.get("summary") or "").strip()[:2000],
-                environment={"en": env_en} if env_en else {},
+                environment={**({"en": env_en} if env_en else {}), **({"image_prompt_en": str(sc.get("image_prompt_en") or "").strip()} if str(sc.get("image_prompt_en") or "").strip() else {})},
                 lighting={"en": light_en} if light_en else {},
                 locked_fields=[],
             )
@@ -112,7 +112,7 @@ def ensure_draft_assets(db: Session, project_id: str, draft: dict, *, create: bo
             found = Character(
                 project_id=project_id, name=name,
                 description=(str(c.get("description") or "").strip() or AUTO_CHAR_NOTE)[:2000],
-                appearance={"en": app_en} if app_en else {},
+                appearance={**({"en": app_en} if app_en else {}), **({"image_prompt_en": str(c.get("image_prompt_en") or "").strip()} if str(c.get("image_prompt_en") or "").strip() else {})},
                 wardrobe={"en": ward_en} if ward_en else {},
                 locked_fields=[],
             )
