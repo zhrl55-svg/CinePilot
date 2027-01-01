@@ -153,23 +153,25 @@ def _frame_caption(entry: dict | None, fallback: str) -> str:
 
 
 def _base_frame_sentence(variant: str, first_cap: str, last_cap: str) -> str:
+    # Base-mode body text refers to input pictures in plain English ("Picture 1"); only the alignment
+    # instruction line uses the exact bracketed syntax from the official guide.
     if variant == "i2va":
         where = f", where {first_cap}" if first_cap else ""
         return (
-            f"The shot begins exactly on <Picture 1>{where}, matching its appearance, clothing, pose and environment, "
+            f"The shot begins exactly on Picture 1{where}, matching its appearance, clothing, pose and environment, "
             "and the action develops naturally from that exact frame."
         )
     if variant == "fl2va":
         where1 = f", where {first_cap}" if first_cap else ""
         where2 = f", where {last_cap}" if last_cap else ""
         return (
-            f"The shot begins exactly on <Picture 1>{where1}, develops through smooth continuous action, "
-            f"and ends exactly on <Picture 2>{where2}, matching the final composition and lighting."
+            f"The shot begins exactly on Picture 1{where1}, develops through smooth continuous action, "
+            f"and ends exactly on Picture 2{where2}, matching the final composition and lighting."
         )
     if variant == "l2va":
         where = f", where {last_cap}" if last_cap else ""
         return (
-            f"The action develops smoothly toward the ending and finishes exactly on <Picture 1>{where}, "
+            f"The action develops smoothly toward the ending and finishes exactly on Picture 1{where}, "
             "matching its composition, pose and lighting."
         )
     return ""
@@ -232,57 +234,100 @@ def _build_ref2va_prompt(
     n_refs = len(refs)
     chars = [_clean(c).rstrip(".") for c in (characters_en or []) if _clean(c)][:4]
 
-    subject_lines: list[str] = []
-    subject_labels: list[str] = []
+    def _overlap(a: str, b: str) -> bool:
+        al, bl = _clean(a).lower(), _clean(b).lower()
+        if not al or not bl:
+            return False
+        if al in bl or bl in al:
+            return True
+        stop = {"the", "and", "with", "from", "that", "this", "into", "onto", "her", "his", "its", "are", "wearing", "wears", "worn"}
+        wa = {w for w in re.findall(r"[a-z]+", al) if len(w) > 2 and w not in stop}
+        wb = {w for w in re.findall(r"[a-z]+", bl) if len(w) > 2 and w not in stop}
+        if not wa or not wb:
+            return False
+        return len(wa & wb) >= max(2, round(min(len(wa), len(wb)) * 0.3))
+
+    subjects: list[dict] = [{"text": ch, "pics": [], "generic": False} for ch in chars]
     used_refs: set[int] = set()
-    subj_no = 1
-    for i, ch in enumerate(chars):
-        pic_idx = min(i, n_refs - 1) + 1 if n_refs else None
-        if pic_idx:
-            used_refs.add(pic_idx)
-            subject_lines.append(f"<Subject {subj_no}> is the character shown in <Picture {pic_idx}>: {ch}.")
-        else:
-            subject_lines.append(f"<Subject {subj_no}> is the main character: {ch}.")
-        subject_labels.append(f"<Subject {subj_no}>")
-        subj_no += 1
+    unmatched_refs: list[int] = []
+    # 1) Match reference-image vision subjects to characters by description overlap (never by blind index).
     for ri, r in enumerate(refs, 1):
         subs = [_clean(s).rstrip(".") for s in (r.get("subjects") or []) if _clean(s)]
-        if not subs or ri in used_refs:
+        if not subs:
             continue
-        subject_lines.append(f"<Subject {subj_no}> is the visible subject shown in <Picture {ri}>: {'; '.join(subs[:2])}.")
-        subject_labels.append(f"<Subject {subj_no}>")
+        matched = next((s for s in subjects if any(_overlap(sub, s["text"]) for sub in subs)), None)
+        if matched is not None:
+            matched["pics"].append(ri)
+            used_refs.add(ri)
+        else:
+            unmatched_refs.append(ri)
+    # 2) Reference images without vision subjects: bind positionally only when counts clearly line up
+    #    (e.g. one character card per reference image before any image was analyzed).
+    unbound_chars = [s for s in subjects if not s["pics"]]
+    plain_refs = [
+        ri for ri in range(1, n_refs + 1)
+        if ri not in used_refs and not [x for x in (refs[ri - 1].get("subjects") or []) if _clean(x)]
+    ]
+    if unbound_chars and plain_refs and len(unbound_chars) == len(plain_refs):
+        for s, ri in zip(unbound_chars, plain_refs, strict=False):
+            s["pics"].append(ri)
+            used_refs.add(ri)
+    # 3) Reference images that describe subjects not covered by any character card -> new subjects citing them.
+    for ri in unmatched_refs:
+        if ri in used_refs:
+            continue
+        subs = [_clean(s).rstrip(".") for s in (refs[ri - 1].get("subjects") or []) if _clean(s)]
+        subjects.append({"text": "; ".join(subs[:2]), "pics": [ri], "generic": False})
         used_refs.add(ri)
-        subj_no += 1
 
     scene_desc = _clean(scene_en).rstrip(".")
     if not scene_desc:
         scene_desc = next((_clean(r.get("scene")).rstrip(".") for r in refs if _clean(r.get("scene"))), "")
     scene_label = ""
+    scene_ref: int | None = None
     if scene_desc:
-        scene_ref = next((ri for ri in range(1, n_refs + 1) if ri not in used_refs), 1 if n_refs else None)
-        if scene_ref and scene_ref not in used_refs:
+        scene_ref = next((ri for ri in range(1, n_refs + 1) if ri not in used_refs), None)
+        if scene_ref:
             used_refs.add(scene_ref)
-        cite = f" shown in <Picture {scene_ref}>" if scene_ref else ""
-        subject_lines.append(f"<Scene 1> is the setting{cite}: {scene_desc}.")
-        scene_label = "<Scene 1>"
 
-    # Every reference image must be cited inside a subject/scene definition (official ref guide: no standalone
-    # <Picture N> entry when the image only defines content).
+    # Remaining reference images (no vision subjects, not used for the scene) -> generic visual-content subject.
+    # Official ref guide: every image that only defines content is cited inside a definition instead of a
+    # standalone <Picture N> entry.
     for ri, r in enumerate(refs, 1):
         if ri in used_refs:
             continue
         desc = _compact(r.get("description_en") or r.get("summary") or "", 60).rstrip(".")
-        if desc:
-            subject_lines.append(f"<Subject {subj_no}> is the visual content and style shown in <Picture {ri}>: {desc}.")
-        else:
-            subject_lines.append(f"<Subject {subj_no}> is the visual content and style shown in <Picture {ri}>.")
-        subject_labels.append(f"<Subject {subj_no}>")
+        subjects.append({"text": desc, "pics": [ri], "generic": True})
         used_refs.add(ri)
-        subj_no += 1
+
+    subject_lines: list[str] = []
+    subject_labels: list[str] = []
+    cast_labels: list[str] = []
+    for idx, s in enumerate(subjects, 1):
+        label = f"<Subject {idx}>"
+        subject_labels.append(label)
+        pics = sorted(set(s["pics"]))
+        cite = (" shown in " + ", ".join(f"<Picture {p}>" for p in pics)) if pics else ""
+        if s["generic"]:
+            if s["text"]:
+                subject_lines.append(f"{label} is the visual content and style shown in <Picture {pics[0]}>: {s['text']}.")
+            else:
+                subject_lines.append(f"{label} is the visual content and style shown in <Picture {pics[0]}>.")
+        else:
+            cast_labels.append(label)
+            if cite:
+                subject_lines.append(f"{label} is the character{cite}: {s['text']}.")
+            else:
+                subject_lines.append(f"{label} is a main character: {s['text']}.")
+    if scene_desc:
+        cite = f" shown in <Picture {scene_ref}>" if scene_ref else ""
+        subject_lines.append(f"<Scene 1> is the setting{cite}: {scene_desc}.")
+        scene_label = "<Scene 1>"
 
     if not subject_lines:
         subject_lines.append("<Subject 1> is the main subject described in the shot.")
         subject_labels.append("<Subject 1>")
+        cast_labels.append("<Subject 1>")
 
     summary_src = _leading_sentences(visual_en, 2) or _leading_sentences(
         next((r.get("summary") for r in refs if r.get("summary")), ""), 1
@@ -316,7 +361,8 @@ def _build_ref2va_prompt(
     if visual_en:
         body_parts.append(_sentence(visual_en))
     if subject_labels:
-        body_parts.append(f"The shot features {', '.join(subject_labels)}.")
+        featured = cast_labels or subject_labels
+        body_parts.append(f"The shot features {', '.join(featured)}.")
     if scene_label:
         body_parts.append(f"Setting: {scene_label}.")
     body_parts.append(_motion_sentence(camera_motion))

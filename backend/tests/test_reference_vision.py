@@ -202,7 +202,7 @@ def test_h3_official_templates_all_variants():
         "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
         "integrated_multimodal_description:"
     )
-    assert "<Picture 1>" in i2 and "A woman holds a red umbrella" in i2
+    assert "The shot begins exactly on Picture 1" in i2 and "A woman holds a red umbrella" in i2
 
     # FL2VA: bare Picture 1 / Picture 2 / Shot N, S.SS = duration with two decimals
     fl = build_h3_prompt(**base, mode="fl2va", has_first=True, has_last=True,
@@ -211,14 +211,16 @@ def test_h3_official_templates_all_variants():
         "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
         "Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description:"
     )
-    assert "ends exactly on <Picture 2>" in fl
+    assert "begins exactly on Picture 1" in fl and "ends exactly on Picture 2" in fl
+    assert "<Picture 2>" not in fl  # base-mode body uses plain-English picture references
 
-    # L2VA: bracketed <Picture 1> and [Shot N]
+    # L2VA: bracketed <Picture 1> and [Shot N] in the alignment line only
     l2 = build_h3_prompt(**base, mode="fl2va", has_first=False, has_last=True, last_frame_en="She spins under neon lights.")
     assert l2.startswith(
         "How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 5.00-second mark of the target video.\n\n"
         "integrated_multimodal_description:"
     )
+    assert "finishes exactly on Picture 1" in l2
 
     # Ref2VA: six sections; <Picture N> cited inside subject/scene definitions; official retention format
     refs = [{
@@ -251,6 +253,63 @@ def test_h3_official_templates_all_variants():
     assert rf_plain.startswith("subject_definitions:\n") and "<Picture 1>" in rf_plain
     assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in rf_plain
     assert not CJK.search(rf_plain)
+
+    # Subject <-> picture binding follows description overlap even when reference-image order differs from card order
+    refs_misordered = [
+        {"role": "reference", "subjects": ["a small grey wolf cub with cream belly and pink inner ears"],
+         "description_en": "A small grey wolf cub sits by a campfire."},
+        {"role": "reference", "subjects": ["a lean teenage boy with messy dark hair and a bone hairpin"],
+         "description_en": "A lean teenage boy crouches inside a stone cave."},
+        {"role": "reference", "scene": "a stone cave interior with a low campfire",
+         "description_en": "A stone cave interior with a low campfire."},
+    ]
+    rf_order = build_h3_prompt(
+        **{**base, "characters_en": ["a lean teenage boy with messy dark hair and a bone hairpin", "a small grey wolf cub with cream belly"],
+           "scene_en": "a stone cave interior with a low campfire"},
+        mode="ref2va", refs_vision=refs_misordered,
+    )
+    defs_order = rf_order.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
+    boy = next(line for line in defs_order if line.startswith("<Subject 1>"))
+    wolf = next(line for line in defs_order if line.startswith("<Subject 2>"))
+    assert "teenage boy" in boy and "<Picture 2>" in boy and "<Picture 1>" not in boy
+    assert "wolf cub" in wolf and "<Picture 1>" in wolf and "<Picture 2>" not in wolf
+    scene = next(line for line in defs_order if line.startswith("<Scene 1>"))
+    assert "<Picture 3>" in scene and "stone cave" in scene
+    assert len([ln for ln in defs_order if ln.startswith("<Subject ")]) == 2  # no duplicated subject definitions
+
+
+def test_saved_h3_template_in_director_notes_is_not_nested():
+    from types import SimpleNamespace
+
+    from app.services.h3_prompt import build_h3_prompt
+    from app.services.model_registry import clean_h3_template_text, english_visual_of
+
+    tpl = build_h3_prompt(
+        visual_en="A woman spins slowly under neon lights in the rain.",
+        characters_en=["a woman in a red wool coat"], scene_en="a wet neon street",
+        shot_size="medium", camera_angle="eye_level", camera_motion="dolly_in", mode="t2va",
+    )
+    shot = SimpleNamespace(action="女孩在雨中旋转", director_notes=tpl)
+    visual = english_visual_of(shot)
+    assert visual and "integrated_multimodal_description" not in visual
+    assert "overall_soundscape" not in visual and "The camera pushes in" not in visual
+    assert "A woman spins slowly under neon lights in the rain" in visual
+
+    refs = [{
+        "role": "reference", "summary": "A woman in a red coat on a rainy neon street.",
+        "subjects": ["a young woman with long chestnut hair in a red wool coat"],
+        "description_en": "A woman in a red coat on a rainy neon street. Visible subjects: a young woman with long chestnut hair in a red wool coat.",
+    }]
+    tpl_ref = build_h3_prompt(
+        visual_en="A woman turns under a transparent umbrella in a rainy neon street.",
+        characters_en=["a woman in a red wool coat"], scene_en="a wet neon street",
+        shot_size="medium", camera_angle="eye_level", camera_motion="dolly_in", mode="ref2va", refs_vision=refs,
+    )
+    visual_ref = english_visual_of(SimpleNamespace(action="", director_notes=tpl_ref))
+    assert visual_ref and "subject_definitions" not in visual_ref and "retention_analysis" not in visual_ref
+    assert "A woman turns under a transparent umbrella in a rainy neon street" in visual_ref
+    # Non-template text is returned untouched
+    assert clean_h3_template_text("Plain notes about a quiet street.") == "Plain notes about a quiet street."
 
 
 def test_model_adapters_follow_official_guides_with_vision(client, monkeypatch):

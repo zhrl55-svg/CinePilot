@@ -26,7 +26,8 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   const editing = useRef<'en' | 'cn' | null>(null);
   const isEditingSide = (side: 'en' | 'cn') => (editing.current as string | null) === side;
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'dirty'>('idle');
-  const cacheKey = persistKey || (shotId ? `cinepilot_prompt_draft:${shotId}:${compileUrl}` : '');
+  // v2: bump draft key version so auto-loaded drafts from the old six-section template are not reused as input
+  const cacheKey = persistKey || (shotId ? `cinepilot_prompt_draft:${shotId}:${compileUrl}:v2` : '');
 
   const readCache = (key: string): { en: string; cn: string } | null => {
     if (!key) return null;

@@ -1,4 +1,5 @@
 """Model registry (fictional seed models only), compatibility checks and prompt compilation."""
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -386,16 +387,100 @@ def _english_values(*dicts: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+_H3_TEMPLATE_HEADERS = (
+    "integrated_multimodal_description:", "subject_definitions:", "detailed_description:",
+    "retention_analysis:", "overall_soundscape:", "non_diegetic_music:",
+)
+_STOPWORDS = {
+    "the", "and", "with", "from", "that", "this", "have", "into", "onto", "her", "his", "its", "are", "was",
+    "were", "for", "she", "him", "they", "them", "their", "there", "some", "very", "soft", "like", "near",
+    "over", "under", "while", "wearing", "wears", "worn", "cinematic", "style", "lighting", "shot", "camera",
+}
+
+
+def _keywords(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", (text or "").lower()) if len(w) > 2 and w not in _STOPWORDS}
+
+
+def texts_overlap(a: str, b: str) -> bool:
+    """Loose semantic overlap check between two English descriptions (substring or enough shared keywords)."""
+    al, bl = (a or "").lower().strip(), (b or "").lower().strip()
+    if not al or not bl:
+        return False
+    if al in bl or bl in al:
+        return True
+    wa, wb = _keywords(al), _keywords(bl)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) >= max(2, round(min(len(wa), len(wb)) * 0.3))
+
+
+def clean_h3_template_text(text: str) -> str:
+    """Extract the plain visual body from a previously saved H3 prompt template.
+
+    Saving a compiled prompt to `director_notes` stores the whole H3 template; reusing it verbatim would
+    nest templates (`integrated_multimodal_description:` inside another template). Non-template text is
+    returned unchanged.
+    """
+    notes = (text or "").strip()
+    if not any(h in notes for h in _H3_TEMPLATE_HEADERS):
+        return notes
+    body = ""
+    idx = notes.find("integrated_multimodal_description:")
+    if idx >= 0:
+        rest = notes[idx + len("integrated_multimodal_description:"):]
+        body = (rest.splitlines()[0] if rest.splitlines() else rest).strip()
+    else:
+        idx = notes.find("detailed_description:")
+        if idx >= 0:
+            rest = notes[idx + len("detailed_description:"):]
+            for stop in ("overall_soundscape:", "non_diegetic_music:"):
+                j = rest.find(stop)
+                if j >= 0:
+                    rest = rest[:j]
+            body = " ".join(ln.strip() for ln in rest.splitlines() if ln.strip())
+    if not body:
+        return ""
+    body = re.sub(
+        r"\[(?:reference generation|keyframe completion|video editing|video continuation|audio reuse|audio reference)[^\]]*\]\s*",
+        "", body,
+    )
+    if "[Shot 1]" in body:
+        body = body.split("[Shot 1]", 1)[1].strip()
+    body = re.sub(r"^Live-action, cinematic, [^.]*\.\s*", "", body)
+    body = re.sub(
+        r"^(?:extreme wide establishing shot|wide shot|medium shot|close-up shot|extreme close-up shot|custom framing shot),\s*"
+        r"(?:at eye level|from a low angle[^,.]*|from a high angle[^,.]*|from a top-down[^,.]*|with a slightly[^,.]*|"
+        r"over the shoulder[^,.]*|from a first-person[^,.]*|from an extreme low[^,.]*|from a side profile angle|"
+        r"from a three-quarter angle|at a cinematic camera angle)\.\s*",
+        "", body, flags=re.I,
+    )
+    for marker in (" The shot begins", " The shot opens", " The action develops", " The shot evolves",
+                   " The shot features", " The main subject", " The subjects", " Setting:", " The camera "):
+        j = body.find(marker)
+        if j > 0:
+            body = body[:j]
+    body = re.sub(
+        r"<(Subject|Scene|Picture) \d+>",
+        lambda m: {"Subject": "the subject", "Scene": "the scene", "Picture": "the reference image"}[m.group(1)],
+        body,
+    )
+    return re.sub(r"\s+", " ", body).strip()[:800]
+
+
 def english_visual_of(shot: Shot) -> str:
     """English visual prompt written by the storyboard planner (stored in director_notes), or ''.
 
     Accepts notes starting with aspect-ratio digits such as '9:16 vertical, medium shot ...' or '16:9 ...',
     while rejecting strings that contain CJK characters (so Chinese never leaks into English prompts).
+    Previously saved H3 prompt templates are reduced to their visual body so templates never nest.
     """
-    import re
     notes = (shot.director_notes or "").strip()
     if re.search(r"[一-鿿㐀-䶿]", notes):
         return ""
+    if any(h in notes for h in _H3_TEMPLATE_HEADERS):
+        cleaned = clean_h3_template_text(notes)
+        return cleaned if len(cleaned) >= 20 and len(cleaned.split()) >= 4 else ""
     # Short English remarks stay director notes; full planner prompts are 40+ chars and 8+ words.
     if len(notes) >= 40 and len(notes.split()) >= 8 and any(ch.isalpha() and ch.isascii() for ch in notes[:30]):
         return notes
@@ -478,12 +563,11 @@ def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
     # When reference / keyframe images were analyzed, characters and scene in the prompt follow the images:
     # image-derived subject descriptions fill missing card English and enrich what the cards already say.
     for s in vctx["vision_subjects_en"]:
-        low = s.lower()
-        if not any(low in c.lower() or c.lower() in low for c in characters_en):
+        if not any(texts_overlap(s, c) for c in characters_en):
             characters_en.append(s)
     scene_parts = [scene_en] if scene_en else []
     for bit in vctx["vision_scene_parts"]:
-        if not any(bit.lower() in p.lower() or p.lower() in bit.lower() for p in scene_parts):
+        if not any(texts_overlap(bit, p) for p in scene_parts):
             scene_parts.append(bit)
     scene_en_out = ", ".join(p for p in scene_parts if p)
 
@@ -586,7 +670,9 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
         # Keep original director intent & constraints visible rather than silently dropping unsupported values.
         positive_prompt = " ".join(parts)
         if shot.director_notes:
-            positive_prompt += f" Director notes: {shot.director_notes.strip()}."
+            notes_txt = clean_h3_template_text(shot.director_notes)
+            if notes_txt:
+                positive_prompt += f" Director notes: {notes_txt}."
         for sent in vision_prompt_sentences(ectx):
             if sent not in positive_prompt:
                 positive_prompt += " " + sent
