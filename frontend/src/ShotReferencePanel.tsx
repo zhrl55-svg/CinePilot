@@ -325,7 +325,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
                 <button type="button" onClick={() => setPreviewId(previewId === it.id ? null : it.id)} title="点击放大"
                   style={{ padding: 0, border: 'none', background: 'transparent', width: '100%', cursor: 'zoom-in' }}>
                   {thumbs[it.id]
-                    ? <img src={thumbs[it.id]} alt={it.original_name} style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} draggable={false} />
+                    ? <img src={thumbs[it.id]} alt={it.original_name} loading="lazy" decoding="async" style={{ width: '100%', aspectRatio: '16 / 10', objectFit: 'cover', borderRadius: 6 }} draggable={false} />
                     : <div className="assetIcon" style={{ aspectRatio: '16 / 10', display: 'grid', placeItems: 'center' }}>🖼</div>}
                 </button>
                 <label title="勾选后可批量拖动到其他镜头" style={{ position: 'absolute', top: 4, left: 4, background: 'rgba(0,0,0,0.65)', borderRadius: 4, padding: '2px 4px', display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
@@ -379,7 +379,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       )}
 
       {preview && thumbs[preview.id] && <div style={{ marginBottom: 10 }}>
-        <img src={thumbs[preview.id]} alt={preview.original_name} style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--bg-inset)' }} />
+        <img src={thumbs[preview.id]} alt={preview.original_name} decoding="async" style={{ width: '100%', maxHeight: 360, objectFit: 'contain', borderRadius: 8, background: 'var(--bg-inset)' }} />
         <div className="hint">{preview.original_name} · {preview.role_label} · {(preview.size_bytes / 1024).toFixed(0)} KB</div>
       </div>}
 

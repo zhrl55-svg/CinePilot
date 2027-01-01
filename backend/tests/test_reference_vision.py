@@ -75,6 +75,68 @@ def _attach_blank_cards(pid, shot_id):
         return c.id, sc.id
 
 
+def test_slow_vision_analysis_does_not_block_concurrent_writes(client, db_session_factory, monkeypatch):
+    """Vision LLM calls must not hold the SQLite write lock: adding another reference image while the
+    previous batch is still being described must not stall or fail with 'database is locked'."""
+    import sqlite3
+
+    from app.services import image_vision
+
+    db_file = db_session_factory.kw["bind"].url.database
+
+    class SlowProvider:
+        def __init__(self):
+            self.calls = 0
+            self.write_errors = []
+
+        def complete_vision(self, system_prompt, user_text, image_data_url, *, timeout_s=None):
+            self.calls += 1
+            if self.calls == 2:
+                # While image #2 is being described, simulate another request writing to the DB (new upload / role patch)
+                con = sqlite3.connect(db_file, timeout=0.5)
+                try:
+                    con.execute("UPDATE shots SET action = action WHERE id = (SELECT id FROM shots LIMIT 1)")
+                    con.commit()
+                except Exception as exc:
+                    self.write_errors.append(exc)
+                finally:
+                    con.close()
+            return VISION_REPLY
+
+    fake = SlowProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    _pid, shot = _make_shot(client)
+    _upload(client, shot["id"], "a.png", "reference")
+    _upload(client, shot["id"], "b.png", "reference")
+
+    r = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["analyzed"] == 2 and fake.calls == 2
+    assert fake.write_errors == [], f"concurrent DB write was blocked while vision LLM was running: {fake.write_errors}"
+
+
+def test_compiled_prompt_skips_vision_when_shot_analysis_is_running(client, monkeypatch):
+    """A page load must not start a duplicate (slow) vision call while the same shot is already being analyzed."""
+    from app.services import image_vision
+
+    fake = FakeVisionProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    _pid, shot = _make_shot(client)
+    _upload(client, shot["id"], "a.png", "reference")
+
+    lock = image_vision.shot_analysis_lock(shot["id"])
+    assert lock.acquire(blocking=False)
+    try:
+        r = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela")
+        assert r.status_code == 200, r.text
+        assert fake.calls == []
+    finally:
+        lock.release()
+    # Once the in-flight analysis finishes (lock released), the next call describes the image normally
+    r2 = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela")
+    assert r2.status_code == 200 and len(fake.calls) == 1
+
+
 def test_analyze_reference_images_fills_cards_and_compiles_prompts(client, monkeypatch):
     import app.main as main_mod
     from app.db.models import Character, Scene

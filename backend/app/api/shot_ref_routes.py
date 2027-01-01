@@ -64,40 +64,46 @@ class AnalyzeRefsBody(BaseModel):
 @router.post("/shots/{shot_id}/reference-images/analyze")
 def analyze_shot_reference_images(shot_id: str, payload: AnalyzeRefsBody | None = None, db: Session = Depends(get_db)):
     """Vision-describe the shot's reference / first-frame / last-frame images (cached per file)."""
-    from app.services.image_vision import analyze_ref, apply_vision_to_cards, vision_available, vision_is_fresh
+    from app.services.image_vision import analyze_ref, apply_vision_to_cards, shot_analysis_lock, vision_available, vision_is_fresh
 
     shot = _shot_or_404(db, shot_id)
     body = payload or AnalyzeRefsBody()
-    refs = list_shot_refs(db, shot.id)
-    if body.ref_ids:
-        want = set(body.ref_ids)
-        refs = [r for r in refs if r.id in want]
     available, reason = vision_available()
     if not available:
         return {
             "items": [ref_to_dict(r) for r in list_shot_refs(db, shot.id)], "analyzed": 0, "skipped": 0, "failed": 0,
             "remaining": 0, "vision_available": False, "message": reason, "errors": [], "cards_updated": False,
         }
-    order = {"first_frame": 0, "last_frame": 1}
-    targets = [r for r in refs if body.force or not vision_is_fresh(r)]
-    targets.sort(key=lambda r: (order.get(r.role, 2), r.order_index or 0))
-    batch = targets[:MAX_VISION_PER_CALL]
-    counts = {"analyzed": 0, "skipped": 0 if body.force else max(0, len(refs) - len(targets)), "failed": 0}
-    errors: list[str] = []
-    for r in batch:
-        status, err = analyze_ref(db, r, force=body.force)
-        if status == "analyzed":
-            counts["analyzed"] += 1
-        elif status == "skipped":
-            counts["skipped"] += 1
-        else:
-            counts["failed"] += 1
-            if err:
-                errors.append(f"{r.original_name}: {err}")
-    cards_changed = apply_vision_to_cards(db, shot, refs=list_shot_refs(db, shot.id)) if counts["analyzed"] else False
-    db.commit()
-    attempted = {r.id for r in batch}
-    remaining = sum(1 for r in list_shot_refs(db, shot.id) if r.id not in attempted and (body.force or not vision_is_fresh(r)))
+    with shot_analysis_lock(shot.id):
+        refs = list_shot_refs(db, shot.id)
+        for r in refs:
+            try:
+                db.refresh(r)  # another request may have just finished analyzing (or uploaded) while we waited
+            except Exception:
+                pass
+        if body.ref_ids:
+            want = set(body.ref_ids)
+            refs = [r for r in refs if r.id in want]
+        order = {"first_frame": 0, "last_frame": 1}
+        targets = [r for r in refs if body.force or not vision_is_fresh(r)]
+        targets.sort(key=lambda r: (order.get(r.role, 2), r.order_index or 0))
+        batch = targets[:MAX_VISION_PER_CALL]
+        counts = {"analyzed": 0, "skipped": 0 if body.force else max(0, len(refs) - len(targets)), "failed": 0}
+        errors: list[str] = []
+        for r in batch:
+            status, err = analyze_ref(db, r, force=body.force)
+            if status == "analyzed":
+                counts["analyzed"] += 1
+            elif status == "skipped":
+                counts["skipped"] += 1
+            else:
+                counts["failed"] += 1
+                if err:
+                    errors.append(f"{r.original_name}: {err}")
+        cards_changed = apply_vision_to_cards(db, shot, refs=list_shot_refs(db, shot.id)) if counts["analyzed"] else False
+        db.commit()
+        attempted = {r.id for r in batch}
+        remaining = sum(1 for r in list_shot_refs(db, shot.id) if r.id not in attempted and (body.force or not vision_is_fresh(r)))
     return {
         "items": [ref_to_dict(r) for r in list_shot_refs(db, shot.id)], **counts, "remaining": remaining,
         "vision_available": True, "errors": errors, "cards_updated": cards_changed,
@@ -107,16 +113,21 @@ def analyze_shot_reference_images(shot_id: str, payload: AnalyzeRefsBody | None 
 @router.post("/reference-images/{ref_id}/analyze")
 def analyze_single_reference_image(ref_id: str, db: Session = Depends(get_db)):
     """Force re-run the vision description of one reference image."""
-    from app.services.image_vision import analyze_ref, apply_vision_to_cards, vision_available
+    from app.services.image_vision import analyze_ref, apply_vision_to_cards, shot_analysis_lock, vision_available
 
     ref = _ref_or_404(db, ref_id)
     available, reason = vision_available()
     if not available:
         return {"item": ref_to_dict(ref), "analyzed": 0, "status": "unavailable", "vision_available": False, "message": reason}
-    status, err = analyze_ref(db, ref, force=True)
-    shot = db.get(Shot, ref.shot_id)
-    cards_changed = apply_vision_to_cards(db, shot, refs=list_shot_refs(db, ref.shot_id)) if status == "analyzed" and shot else False
-    db.commit()
+    with shot_analysis_lock(ref.shot_id):
+        try:
+            db.refresh(ref)
+        except Exception:
+            pass
+        status, err = analyze_ref(db, ref, force=True)
+        shot = db.get(Shot, ref.shot_id)
+        cards_changed = apply_vision_to_cards(db, shot, refs=list_shot_refs(db, ref.shot_id)) if status == "analyzed" and shot else False
+        db.commit()
     return {
         "item": ref_to_dict(ref), "analyzed": 1 if status == "analyzed" else 0, "status": status,
         "vision_available": True, "error": err, "cards_updated": cards_changed,

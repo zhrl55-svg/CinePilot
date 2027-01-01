@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,21 @@ Rules:
 
 class VisionUnavailable(Exception):
     """Vision LLM is not configured or cannot accept images."""
+
+
+# One in-flight vision analysis per shot: avoids duplicate (slow) LLM calls when several requests
+# (explicit analyze, compiled-prompt, tela submit) notice the same not-yet-described image at once.
+_SHOT_LOCKS: dict[str, threading.Lock] = {}
+_SHOT_LOCKS_GUARD = threading.Lock()
+
+
+def shot_analysis_lock(shot_id: str) -> threading.Lock:
+    with _SHOT_LOCKS_GUARD:
+        lock = _SHOT_LOCKS.get(shot_id)
+        if lock is None:
+            lock = threading.Lock()
+            _SHOT_LOCKS[shot_id] = lock
+        return lock
 
 
 def _source_stamp(path: Path) -> str:
@@ -254,33 +270,46 @@ def ensure_refs_described(db: Any, shot: Any, *, limit: int = 5, force: bool = F
     """Best-effort: vision-describe the shot's reference images lacking a fresh caption (never raises).
 
     Priority: first frame -> last frame -> reference images in order. Returns (analyzed_count, error).
+    If another request is already analyzing this shot, skip immediately instead of waiting (the caller
+    still gets whatever captions are already cached; the running analysis notifies the UI when done).
     """
     available, reason = vision_available()
     if not available:
         return 0, reason
     from app.services.shot_refs import list_shot_refs
 
-    refs = list_shot_refs(db, shot.id)
-    order = {"first_frame": 0, "last_frame": 1}
-    refs.sort(key=lambda r: (order.get(r.role, 2), r.order_index or 0))
-    targets = [r for r in refs if force or not vision_is_fresh(r)][: max(0, limit)]
-    analyzed = 0
-    last_err = ""
-    for r in targets:
-        status, err = analyze_ref(db, r, force=force)
-        if status == "analyzed":
-            analyzed += 1
-        elif status == "unavailable":
-            return analyzed, err or reason
-        elif err:
-            last_err = err
-    if analyzed or any(load_vision(r) for r in list_shot_refs(db, shot.id)):
-        try:
-            apply_vision_to_cards(db, shot, refs=list_shot_refs(db, shot.id))
-            db.commit()
-        except Exception:
-            db.rollback()
-    return analyzed, last_err
+    lock = shot_analysis_lock(shot.id)
+    if not lock.acquire(blocking=False):
+        return 0, "正在识别图片描述"
+    try:
+        refs = list_shot_refs(db, shot.id)
+        for r in refs:
+            try:
+                db.refresh(r)  # pick up captions committed by a just-finished analysis in another session
+            except Exception:
+                pass
+        order = {"first_frame": 0, "last_frame": 1}
+        refs.sort(key=lambda r: (order.get(r.role, 2), r.order_index or 0))
+        targets = [r for r in refs if force or not vision_is_fresh(r)][: max(0, limit)]
+        analyzed = 0
+        last_err = ""
+        for r in targets:
+            status, err = analyze_ref(db, r, force=force)
+            if status == "analyzed":
+                analyzed += 1
+            elif status == "unavailable":
+                return analyzed, err or reason
+            elif err:
+                last_err = err
+        if analyzed or any(load_vision(r) for r in list_shot_refs(db, shot.id)):
+            try:
+                apply_vision_to_cards(db, shot, refs=list_shot_refs(db, shot.id))
+                db.commit()
+            except Exception:
+                db.rollback()
+        return analyzed, last_err
+    finally:
+        lock.release()
 
 
 def analyze_ref(db: Any, ref: Any, *, force: bool = False, provider: Any = None) -> tuple[str, str]:
@@ -303,8 +332,9 @@ def analyze_ref(db: Any, ref: Any, *, force: bool = False, provider: Any = None)
     except Exception as exc:
         return "failed", str(exc)[:300]
     ref.vision_json = json.dumps(vision, ensure_ascii=False)
-    db.add(ref)
-    db.flush()
+    # Do NOT flush/commit here: the caller commits once after the whole batch. Flushing per image would
+    # open a SQLite write transaction that stays open across the remaining (slow) vision LLM calls and
+    # block other writes such as uploading another reference image.
     return "analyzed", ""
 
 
