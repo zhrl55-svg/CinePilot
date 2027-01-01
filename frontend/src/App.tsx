@@ -138,6 +138,8 @@ export function App({
   // AI storyboard generation state
   const [targetCount, setTargetCount] = useState(12);
   const [draftJob, setDraftJob] = useState<JobInfo | null>(null);
+  const [storyboardBusyMode, setStoryboardBusyMode] = useState<'draft' | 'replace' | null>(null);
+  const [draftApplying, setDraftApplying] = useState<'append' | 'replace' | null>(null);
   const [jobHistory, setJobHistory] = useState<JobInfo[]>([]);
   const [revisions, setRevisions] = useState<ShotRevisionItem[]>([]);
 
@@ -268,6 +270,7 @@ export function App({
 
   const generateStoryboard = async (preserveExisting = true) => {
     if (!project) { setNeedProjFor(preserveExisting ? 'draft' : 'replace'); setNotice('歌词已保留：请先选择或新建一个项目来存放分镜'); return; }
+    setStoryboardBusyMode(preserveExisting ? 'draft' : 'replace');
     setBusy(true);
     try {
       // Save latest script first so the planner uses exactly what is in the editor
@@ -291,7 +294,7 @@ export function App({
         setProject(await api<Project>(`/projects/${project.id}`));
         setNotice('已用新分镜替换项目分镜（历史任务快照已保留）');
       }
-    } catch (e) { alertError(e); } finally { setBusy(false); }
+    } catch (e) { alertError(e); } finally { setBusy(false); setStoryboardBusyMode(null); }
   };
 
   useEffect(() => {
@@ -307,6 +310,7 @@ export function App({
   const applyDraft = async (jobId: string, mode: 'append' | 'replace') => {
     if (!project) return;
     if (mode === 'replace' && !confirmFn('确定用草稿替换当前项目全部镜头吗？（原镜头挂的参考图也会一并删除）')) return;
+    setDraftApplying(mode);
     setBusy(true);
     try {
       const r = await api<{ assets?: AssetSummary }>(`/jobs/${jobId}/apply?mode=${mode}`, { method: 'POST' });
@@ -315,7 +319,7 @@ export function App({
       setProject(await api<Project>(`/projects/${project.id}`));
       setDraftJob(null);
       setNotice(`草稿已导入（${mode === 'replace' ? '替换' : '追加'}模式）${assetNoticeText(r?.assets)}`);
-    } catch (e) { alertError(e); } finally { setBusy(false); }
+    } catch (e) { alertError(e); } finally { setBusy(false); setDraftApplying(null); }
   };
 
   const backfillAssets = async (jobId: string) => {
@@ -571,8 +575,8 @@ export function App({
         <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
         <div className="row">
           <button disabled={busy || !script.trim()} onClick={saveScript}>▣ 保存剧本修订</button>
-          <button className="primary" disabled={busy || !script.trim()} onClick={() => void generateStoryboard(true)}>✦ 生成 AI 分镜草稿（保留现有）</button>
-          <button disabled={busy || !script.trim()} onClick={() => void generateStoryboard(false)}>直接生成并替换分镜</button>
+          <button className="primary" disabled={busy || !script.trim()} aria-busy={storyboardBusyMode === 'draft'} onClick={() => void generateStoryboard(true)}>{storyboardBusyMode === 'draft' ? <><span className="workingSpinner" aria-hidden="true" />正在生成 AI 分镜草稿…</> : '✦ 生成 AI 分镜草稿（保留现有）'}</button>
+          <button disabled={busy || !script.trim()} aria-busy={storyboardBusyMode === 'replace'} onClick={() => void generateStoryboard(false)}>{storyboardBusyMode === 'replace' ? <><span className="workingSpinner" aria-hidden="true" />正在生成并替换分镜…</> : '直接生成并替换分镜'}</button>
           <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
           <ScriptOptimizeBar api={api} script={script} contentType={scriptType}
             onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
@@ -618,8 +622,8 @@ export function App({
             {draftJob.result.shots.map((s, i) => <div key={i} className="assetCard" style={{ marginBottom: 8 }}><strong>S{String(i + 1).padStart(3, '0')}</strong> [{s.shot_size} · {s.camera_motion} · {(s.duration_ms / 1000).toFixed(1)}s] {s.action}<div className="hint">{s.narrative_purpose}</div></div>)}
           </div>
           <div className="row" style={{ marginTop: 12 }}>
-            <button className="primary" onClick={() => void applyDraft(draftJob.job_id, 'append')}>追加导入到当前项目</button>
-            <button onClick={() => void applyDraft(draftJob.job_id, 'replace')}>替换当前项目分镜</button>
+            <button className="primary" disabled={busy} aria-busy={draftApplying === 'append'} onClick={() => void applyDraft(draftJob.job_id, 'append')}>{draftApplying === 'append' ? <><span className="workingSpinner" aria-hidden="true" />正在导入草稿…</> : '追加导入到当前项目'}</button>
+            <button disabled={busy} aria-busy={draftApplying === 'replace'} onClick={() => void applyDraft(draftJob.job_id, 'replace')}>{draftApplying === 'replace' ? <><span className="workingSpinner" aria-hidden="true" />正在替换分镜…</> : '替换当前项目分镜'}</button>
             <button onClick={() => setDraftJob(null)}>放弃草稿</button>
           </div>
         </div>}

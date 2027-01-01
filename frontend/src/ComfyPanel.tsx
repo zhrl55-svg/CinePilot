@@ -25,6 +25,11 @@ type StatusInfo = {
 };
 
 const OUTPUT_CT = new Set(['SaveVideo', 'SaveImage', 'VHS_VideoCombine', 'SaveWEBM', 'SaveAnimatedPNG', 'SaveAnimatedWEBP', 'PreviewImage', 'DecodeAndSaveVideo']);
+function moveBatchOrder(ids: string[], id: string, delta: number): string[] {
+  const from = ids.indexOf(id), to = from + delta;
+  if (from < 0 || to < 0 || to >= ids.length) return ids;
+  const next = [...ids]; [next[from], next[to]] = [next[to], next[from]]; return next;
+}
 function templateHasOutput(t: ComfyTemplate): boolean {
   return Object.values(t.workflow_json || {}).some(n => OUTPUT_CT.has(String(n.class_type || '')));
 }
@@ -347,8 +352,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     setBusyLocal(true);
     let added = 0;
     try {
-      const orderedShotIds = shots.filter(s => batchShotIds.includes(s.id)).map(s => s.id);
-      for (const shotId of orderedShotIds) {
+      for (const shotId of batchShotIds) {
         const overrides = buildOverrides();
         // PromptEditorBox holds text for the currently selected shot only; let the backend
         // compile the requested shot so every queued item gets its own visual description.
@@ -543,7 +547,10 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)} style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '6px 8px', height: 'auto' }}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 30)}（{s.duration_ms / 1000}s）</option>)}</select></label>
-        <details className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列会逐镜头使用各自的提示词和参考图。</p><div className="grid two" style={{ marginTop: 8 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 36)}</label>)}</div><button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0} onClick={() => void submitBatch()}>按分镜顺序加入队列</button></details>
+        <details className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列从上到下提交；可用 ↑ ↓ 调整顺序。每个镜头使用自己的提示词和参考图。</p>
+          {batchShotIds.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(batchShotIds.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 6, margin: '8px 0' }}>{batchShotIds.map((id, index) => { const s = shots.find(x => x.id === id); if (!s) return null; const shotIndex = shots.findIndex(x => x.id === id); return <div key={id} className="assetCard row space"><span><strong>{index + 1}.</strong> S{String(shotIndex + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</span><span><button type="button" aria-label={`S${shotIndex + 1}上移`} disabled={index === 0} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, -1))}>↑</button> <button type="button" aria-label={`S${shotIndex + 1}下移`} disabled={index === batchShotIds.length - 1} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, 1))}>↓</button> <button type="button" onClick={() => setBatchShotIds(ids => ids.filter(x => x !== id))}>移除</button></span></div>; })}</div>}
+          <strong className="hint">添加镜头</strong><div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(shots.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 5, marginTop: 6 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</label>)}</div>
+          <button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0} onClick={() => void submitBatch()}>按当前顺序加入队列</button></details>
         <PromptEditorBox
             key={selectedShotId}
             api={api}

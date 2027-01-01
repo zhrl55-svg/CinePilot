@@ -164,7 +164,7 @@ export function ScriptOptimizeBar({ api, script, contentType, onApplyText, onNot
       </div>
       <div className="row">
         <button type="button" className="primary" disabled={busy || !script.trim()} onClick={() => void runOptimize()}>
-          {busy ? '正在优化…' : '确认优化并替换上方文本'}
+          {busy ? <><span className="workingSpinner" aria-hidden="true" />正在优化文本…</> : '确认优化并替换上方文本'}
         </button>
         <span className="hint">原文已自动存入历史修订，可随时找回</span>
       </div>

@@ -124,7 +124,7 @@ export function AssetsBiblePanel({
               <button type="button" className="primary" disabled={off || !!autoGenerating || !project}
                 title="按上方「故事 / 歌词」用大模型识别角色与场景并建卡（同名已有卡直接复用，不覆盖手动内容）"
                 onClick={() => void onAutoGenerate()}>
-                {autoGenerating ? '⏳ 正在识别角色与场景…' : '✦ 自动生成角色和场景（按剧本）'}
+                {autoGenerating ? <><span className="workingSpinner" aria-hidden="true" />正在识别角色与场景…</> : '✦ 自动生成角色和场景（按剧本）'}
               </button>
             )}
           </div>

@@ -24,6 +24,11 @@ type TelaJob = {
 const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
+function moveBatchOrder(ids: string[], id: string, delta: number): string[] {
+  const from = ids.indexOf(id), to = from + delta;
+  if (from < 0 || to < 0 || to >= ids.length) return ids;
+  const next = [...ids]; [next[from], next[to]] = [next[to], next[from]]; return next;
+}
 
 function SizeHint({ value }: { value: string }) {
   const m = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/.exec(value || '');
@@ -287,8 +292,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     setBusy(true);
     let added = 0;
     try {
-      const orderedShotIds = shots.filter(s => batchShotIds.includes(s.id)).map(s => s.id);
-      for (const shotId of orderedShotIds) {
+      for (const shotId of batchShotIds) {
         const overrides = buildOverrides();
         // PromptEditorBox contains the currently selected shot's compiled text. In a batch,
         // leave prompt unset so the backend compiles each target shot independently.
@@ -340,7 +344,10 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
             <option value="t2va">文生视频 T2VA（不使用参考图）</option>
           </select>
         </div>
-        <details className="assetCard" style={{ margin: '8px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列会逐镜头使用各自的提示词和参考图。</p><div className="grid two" style={{ marginTop: 8 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 36)}</label>)}</div><button type="button" className="primary" disabled={!batchShotIds.length || busy} onClick={() => void submitBatch()}>按分镜顺序加入队列</button></details>
+        <details className="assetCard" style={{ margin: '8px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列从上到下提交；可用 ↑ ↓ 调整顺序。每个镜头使用自己的提示词和参考图。</p>
+          {batchShotIds.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(batchShotIds.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 6, margin: '8px 0' }}>{batchShotIds.map((id, index) => { const s = shots.find(x => x.id === id); if (!s) return null; const shotIndex = shots.findIndex(x => x.id === id); return <div key={id} className="assetCard row space"><span><strong>{index + 1}.</strong> S{String(shotIndex + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</span><span><button type="button" aria-label={`S${shotIndex + 1}上移`} disabled={index === 0} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, -1))}>↑</button> <button type="button" aria-label={`S${shotIndex + 1}下移`} disabled={index === batchShotIds.length - 1} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, 1))}>↓</button> <button type="button" onClick={() => setBatchShotIds(ids => ids.filter(x => x !== id))}>移除</button></span></div>; })}</div>}
+          <strong className="hint">添加镜头</strong><div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(shots.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 5, marginTop: 6 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</label>)}</div>
+          <button type="button" className="primary" disabled={!batchShotIds.length || busy} onClick={() => void submitBatch()}>按当前顺序加入队列</button></details>
         <div className="telaInlineRow">
           <span className="telaRowLabel">目标镜头</span>
           <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}
