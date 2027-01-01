@@ -224,6 +224,10 @@ describe('AI 导演 / 剧本: 角色与场景 workflow', () => {
     // order: 故事/歌词 -> 角色与场景 -> 生成 AI 分镜
     expect(scriptBox.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(panel.compareDocumentPosition(genBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // 自动生成按钮与角色库 / 场景库按钮在同一行
+    const autoBtn = screen.getByRole('button', { name: /自动生成角色和场景/ });
+    expect(autoBtn.parentElement).toBe(screen.getByRole('button', { name: '角色库 (0)' }).parentElement);
+    expect(autoBtn.parentElement).toBe(screen.getByRole('button', { name: '场景库 (0)' }).parentElement);
 
     // auto-generate characters & scenes from the script
     await userEvent.type(scriptBox, '男孩和狐狸在雨夜石洞烤火');

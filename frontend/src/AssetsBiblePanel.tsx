@@ -107,13 +107,6 @@ export function AssetsBiblePanel({
     <div className="panel insetBox" role="region" aria-label="角色与场景" style={{ marginTop: 12 }}>
       <div className="row space" style={{ flexWrap: 'wrap', gap: 8 }}>
         <h2 style={{ margin: 0 }}>♧ 角色与场景</h2>
-        {onAutoGenerate && (
-          <button type="button" className="primary" disabled={off || !!autoGenerating || !project}
-            title="按上方「故事 / 歌词」用大模型识别角色与场景并建卡（同名已有卡直接复用，不覆盖手动内容）"
-            onClick={() => void onAutoGenerate()}>
-            {autoGenerating ? '⏳ 正在识别角色与场景…' : '✦ 自动生成角色和场景（按剧本）'}
-          </button>
-        )}
       </div>
       <p className="hint">先根据上方「故事 / 歌词」自动生成角色和场景（同名已有卡会直接复用，不会覆盖你手动填写的内容），也可以手动添加；确认角色与场景后再生成 AI 分镜，分镜会自动引用这里的设定。</p>
       {legacyAssets && <div className="assetCard" style={{ marginBottom: 10 }}>
@@ -124,11 +117,18 @@ export function AssetsBiblePanel({
       </div>}
       <div className="grid two">
         <section>
-          <div className="row">
+          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button type="button" className={assetType === 'characters' ? 'primary' : ''} onClick={() => setAssetType('characters')}>角色库 ({characters.length})</button>
             <button type="button" className={assetType === 'scenes' ? 'primary' : ''} onClick={() => setAssetType('scenes')}>场景库 ({scenes.length})</button>
+            {onAutoGenerate && (
+              <button type="button" className="primary" disabled={off || !!autoGenerating || !project}
+                title="按上方「故事 / 歌词」用大模型识别角色与场景并建卡（同名已有卡直接复用，不覆盖手动内容）"
+                onClick={() => void onAutoGenerate()}>
+                {autoGenerating ? '⏳ 正在识别角色与场景…' : '✦ 自动生成角色和场景（按剧本）'}
+              </button>
+            )}
           </div>
-          {list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}：可点右上角「自动生成角色和场景」，或在右侧手动添加。</p>}
+          {list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}：可点上方「自动生成角色和场景」，或在右侧手动添加。</p>}
           <div className="assetGrid" style={{ marginTop: 10 }}>
             {list.map(a => <div className="assetCard" key={a.id}>
               <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
