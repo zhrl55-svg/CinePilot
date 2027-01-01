@@ -21,6 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.services.image_vision import looks_like_studio_scene
+
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 SIZE_PHRASES = {
@@ -122,6 +124,24 @@ def _setting_sentence(scene_en: str) -> str:
 
 
 def _soundscape_text(scene_en: str) -> str:
+    """1-2 sentence ambient/action soundscape derived from scene keywords (official: 1-4 sentences, no dialogue)."""
+    text = (scene_en or "").lower()
+    cues: list[str] = []
+    if re.search(r"\b(rain|rainfall|drizzle|storm|rainy)\b", text):
+        cues.append("steady rain falling outside")
+    if re.search(r"\b(fire|firelight|campfire|flame|flames|ember|embers)\b", text):
+        cues.append("soft crackling of a low fire")
+    if re.search(r"\b(river|stream|water|sea|waves?|lake|waterfall)\b", text):
+        cues.append("gentle water sounds")
+    if re.search(r"\b(wind|grass|grassland|leaves|trees?)\b", text):
+        cues.append("light wind moving through the air")
+    if not cues and re.search(r"\b(indoor|cave|room|interior|shop|cafe|café|hall)\b", text):
+        cues.append("quiet interior room tone")
+    if cues:
+        return (
+            "Natural ambient sound matching the scene: " + ", ".join(cues[:4])
+            + ", with subtle movement foley synchronized to the visible action."
+        )
     return (
         "Natural ambient sound matching the scene: soft environmental room tone, gentle movement foley "
         "and subtle atmospheric air, synchronized with the visible action."
@@ -241,78 +261,120 @@ def _build_ref2va_prompt(
         if al in bl or bl in al:
             return True
         stop = {"the", "and", "with", "from", "that", "this", "into", "onto", "her", "his", "its", "are", "wearing", "wears", "worn"}
-        wa = {w for w in re.findall(r"[a-z]+", al) if len(w) > 2 and w not in stop}
-        wb = {w for w in re.findall(r"[a-z]+", bl) if len(w) > 2 and w not in stop}
+        wa = {("grey" if w == "gray" else w) for w in re.findall(r"[a-z]+", al) if len(w) > 2 and w not in stop}
+        wb = {("grey" if w == "gray" else w) for w in re.findall(r"[a-z]+", bl) if len(w) > 2 and w not in stop}
         if not wa or not wb:
             return False
-        return len(wa & wb) >= max(2, round(min(len(wa), len(wb)) * 0.3))
+        return len(wa & wb) >= max(2, round(min(len(wa), len(wb)) * 0.25))
 
-    subjects: list[dict] = [{"text": ch, "pics": [], "generic": False} for ch in chars]
+    scene_desc = _clean(scene_en).rstrip(".")
+    if not scene_desc:
+        scene_desc = next(
+            (_clean(r.get("scene")).rstrip(".") for r in refs
+             if _clean(r.get("scene")) and not looks_like_studio_scene(r.get("scene"))),
+            "",
+        )
+
+    def _ref_subs(r: dict) -> list[str]:
+        return [_clean(s).rstrip(".") for s in (r.get("subjects") or []) if _clean(s)]
+
+    # A reference image whose vision scene matches the shot's environment (and whose subjects are not already
+    # described by a character card) is a scene/location reference: its inanimate subjects (fire, hay, furniture)
+    # belong to <Scene 1>, not to separate subject entries. Character refs that also show the setting stay characters.
+    scene_like_refs: set[int] = set()
+    if scene_desc:
+        for ri, r in enumerate(refs, 1):
+            vscene = _clean(r.get("scene"))
+            if not vscene or looks_like_studio_scene(vscene) or not _overlap(vscene, scene_desc):
+                continue
+            subs = _ref_subs(r)
+            if subs and any(any(_overlap(sub, ch) for sub in subs) for ch in chars):
+                continue
+            scene_like_refs.add(ri)
+
+    subjects: list[dict] = [{"text": ch, "pics": [], "kind": "character"} for ch in chars]
     used_refs: set[int] = set()
-    unmatched_refs: list[int] = []
-    # 1) Match reference-image vision subjects to characters by description overlap (never by blind index).
+    extra_ref_subs: list[tuple[int, list[str]]] = []
+    # 1) Match each reference image's vision subjects to character cards by description overlap.
+    #    Subjects on the same reference that match no character card (props, held objects...) are kept
+    #    as visible-content subjects of that picture.
     for ri, r in enumerate(refs, 1):
-        subs = [_clean(s).rstrip(".") for s in (r.get("subjects") or []) if _clean(s)]
+        if ri in scene_like_refs:
+            continue
+        subs = _ref_subs(r)
         if not subs:
             continue
-        matched = next((s for s in subjects if any(_overlap(sub, s["text"]) for sub in subs)), None)
-        if matched is not None:
-            matched["pics"].append(ri)
-            used_refs.add(ri)
-        else:
-            unmatched_refs.append(ri)
+        leftover: list[str] = []
+        for sub in subs:
+            matched = next((s for s in subjects if s["kind"] == "character" and _overlap(sub, s["text"])), None)
+            if matched is not None:
+                if ri not in matched["pics"]:
+                    matched["pics"].append(ri)
+                used_refs.add(ri)
+            else:
+                leftover.append(sub)
+        if leftover:
+            extra_ref_subs.append((ri, leftover))
     # 2) Reference images without vision subjects: bind positionally only when counts clearly line up
     #    (e.g. one character card per reference image before any image was analyzed).
-    unbound_chars = [s for s in subjects if not s["pics"]]
+    unbound_chars = [s for s in subjects if not s["pics"] and s["kind"] == "character"]
     plain_refs = [
         ri for ri in range(1, n_refs + 1)
-        if ri not in used_refs and not [x for x in (refs[ri - 1].get("subjects") or []) if _clean(x)]
+        if ri not in used_refs and ri not in scene_like_refs
+        and not [x for x in (refs[ri - 1].get("subjects") or []) if _clean(x)]
     ]
     if unbound_chars and plain_refs and len(unbound_chars) == len(plain_refs):
         for s, ri in zip(unbound_chars, plain_refs, strict=False):
             s["pics"].append(ri)
             used_refs.add(ri)
-    # 3) Reference images that describe subjects not covered by any character card -> new subjects citing them.
-    for ri in unmatched_refs:
-        if ri in used_refs:
-            continue
-        subs = [_clean(s).rstrip(".") for s in (refs[ri - 1].get("subjects") or []) if _clean(s)]
-        subjects.append({"text": "; ".join(subs[:2]), "pics": [ri], "generic": False})
+    # 3) Remaining vision subjects from character refs (props / objects) -> visible-content subjects citing them.
+    for ri, subs in extra_ref_subs:
+        subjects.append({"text": "; ".join(subs[:2]), "pics": [ri], "kind": "content"})
         used_refs.add(ri)
 
-    scene_desc = _clean(scene_en).rstrip(".")
-    if not scene_desc:
-        scene_desc = next((_clean(r.get("scene")).rstrip(".") for r in refs if _clean(r.get("scene"))), "")
     scene_label = ""
     scene_ref: int | None = None
     if scene_desc:
-        scene_ref = next((ri for ri in range(1, n_refs + 1) if ri not in used_refs), None)
+        # Prefer a matching scene reference image; otherwise cite an unused reference image, else no citation.
+        scene_ref = next((ri for ri in sorted(scene_like_refs) if ri not in used_refs), None)
+        if scene_ref is None:
+            scene_ref = next((ri for ri in range(1, n_refs + 1) if ri not in used_refs and ri not in scene_like_refs), None)
+        if scene_ref is None:
+            scene_ref = next((ri for ri in range(1, n_refs + 1) if ri not in used_refs), None)
         if scene_ref:
             used_refs.add(scene_ref)
+        used_refs |= scene_like_refs  # scene-like images are covered by <Scene 1>
 
-    # Remaining reference images (no vision subjects, not used for the scene) -> generic visual-content subject.
-    # Official ref guide: every image that only defines content is cited inside a definition instead of a
-    # standalone <Picture N> entry.
+    # Remaining reference images -> generic visual-content subject so every reference is cited in a definition.
     for ri, r in enumerate(refs, 1):
         if ri in used_refs:
             continue
-        desc = _compact(r.get("description_en") or r.get("summary") or "", 60).rstrip(".")
-        subjects.append({"text": desc, "pics": [ri], "generic": True})
+        desc = _compact(r.get("description_en") or r.get("summary") or "", 50).rstrip(".")
+        subjects.append({"text": desc, "pics": [ri], "kind": "content_generic"})
         used_refs.add(ri)
 
     subject_lines: list[str] = []
     subject_labels: list[str] = []
     cast_labels: list[str] = []
+    kind_by_label: dict[str, str] = {}
+    pics_by_label: dict[str, list[int]] = {}
     for idx, s in enumerate(subjects, 1):
         label = f"<Subject {idx}>"
         subject_labels.append(label)
+        kind_by_label[label] = s["kind"]
         pics = sorted(set(s["pics"]))
+        pics_by_label[label] = pics
         cite = (" shown in " + ", ".join(f"<Picture {p}>" for p in pics)) if pics else ""
-        if s["generic"]:
+        if s["kind"] == "content_generic":
             if s["text"]:
                 subject_lines.append(f"{label} is the visual content and style shown in <Picture {pics[0]}>: {s['text']}.")
             else:
-                subject_lines.append(f"{label} is the visual content and style shown in <Picture {pics[0]}>.")
+                subject_lines.append(f"{label} is the visual style and content shown in <Picture {pics[0]}>.")
+        elif s["kind"] == "content":
+            subject_lines.append(
+                f"{label} is the visible content shown in <Picture {pics[0]}>: {s['text']}." if s["text"]
+                else f"{label} is the visible content shown in <Picture {pics[0]}>."
+            )
         else:
             cast_labels.append(label)
             if cite:
@@ -323,26 +385,32 @@ def _build_ref2va_prompt(
         cite = f" shown in <Picture {scene_ref}>" if scene_ref else ""
         subject_lines.append(f"<Scene 1> is the setting{cite}: {scene_desc}.")
         scene_label = "<Scene 1>"
+        kind_by_label[scene_label] = "scene"
 
     if not subject_lines:
         subject_lines.append("<Subject 1> is the main subject described in the shot.")
         subject_labels.append("<Subject 1>")
         cast_labels.append("<Subject 1>")
+        kind_by_label["<Subject 1>"] = "character"
 
     summary_src = _leading_sentences(visual_en, 2) or _leading_sentences(
         next((r.get("summary") for r in refs if r.get("summary")), ""), 1
     ) or "A cinematic moment driven by the reference images"
     summary_text = f"[reference generation] {_sentence(summary_src)}"
 
+    retention_desc = {
+        "character": "face, identity, hair, clothing and key visual features stay consistent with the reference.",
+        "content": "shape, color, material, proportions and visible details stay consistent with the reference.",
+        "content_generic": "visual style, colors, composition and details of the reference image are preserved.",
+        "scene": "location, lighting and atmosphere stay consistent with the reference.",
+    }
     retention: list[str] = []
     for lbl in subject_labels:
         retention.append(
-            f"{lbl} (appears in [Shot 1]): fully_preserved - face, identity, hair, clothing and key visual features stay consistent with the reference."
+            f"{lbl} (appears in [Shot 1]): fully_preserved - {retention_desc.get(kind_by_label.get(lbl, 'character'), retention_desc['character'])}"
         )
     if scene_label:
-        retention.append(
-            f"{scene_label} (appears in [Shot 1]): fully_preserved - location, lighting and atmosphere stay consistent with the reference."
-        )
+        retention.append(f"{scene_label} (appears in [Shot 1]): fully_preserved - {retention_desc['scene']}")
     for ri in range(1, n_refs + 1):
         retention.append(
             f"<Picture {ri}> ([Shot 1] reference image): fully_preserved - visual style, colors, composition and details of the reference image are preserved."
@@ -352,12 +420,13 @@ def _build_ref2va_prompt(
         "The target video uses a cinematic photorealistic style with natural lighting, shallow depth of field and refined film-grade color grading."
     ]
     vstyle = next((_clean(r.get("style")).rstrip(".") for r in refs if _clean(r.get("style"))), "")
-    if not vstyle:
-        vstyle = next((_clean(r.get("lighting")).rstrip(".") for r in refs if _clean(r.get("lighting"))), "")
     if vstyle:
         style_sentences.append(f"The visual look follows the reference: {vstyle}.")
+    else:
+        style_sentences.append("The visual look follows the references with a coherent palette, consistent materials and clean, readable composition.")
 
-    body_parts = [f"[Shot 1] {_size_angle(shot_size, camera_angle)}."]
+    framing = _size_angle(shot_size, camera_angle)
+    body_parts = [f"[Shot 1] {framing[:1].upper() + framing[1:]}."]
     if visual_en:
         body_parts.append(_sentence(visual_en))
     if subject_labels:
@@ -365,19 +434,59 @@ def _build_ref2va_prompt(
         body_parts.append(f"The shot features {', '.join(featured)}.")
     if scene_label:
         body_parts.append(f"Setting: {scene_label}.")
+        if scene_desc:
+            body_parts.append(f"The environment is {scene_desc}.")
     body_parts.append(_motion_sentence(camera_motion))
-    for ri, r in enumerate(refs, 1):
-        desc = _compact(r.get("description_en") or r.get("summary") or "", 90).rstrip(".")
-        if desc:
-            body_parts.append(f"<Picture {ri}> shows {desc}.")
-        body_parts.append(f"Keep the appearance, styling and visual details of <Picture {ri}> consistent throughout the shot.")
-    detailed = " ".join(style_sentences) + " " + " ".join(p for p in body_parts if p)
+    # Reference provenance: tie each picture to the subjects / scene it defines instead of repeating captions.
+    mapping: list[str] = []
+    for ri in range(1, n_refs + 1):
+        labels = [lbl for lbl in subject_labels if ri in pics_by_label.get(lbl, [])]
+        if scene_ref == ri and scene_label:
+            labels.append(scene_label)
+        if labels:
+            mapping.append(f"<Picture {ri}> defines {', '.join(labels)}")
+    if mapping:
+        body_parts.append("Reference mapping: " + "; ".join(mapping) + ".")
+    body_parts.append(
+        "Keep the appearance, materials, colors and styling of these subjects and the setting consistent with the reference images throughout the shot."
+    )
+    # Official guide: normal length for reference-generation tasks is 350-500 English words. When the shot
+    # description is short, add concise, meaningful staging / motion / resolution direction (never raw captions).
+    parts = [*style_sentences, *body_parts]
+    word_count = sum(len(p.split()) for p in parts)
+
+    def _add_if_short(sentence: str) -> None:
+        nonlocal word_count
+        if 350 <= word_count <= 500:
+            return
+        if word_count < 350 and word_count + len(sentence.split()) <= 500:
+            parts.append(sentence)
+            word_count += len(sentence.split())
+
+    labelled = (cast_labels or subject_labels)[:3] + ([scene_label] if scene_label else [])
+    if labelled:
+        _add_if_short(
+            f"The composition keeps {', '.join(labelled)} clearly readable, with natural depth layering between "
+            "foreground, midground and background and a consistent lighting direction across the frame."
+        )
+    _add_if_short(
+        "Motion stays physically grounded and continuous, with natural weight, smooth secondary motion and "
+        "believable material behavior for hair, fur, cloth and props."
+    )
+    if subject_labels or scene_label:
+        _add_if_short(
+            "The short action resolves clearly within the frame while preserving the established framing, "
+            "color palette and atmosphere."
+        )
+        _add_if_short(
+            "Camera framing stays steady and intentional, supporting the action without abrupt reframing or unmotivated cuts."
+        )
+    detailed = " ".join(p for p in parts if p)
 
     lines = ["subject_definitions:", *subject_lines, "", "summary:", summary_text, "", "retention_analysis:", *retention,
              "", "detailed_description:", detailed, "", "overall_soundscape: " + _soundscape_text(scene_en),
              "", "non_diegetic_music: N/A"]
     return "\n".join(lines)
-
 
 def build_h3_prompt(
     *,

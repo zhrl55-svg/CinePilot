@@ -21,6 +21,21 @@ _ROLE_HINTS = {
     "reference": "reference image for the character, object, scene or visual style",
 }
 
+_STUDIO_SCENE_RE = re.compile(
+    r"(studio|backdrop|seamless|solid black background|plain beige|isolated studio|product photo|"
+    r"figurine rests|cyclorama|plain background|uniform matte background|studio void|mockup|display base)",
+    re.I,
+)
+
+
+def looks_like_studio_scene(text: str | None) -> bool:
+    """True for product / character-sheet photo backdrops (studio void, seamless paper, etc.).
+
+    Such descriptions come from figurine or reference-sheet photos and must not leak into the scene setting.
+    """
+    return bool(text and _STUDIO_SCENE_RE.search(text))
+
+
 VISION_SYSTEM = """You are a film cinematographer and visual analyst. Describe the provided reference image precisely in English for use in AI video-generation prompts.
 Return ONE strict JSON object with exactly these keys:
 {
@@ -171,21 +186,28 @@ def vision_is_fresh(ref: Any) -> bool:
 
 
 def vision_description_en(v: dict | None) -> str:
-    """Prompt-friendly English paragraph built from a stored vision description (CJK-free)."""
+    """Prompt-friendly English paragraph built from a stored vision description (CJK-free).
+
+    Studio / seamless photo backdrops of character-sheet images are omitted so product-photo backgrounds
+    never leak into scene or action descriptions.
+    """
     if not isinstance(v, dict):
         return ""
     parts: list[str] = []
+    scene_raw = v.get("scene") or ""
+    lighting_raw = v.get("lighting") or ""
+    studio = looks_like_studio_scene(_clean_str(scene_raw, 500)) or looks_like_studio_scene(_clean_str(lighting_raw, 400))
     summary = _clean_str(v.get("summary") or "", 600)
-    if summary:
+    if summary and not (studio and looks_like_studio_scene(summary)):
         parts.append(summary.rstrip(".") + ".")
     subs = [_clean_str(s, 400) for s in (v.get("subjects") or []) if _clean_str(s, 400)]
     if subs:
         parts.append("Visible subjects: " + "; ".join(subs[:4]).rstrip(".") + ".")
-    scene = _clean_str(v.get("scene") or "", 500)
-    if scene:
+    scene = _clean_str(scene_raw, 500)
+    if scene and not looks_like_studio_scene(scene):
         parts.append("Setting: " + scene.rstrip(".") + ".")
-    lighting = _clean_str(v.get("lighting") or "", 400)
-    if lighting:
+    lighting = _clean_str(lighting_raw, 400)
+    if lighting and not studio and not looks_like_studio_scene(lighting):
         parts.append("Lighting: " + lighting.rstrip(".") + ".")
     camera = _clean_str(v.get("camera") or "", 300)
     if camera:
@@ -358,8 +380,19 @@ def apply_vision_to_cards(db: Any, shot: Any, *, refs: list | None = None) -> bo
             s = _clean_str(s, 400)
             if s and s not in subjects:
                 subjects.append(s)
-    scene_text = next((_clean_str(v.get("scene"), 500) for v in visions if _clean_str(v.get("scene"), 500)), "")
-    lighting_text = next((_clean_str(v.get("lighting"), 400) for v in visions if _clean_str(v.get("lighting"), 400)), "")
+
+    def _pick(key: str, limit: int) -> str:
+        for v in visions:
+            # Skip whole entries whose background is a studio / seamless photo backdrop (character sheets, figurines)
+            if looks_like_studio_scene(_clean_str(v.get("scene"), 500)):
+                continue
+            txt = _clean_str(v.get(key), limit)
+            if txt and not looks_like_studio_scene(txt):
+                return txt
+        return ""
+
+    scene_text = _pick("scene", 500)
+    lighting_text = _pick("lighting", 400)
     summary = next((_clean_str(v.get("summary"), 600) for v in visions if _clean_str(v.get("summary"), 600)), "")
 
     changed = False
@@ -379,7 +412,8 @@ def apply_vision_to_cards(db: Any, shot: Any, *, refs: list | None = None) -> bo
             changed = True
     scene = shot.scene
     if scene is not None:
-        nxt, ch = _auto_en_sync(scene.environment, scene_text or summary)
+        env_fallback = summary if summary and not looks_like_studio_scene(summary) else ""
+        nxt, ch = _auto_en_sync(scene.environment, scene_text or env_fallback)
         if ch:
             scene.environment = nxt or {}
             db.add(scene)
@@ -418,10 +452,14 @@ def vision_entries_for_refs(db: Any, shot: Any) -> list[dict]:
         desc = vision_description_en(v)
         if not desc:
             continue
+        summary = _clean_str(v.get("summary"), 600)
+        subs_clean = [_clean_str(s, 400) for s in (v.get("subjects") or []) if _clean_str(s, 400)]
+        if looks_like_studio_scene(summary):
+            summary = "; ".join(subs_clean[:2])
         out.append({
             "id": r.id, "role": r.role, "name": r.original_name,
-            "summary": _clean_str(v.get("summary"), 600),
-            "subjects": [_clean_str(s, 400) for s in (v.get("subjects") or []) if _clean_str(s, 400)],
+            "summary": summary,
+            "subjects": subs_clean,
             "scene": _clean_str(v.get("scene"), 500), "lighting": _clean_str(v.get("lighting"), 400),
             "camera": _clean_str(v.get("camera"), 300), "action": _clean_str(v.get("action"), 400),
             "style": _clean_str(v.get("style"), 300),

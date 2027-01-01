@@ -457,7 +457,8 @@ def clean_h3_template_text(text: str) -> str:
         "", body, flags=re.I,
     )
     for marker in (" The shot begins", " The shot opens", " The action develops", " The shot evolves",
-                   " The shot features", " The main subject", " The subjects", " Setting:", " The camera "):
+                   " The shot features", " The main subject", " The subjects", " Setting:",
+                   " Keep character appearance consistent", " The camera "):
         j = body.find(marker)
         if j > 0:
             body = body[:j]
@@ -466,7 +467,19 @@ def clean_h3_template_text(text: str) -> str:
         lambda m: {"Subject": "the subject", "Scene": "the scene", "Picture": "the reference image"}[m.group(1)],
         body,
     )
-    return re.sub(r"\s+", " ", body).strip()[:800]
+    return re.sub(r"\s+", " ", body).strip()[:2400]
+
+
+def _strip_adapter_tail(notes: str) -> str:
+    """Drop trailing adapter boilerplate lines ("Keep character appearance consistent: ...", "Setting: ...")
+    that were saved into director_notes by older prompt saves, keeping the actual visual description."""
+    lines = notes.splitlines()
+    if len(lines) <= 1:
+        return notes
+    kept = [ln for ln in lines if not ln.strip().startswith(("Keep character appearance consistent:", "Setting:"))]
+    if len(kept) == len(lines):
+        return notes
+    return "\n".join(kept).strip()
 
 
 def english_visual_of(shot: Shot) -> str:
@@ -482,6 +495,7 @@ def english_visual_of(shot: Shot) -> str:
     if any(h in notes for h in _H3_TEMPLATE_HEADERS):
         cleaned = clean_h3_template_text(notes)
         return cleaned if len(cleaned) >= 20 and len(cleaned.split()) >= 4 else ""
+    notes = _strip_adapter_tail(notes)
     # Short English remarks stay director notes; full planner prompts are 40+ chars and 8+ words.
     if len(notes) >= 40 and len(notes.split()) >= 8 and any(ch.isalpha() and ch.isascii() for ch in notes[:30]):
         return notes
@@ -490,7 +504,7 @@ def english_visual_of(shot: Shot) -> str:
 
 def _vision_context(db: Session, shot: Shot) -> dict[str, Any]:
     """Vision descriptions of the shot's reference / first-frame / last-frame images (analyzed via LLM)."""
-    from app.services.image_vision import vision_entries_for_refs
+    from app.services.image_vision import looks_like_studio_scene, vision_entries_for_refs
 
     entries = vision_entries_for_refs(db, shot)
     ff = next((e for e in entries if e["role"] == "first_frame"), None)
@@ -501,8 +515,11 @@ def _vision_context(db: Session, shot: Shot) -> dict[str, Any]:
         for s in e.get("subjects") or []:
             if s and s not in subjects:
                 subjects.append(s)
+    # Scene/lighting from image descriptions, ignoring studio / seamless photo backdrops of character-sheet refs.
     scene_parts: list[str] = []
     for e in ordered:
+        if looks_like_studio_scene(e.get("scene")) or looks_like_studio_scene(e.get("lighting")):
+            continue
         for k in ("scene", "lighting"):
             bit = (e.get(k) or "").strip().rstrip(".")
             if bit and not any(bit.lower() in b.lower() or b.lower() in bit.lower() for b in scene_parts):
@@ -561,16 +578,15 @@ def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
     scene_en = ", ".join(_english_values(scene.environment or {}, scene.lighting or {})) if scene else ""
 
     vctx = _vision_context(db, shot)
-    # When reference / keyframe images were analyzed, characters and scene in the prompt follow the images:
-    # image-derived subject descriptions fill missing card English and enrich what the cards already say.
-    for s in vctx["vision_subjects_en"]:
-        if not any(texts_overlap(s, c) for c in characters_en):
-            characters_en.append(s)
+    # Card English is canonical for characters. Image-derived subjects only stand in as characters when the shot
+    # has no English character cards at all; object / scene subjects are handled per reference by the templates.
+    if not characters_en and vctx["vision_subjects_en"]:
+        characters_en = list(vctx["vision_subjects_en"][:3])
     scene_parts = [scene_en] if scene_en else []
     for bit in vctx["vision_scene_parts"]:
         if not any(texts_overlap(bit, p) for p in scene_parts):
             scene_parts.append(bit)
-    scene_en_out = ", ".join(p for p in scene_parts if p)
+    scene_en_out = ". ".join(p.rstrip(".") for p in scene_parts if p)
 
     return {
         "visual_en": english_visual_of(shot), "characters_en": characters_en, "scene_en": scene_en_out,

@@ -376,6 +376,146 @@ def test_h3_official_templates_all_variants():
     assert len([ln for ln in defs_order if ln.startswith("<Subject ")]) == 2  # no duplicated subject definitions
 
 
+def test_ref2va_official_structure_with_studio_refs_and_scene_ref():
+    """Shot 1 of the real project: 2 character figurine refs + 1 cave ref; scene card in the scene."""
+    from app.services.h3_prompt import build_h3_prompt
+
+    boy_desc = (
+        "A cute plush-style cave boy figurine sits on a dark base against a solid black background. "
+        "Visible subjects: Cream fuzzy plush cave boy with messy dark brown wool hair, white bone hairpin, black bead eyes, "
+        "green eyes, tiny smile, and jagged tan hide wrap with dark spots tied by rope; Chunky reddish-brown textured wooden "
+        "club held upright by the blended cream right arm. "
+        "Setting: Isolated studio void with a completely solid black background; the figurine rests on a flat matte dark "
+        "charcoal-gray oval base centered in the frame. Lighting: Soft, even front studio lighting with gentle warm highlights. "
+        "Visual style: 3D digital render of a stylized chibi plush toy."
+    )
+    wolf_desc = (
+        "A needle-felted gray-and-cream fox-like cub sits facing the camera on a plain beige surface. "
+        "Visible subjects: Small needle-felted gray fox-like cub figurine with fuzzy wool fur, pink-lined ears, black bead eyes. "
+        "Setting: Plain seamless warm beige studio backdrop and floor. Lighting: Soft even studio lighting. "
+        "Visual style: 3D digital render of a stylized chibi plush toy."
+    )
+    cave_desc = (
+        "An empty natural stone cave at night with a small campfire in a ring of stones and dry straw beside it; "
+        "rain falls outside the cave opening. Visible subjects: A small campfire with orange-yellow flames; "
+        "A loose mound of dry golden-yellow straw beside the fire. "
+        "Setting: Inside a natural cave of large smooth rounded stone walls with an overhanging ceiling; through the right "
+        "opening dark foliage, wet rocks and heavy rain are visible. Lighting: night, dim warm orange firelight and cool blue moonlight."
+    )
+    refs = [
+        {"role": "reference", "summary": "A plush cave boy figurine on a black studio background.",
+         "subjects": ["Cream fuzzy plush cave boy with messy dark brown wool hair and white bone hairpin",
+                      "Chunky reddish-brown textured wooden club held upright by the blended cream right arm"],
+         "scene": "Isolated studio void with a completely solid black background",
+         "lighting": "Soft, even front studio lighting with gentle warm highlights",
+         "style": "3D digital render of a stylized chibi plush toy", "description_en": boy_desc},
+        {"role": "reference", "summary": "A needle-felted gray wolf cub on a plain beige studio surface.",
+         "subjects": ["Small needle-felted gray fox-like cub figurine with fuzzy wool fur and pink-lined ears"],
+         "scene": "Plain seamless warm beige studio backdrop and floor",
+         "lighting": "Soft even studio lighting", "style": "3D digital render of a stylized chibi plush toy",
+         "description_en": wolf_desc},
+        {"role": "reference", "summary": "An empty natural stone cave at night with a campfire and dry straw.",
+         "subjects": ["A small campfire with orange-yellow flames", "A loose mound of dry golden-yellow straw beside the fire"],
+         "scene": "Inside a natural cave of large smooth rounded stone walls with an overhanging ceiling",
+         "lighting": "night, dim warm orange firelight and cool blue moonlight",
+         "description_en": cave_desc},
+    ]
+    visual = (
+        "Medium eye-level shot with a slow dolly-in inside a natural stone cave at night. A small young cave boy with messy "
+        "dark brown hair tied with a white bone hairpin sits cross-legged by a low fire, both hands rubbing his belly. His hands "
+        "suddenly freeze, shoulders stiffen, palms clamp over his stomach, head swivels left and right, eyebrows raised in alarm; "
+        "one finger pokes his belly, brows knit, then both arms hug his knees and his forehead drops onto them. In the right rear, "
+        "a knee-high wolf pup with soft grey fur lifts its head, shakes its ears, licks its lips and rests its chin on its forepaws. "
+        "Warm orange firelight flickers on rough rock walls, rain falls in strands behind."
+    )
+    scene = (
+        "natural stone cave interior, rain falling in strands at the cave mouth in the right rear, a low fire in a ring of stones, "
+        "a dry hay pile on the right, rough rock walls, night, dim warm orange firelight flickering on rock walls, cool blue rainy "
+        "moonlight leaking from the cave mouth"
+    )
+    text = build_h3_prompt(
+        visual_en=visual,
+        characters_en=[
+            "a knee-high wolf pup, soft grey fur, cream muzzle and belly, pink inner ears, round black dot eyes",
+            "a small young cave boy, messy dark brown hair tied with a white bone hairpin, rough brown animal-hide tunic",
+        ],
+        scene_en=scene, shot_size="medium", camera_angle="eye_level", camera_motion="dolly_in",
+        mode="ref2va", refs_vision=refs,
+    )
+    order = ["subject_definitions:", "summary:", "retention_analysis:", "detailed_description:", "overall_soundscape:", "non_diegetic_music: N/A"]
+    positions = [text.index(name) for name in order]
+    assert positions == sorted(positions), text
+    assert "[reference generation]" in text
+    assert not CJK.search(text)
+    defs = text.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
+    assert sum(1 for line in defs if " is the character shown in " in line) == 2
+    assert any(line.startswith("<Subject 1> is the character shown in <Picture 2>:") and "wolf pup" in line for line in defs)
+    assert any(line.startswith("<Subject 2> is the character shown in <Picture 1>:") and "cave boy" in line for line in defs)
+    assert any(line.startswith("<Subject 3> is the visible content shown in <Picture 1>:") and "wooden club" in line for line in defs)
+    assert any(line.startswith("<Scene 1> is the setting shown in <Picture 3>:") for line in defs)
+    # Campfire / straw belong to the scene reference, not to character definitions
+    assert not any("campfire" in line.lower() and line.startswith("<Subject") for line in defs)
+    assert "studio" not in text.lower() and "black background" not in text.lower() and "backdrop" not in text.lower()
+    retention = text.split("retention_analysis:\n", 1)[1].split("\n\ndetailed_description:", 1)[0]
+    content_line = next(line for line in retention.splitlines() if line.startswith("<Subject 3>"))
+    assert "shape, color, material" in content_line and "face, identity, hair" not in content_line
+    detailed = text.split("detailed_description:\n", 1)[1].split("\n\noverall_soundscape:", 1)[0]
+    style_before = detailed.split("[Shot 1]", 1)[0].strip()
+    assert 1 <= len([s for s in re.split(r"(?<=[.!?])\s+", style_before) if s]) <= 2
+    assert 350 <= len(detailed.split()) <= 500
+    assert "Visible subjects:" not in text and "<Picture 1> shows" not in text  # raw vision captions are not dumped
+    assert "<Subject 1>" in detailed and "<Subject 2>" in detailed and "<Scene 1>" in detailed
+    assert "The camera pushes in with small amplitude at slow speed toward the subject." in detailed
+    soundscape = text.split("overall_soundscape: ", 1)[1].split("\n", 1)[0]
+    assert "rain" in soundscape.lower() and "fire" in soundscape.lower()
+    assert text.rstrip().endswith("non_diegetic_music: N/A")
+
+
+def test_studio_backdrop_reference_does_not_fill_scene_card(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Character, Scene
+    from app.services import image_vision
+
+    studio_reply = json.dumps({
+        "summary": "A plush cave boy figurine sits against a solid black background.",
+        "subjects": ["a small plush cave boy figurine with messy brown wool hair and a tan hide wrap"],
+        "scene": "Isolated studio void with a completely solid black background",
+        "lighting": "Soft, even front studio lighting with gentle warm highlights",
+        "camera": "front view", "action": "standing", "style": "3D digital render of a stylized chibi plush toy",
+        "text_in_image": "",
+    }, ensure_ascii=False)
+    fake = FakeVisionProvider([studio_reply])
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    pid, shot = _make_shot(client)
+    cid, sid = _attach_blank_cards(pid, shot["id"])
+    _upload(client, shot["id"], "boy.png", "reference")
+    r = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={}).json()
+    assert r["analyzed"] == 1
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "plush cave boy" in (c.appearance or {}).get("en", "")
+        # Studio backdrop / studio lighting from a character-sheet photo must not fill the scene card
+        assert "en" not in (s.environment or {}) and "en" not in (s.lighting or {})
+    prompt = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert "studio" not in prompt.lower() and "black background" not in prompt.lower()
+
+
+def test_legacy_adapter_lines_are_stripped_from_saved_notes():
+    from types import SimpleNamespace
+
+    from app.services.model_registry import english_visual_of
+
+    notes = (
+        "Medium shot of a boy spinning in the rain, his coat flaring as he turns.\n"
+        "Keep character appearance consistent: a young boy in a red coat.\n"
+        "Setting: a rainy neon street at night."
+    )
+    visual = english_visual_of(SimpleNamespace(director_notes=notes))
+    assert visual == "Medium shot of a boy spinning in the rain, his coat flaring as he turns."
+    assert "Keep character" not in visual and "Setting:" not in visual
+
+
 def test_saved_h3_template_in_director_notes_is_not_nested():
     from types import SimpleNamespace
 
