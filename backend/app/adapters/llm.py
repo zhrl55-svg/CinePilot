@@ -211,6 +211,18 @@ class OpenAICompatibleProvider:
         }
         return self._chat(payload, timeout_s)
 
+    def complete_text(self, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None, temperature: float = 0.2) -> str:
+        """Plain-text completion without forcing JSON response_format (translations, prompt rewriting)."""
+        payload: dict = {
+            "model": self.model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        return self._chat(payload, timeout_s)
+
     def complete_vision(self, system_prompt: str, user_text: str, image_data_url: str, *, timeout_s: float | None = None) -> str:
         """Multimodal call: one text instruction + one image (base64 data URI) to an OpenAI-compatible gateway."""
         payload: dict = {

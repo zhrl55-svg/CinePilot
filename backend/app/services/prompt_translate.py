@@ -1,9 +1,43 @@
-"""Chinese -> English video prompt translation (LLM-first with deterministic local fallback)."""
+"""Chinese <-> English video prompt translation (LLM-first with deterministic local fallback)."""
 from __future__ import annotations
 
+import json
 import re
 
 from app.adapters.llm import LLMError, get_effective_llm_settings, get_llm_provider
+
+
+def _complete_text(provider, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None) -> str:
+    """Prefer plain-text completion (no JSON response_format) so translations are not wrapped in JSON."""
+    fn = getattr(provider, "complete_text", None)
+    if callable(fn):
+        return fn(system_prompt, user_prompt, timeout_s=timeout_s)
+    return provider.complete(system_prompt, user_prompt, timeout_s=timeout_s)
+
+
+def _unwrap_translation_text(raw: str) -> str:
+    """Strip code fences / quotes and unwrap JSON-wrapped replies such as {"content": "..."}."""
+    out = (raw or "").strip()
+    out = re.sub(r"^```(?:json|text)?\s*", "", out, flags=re.I)
+    out = re.sub(r"\s*```$", "", out).strip()
+    if out.startswith("{") and out.endswith("}"):
+        try:
+            obj = json.loads(out)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            for key in ("content", "translation", "text", "result", "chinese", "english", "output", "prompt"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    out = val.strip()
+                    break
+            else:
+                strings = [v for v in obj.values() if isinstance(v, str) and v.strip()]
+                if len(strings) == 1:
+                    out = strings[0].strip()
+    out = out.strip().strip("`").strip()
+    out = re.sub(r"^(?:prompt|translation|english|chinese|英文|中文|译文|翻译)\s*[:：]\s*", "", out, flags=re.I).strip()
+    return out.strip('"').strip()
 
 TRANSLATE_SYSTEM = (
     "你是电影文生视频提示词导演与翻译师。把用户给出的中文画面/镜头提示词改写成生动、具体的英文文生视频视觉提示。"
@@ -11,7 +45,7 @@ TRANSLATE_SYSTEM = (
     "2) 保留原文中的主体、服装、场景、光线、颜色与景别信息；"
     "3) 强化动作与微表情：具体描写身体部位（手、臂、肩、头、重心）的连续动作轨迹与发力细节，以及眼神方向、眉毛、眼睑、嘴角与面部肌肉的微表情变化，不要只写 stand/look 这类笼统词；"
     "4) 明确机位角度与运镜方式（如 low-angle shot / over-the-shoulder view，以及 slow push-in / smooth tracking shot / gentle arc orbit / handheld breathing / pan / pull-back 等具体镜头运动），若原文未指定则挑一种与情绪匹配的具体运镜写出；"
-    "5) 严禁写入对话台词文字或字幕文字；6) 控制在 60~120 个英文单词。"
+    "5) 严禁写入对话台词文字或字幕文字；6) 控制在 60~120 个英文单词；7) 直接输出纯文本英文提示词，不要输出 JSON、键值结构或任何包装格式。"
 )
 
 _WORDS: list[tuple[str, str]] = [
@@ -63,10 +97,8 @@ def translate_to_english(text: str) -> dict:
     if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
         try:
             provider = get_llm_provider("openai_compatible")
-            raw = provider.complete(TRANSLATE_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
-            # Strip stray markdown fences or quotes
-            out = raw.strip().strip("`").strip()
-            out = re.sub(r"^prompt\s*[:：]\s*", "", out, flags=re.I).strip().strip('"').strip()
+            raw = _complete_text(provider, TRANSLATE_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            out = _unwrap_translation_text(raw)
             # Reject if model echoed mostly Chinese
             cn_chars = sum(1 for c in out if "一" <= c <= "龥")
             if out and cn_chars < 10:
@@ -81,8 +113,9 @@ TRANSLATE_TO_CN_SYSTEM = (
     "你是电影镜头提示词翻译师。把用户给出的英文视频生成提示词准确、通顺地翻译成中文。"
     "要求：1) 只输出中文译文本身，不要任何解释、标题或 Markdown；"
     "2) 如果原文是带 subject_definitions / summary / detailed_description / overall_soundscape 等分段结构的英文，"
-    "请按原文的段落结构逐段翻译（保留 subject_definitions:、summary:、detailed_description: 等英文字段名以便对照，正文用中文）；"
-    "3) 忠实保留主体外貌服装、环境、光线、动作、镜头景别与运镜等细节，不要自己增删画面内容。"
+    "请按原文的段落结构逐段翻译（保留 subject_definitions:、summary:、detailed_description: 等英文字段名，以及 <Subject N>、<Picture N>、<Scene N>、[Shot N] 等英文标签原样不翻译，正文用中文）；"
+    "3) 忠实保留主体外貌服装、环境、光线、动作、镜头景别与运镜等细节，不要自己增删画面内容；"
+    "4) 直接输出纯文本中文译文，不要输出 JSON、键值结构或任何包装格式。"
 )
 
 
@@ -98,8 +131,8 @@ def translate_to_chinese(text: str) -> dict:
     if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
         try:
             provider = get_llm_provider("openai_compatible")
-            raw = provider.complete(TRANSLATE_TO_CN_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
-            out = raw.strip().strip("`").strip().strip('"').strip()
+            raw = _complete_text(provider, TRANSLATE_TO_CN_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            out = _unwrap_translation_text(raw)
             if out:
                 return {"chinese": out, "used_llm": True}
         except Exception:  # noqa: BLE001
