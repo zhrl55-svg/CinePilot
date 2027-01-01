@@ -23,7 +23,7 @@ export function LocalEnginesSettingsPanel({ api, onNotice, onError }: { api: Api
 
   const pick = async (engine: 'comfyui' | 'comfyui_workflows' | 'tela') => {
     try {
-      const result = await api<{ path: string; cancelled: boolean }>('/settings/local-engines/pick-directory', { method: 'POST', body: JSON.stringify({ engine }) });
+      const result = await api<{ path: string; cancelled: boolean }>(`/settings/local-engines/pick-directory?engine=${engine}`, { method: 'POST' });
       if (result.path) set(engine === 'comfyui' ? 'comfyui_install_dir' : engine === 'tela' ? 'tela_install_dir' : 'comfyui_workflows_dir', result.path);
     } catch (e) { onError(e); }
   };
