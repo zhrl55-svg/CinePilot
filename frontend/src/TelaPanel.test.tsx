@@ -27,7 +27,7 @@ const PROJECT: Project = { id: 'p1', name: '测试项目', project_type: 'music_
 const SHOT: Shot = {
   id: 's1', project_id: 'p1', scene_id: null, character_ids: [], order_index: 0, start_ms: 0, duration_ms: 3000,
   shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'slow push in',
-  action: '女主站在雨后的霓虹街头抬头望天', narrative_purpose: '', director_notes: '', version: 1,
+  action: '女主站在雨后的霓虹街头抬头望天', narrative_purpose: '', director_notes: '', review_status: 'pending', review_note: '', version: 1,
 };
 
 describe('TelaPanel', () => {

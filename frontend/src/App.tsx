@@ -10,6 +10,7 @@ import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
 import { translateWithBrowser } from './browserTranslate';
+import { LicensePanel } from './LicensePanel';
 
 function assetNoticeText(a?: AssetSummary): string {
   if (!a) return '';
@@ -28,6 +29,7 @@ const PAGES: { key: Page; label: string; icon: string }[] = [
   { key: 'comfyui', label: '本地 ComfyUI', icon: '🎬' },
   { key: 'tela', label: '本地 tela H3', icon: '🎞️' },
   { key: 'export', label: '导出中心', icon: '⇩' },
+  { key: 'license', label: '授权与支持', icon: '🔐' },
 ];
 type ThemeMode = 'dark' | 'light' | 'midnight' | 'sand';
 const THEME_MODES: ThemeMode[] = ['dark', 'light', 'midnight', 'sand'];
@@ -828,6 +830,8 @@ export function App({
         <input type="file" accept=".json,application/json" disabled={busy} onChange={e => { const f = e.target.files?.[0]; if (f) void importJson(f); }} />
       </section>
       </>}
+
+      {page === 'license' && <LicensePanel api={api} onNotice={setNotice} confirmFn={confirmFn} />}
 
       {showFeedback && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }} role="dialog" aria-modal="true" aria-label="提交试用反馈">
         <div className="panel" style={{ width: 'min(520px, 92vw)', maxHeight: '90vh', overflow: 'auto' }}>

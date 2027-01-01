@@ -187,3 +187,9 @@
 
 ## 10. AI 编剧 / 作词接口
 - `POST /script/assist`（`{mode: "generate"|"optimize", content_type: "lyrics"|"script"|"advertisement"|"custom", idea?, existing_text?, instruction?}`）：调用当前配置的大模型生成故事/歌词（按场次与对话组织或带 `[主歌]/[副歌]` 段落标签）或按指令润色现有文本。返回 `{ok, title, text, summary, used_llm, note}`。未配置外部大模型（mock 模式）时返回明确标注的离线模板骨架，且不改动 `existing_text`；大模型调用失败时返回 `ok: false` 且不返回伪造文本。
+
+## 11. 本地许可证（`/api/v1/license`）
+- `GET /license`：返回状态、设备指纹、公钥配置状态、可选支持邮箱和本机许可证元数据；不返回签名私钥或原始系统机器标识。
+- `POST /license/activate`（`{token}`）：验证 `CPL1` Ed25519 离线签名、产品、设备指纹、生效/到期时间后原子写入本机 `LICENSE_DATA_DIR/license.token`。
+- `DELETE /license`：移除此设备的许可证，不修改项目数据库、媒体或备份。
+- 许可证签发及人工退款、续期、迁移工单流程见 `docs/LOCAL_LICENSE_SUPPORT.md`。本应用不接收支付信息或自动向外发送工单。

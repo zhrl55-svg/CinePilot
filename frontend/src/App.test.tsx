@@ -13,7 +13,7 @@ function makeShot(overrides: Partial<Shot> = {}): Shot {
   return {
     id: 's1', project_id: 'p1', scene_id: null, character_ids: [], order_index: 0, start_ms: 0, duration_ms: 5000,
     shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'static', action: '镜头一', narrative_purpose: '',
-    director_notes: '', version: 1, ...overrides,
+    director_notes: '', review_status: 'pending', review_note: '', version: 1, ...overrides,
   };
 }
 

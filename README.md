@@ -263,6 +263,7 @@ cd backend
 - [数据库设计](docs/DATABASE.md)
 - [JSON Schema 说明](docs/SCHEMA.md)
 - [开发计划](docs/DEVELOPMENT_PLAN.md)
+- [本地授权与人工支持流程](docs/LOCAL_LICENSE_SUPPORT.md)
 
 ## 🚧 路线图与已知边界
 

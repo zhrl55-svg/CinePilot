@@ -11,6 +11,7 @@ from app.api.comfy_routes import router as comfy_router
 from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
 from app.api.llm_routes import router as llm_router
+from app.api.license_routes import router as license_router
 from app.api.mv_routes import router as mv_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
@@ -52,6 +53,7 @@ app.include_router(comfy_router)
 app.include_router(tela_router)
 app.include_router(mv_router)
 app.include_router(llm_router)
+app.include_router(license_router)
 app.include_router(shot_ref_router)
 
 # A built frontend can be served by the local API process for a single-origin

@@ -8,7 +8,7 @@ import type { Shot, ShotReferenceImage } from './types';
 
 const SHOT: Shot = {
   id: 's1', project_id: 'p1', scene_id: null, character_ids: [], order_index: 0, start_ms: 0, duration_ms: 4000,
-  shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'dolly_in', action: '测试镜头', narrative_purpose: '', director_notes: '', version: 1,
+  shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'dolly_in', action: '测试镜头', narrative_purpose: '', director_notes: '', review_status: 'pending', review_note: '', version: 1,
 };
 
 function makeItem(id: string, name: string, role: ShotReferenceImage['role'], order: number): ShotReferenceImage {

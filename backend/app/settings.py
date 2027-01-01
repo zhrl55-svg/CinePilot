@@ -7,6 +7,11 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./cinepilot.db"
     cors_origins: str = "http://localhost:5173"
 
+    # Offline commercial license verification. Private signing keys are never shipped with CinePilot.
+    license_public_key: str = ""
+    license_data_dir: str = "data/license"
+    support_email: str = ""
+
     # Local-first security defaults: single-user local mode keeps auth off and allows normal editing.
     auth_enabled: bool = False
     api_auth_token: str = ""
