@@ -145,6 +145,9 @@ h3, p, li, div, span { line-height: 1.5; }
 .grid { display: grid; gap: 16px; }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .field { display: flex; flex-direction: column; gap: 8px; color: var(--text-soft); font-size: calc(13px * var(--font-scale)); margin: 14px 0; }
+.field.fieldInline { flex-direction: row; align-items: center; gap: 10px; margin: 9px 0; white-space: nowrap; }
+.field.fieldInline > input, .field.fieldInline > select { flex: 1 1 0; min-width: 0; width: auto; }
+.field.fieldInline .hint { white-space: normal; }
 
 input:not([type=checkbox]), textarea, select {
   width: 100%; background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text-input);
