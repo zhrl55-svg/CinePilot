@@ -339,7 +339,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
                   {it.vision_summary}
                 </div>
               )}
-              <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4, height: 28, fontSize: 12 }}>
+              <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })}
+                style={{ width: '100%', marginTop: 4, height: 'auto', minHeight: 26, padding: '2px 6px', fontSize: 'calc(12px * var(--font-scale))', lineHeight: 1.4 }}>
                 {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
               <div className="row" style={{ marginTop: 4, gap: 4, flexWrap: 'nowrap', justifyContent: 'space-between' }}>
@@ -407,7 +408,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, margin: 0, fontSize: 'calc(16px * var(--font-scale))', fontWeight: 600 }}>
             <span>新图片作为</span>
             <select value={uploadRole} onChange={e => setUploadRole(e.target.value as RefRole)} aria-label="新参考图角色" disabled={off}
-              style={{ width: 'auto', minWidth: 104, height: 42, margin: 0 }}>
+              style={{ width: 'auto', minWidth: 104, height: 'auto', minHeight: 36, margin: 0, padding: '4px 8px', fontSize: 'calc(14px * var(--font-scale))', lineHeight: 1.4 }}>
               {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
