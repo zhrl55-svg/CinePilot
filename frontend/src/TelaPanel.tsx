@@ -116,7 +116,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [promptText, setPromptText] = useState('');
   const [promptDirty, setPromptDirty] = useState(false);
   const [useTemplate, setUseTemplate] = useState(true);
-  const [refsText, setRefsText] = useState('');
   const [overrideSize, setOverrideSize] = useState(() => { try { return localStorage.getItem('cinepilot_tela_size') || ''; } catch { return ''; } });
   const [customSizeMode, setCustomSizeMode] = useState(() => {
     try {
@@ -227,10 +226,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     // Only override when the user edited the text; otherwise the backend compiles the English H3 template
     // (English visual prompt + English character/scene card descriptions).
     if (promptText.trim()) o.prompt = promptText.trim();
-    if (mode === 'ref2va') {
-      const refs = refsText.split(/[\r\n,;]+/).map(s => s.trim()).filter(Boolean);
-      if (refs.length) o.refs = refs;
-    }
     if (overrideSize.trim()) o.size = overrideSize.trim();
     if (overrideFrames.trim()) o.frames = Number(overrideFrames);
     if (overrideSeed.trim()) o.seed = Number(overrideSeed);
@@ -330,12 +325,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           }}
         />
         {mode === 'fl2va' && <p className="hint" style={{ marginBottom: 8 }}>首尾帧图请在「分镜编辑器 → 镜头参考图」中把对应图片的角色设为「首帧」或「尾帧」，提交时会通过 tela 的 first_frame / last_frame 参数严格锁定画面第一帧与最后一帧。</p>}
-        {(mode === 'ref2va' || (mode === 'auto' && refsText.trim())) && <>
-          <div className="hint">默认使用「分镜编辑器 → 镜头参考图」里的参考图（最多取前 3 张）。在下面填写路径时会改用手动路径：</div>
-          <label className="field">手动参考图路径（可选覆盖；每行一张，png/jpg/jpeg/webp，最多 3 张；自动追加 :0.92mp 缩放）
-            <textarea value={refsText} onChange={e => { setRefsText(e.target.value); }} rows={2} placeholder="留空则自动使用分镜编辑器里挂的参考图；例如 D:/图片/主角参考.png" aria-label="参考图路径" />
-          </label>
-        </>}
 
         <div className="telaInlineGridTwo">
           <div className="telaInlineRow">

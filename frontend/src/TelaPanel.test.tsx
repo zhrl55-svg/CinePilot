@@ -89,7 +89,7 @@ describe('TelaPanel', () => {
     await screen.findByText(/tela_job-123_t2va\.mp4/);
   });
 
-  it('sends reference image paths in ref2va mode directly on submit', async () => {
+  it('uses storyboard reference images automatically in ref2va mode without a manual path input', async () => {
     const calls = mockFetch({
       'GET /tela/status': { online: true, ready: true, base_url: 'http://127.0.0.1:8765', source: 'external', version: '0.5.26', gpu: 'RTX 3060', vram_loaded: false, jobs_in_progress: 0, jobs_queued: 0, renders: 0, models: [], message: '在线', paths: { tela_exe: 'tela.exe', tela_exe_found: true, models_dir: 'D:/tela/models', models_dir_found: true, api_key_configured: true } },
       'GET /shots/s1/reference-images': { items: [] },
@@ -101,13 +101,15 @@ describe('TelaPanel', () => {
     render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
     await screen.findByLabelText('画面尺寸档位');
     await userEvent.selectOptions(screen.getByLabelText('生成模式'), 'ref2va');
-    fireEvent.change(screen.getByLabelText('参考图路径'), { target: { value: 'D:/pics/a.png\nD:/pics/b.png' } });
+    // Manual reference path input/hint was removed: the backend uses the shot's storyboard reference images (first 3)
+    expect(screen.queryByLabelText('参考图路径')).toBeNull();
+    expect(screen.queryByText(/手动参考图路径/)).toBeNull();
     await userEvent.click(screen.getByRole('button', { name: /提交到 tela 生成/ }));
     await waitFor(() => expect(calls.some(c => c.method === 'POST' && c.url === '/tela/jobs')).toBe(true));
     const post = calls.find(c => c.method === 'POST' && c.url === '/tela/jobs')!;
     const ov = (post.body as { overrides: Record<string, unknown> }).overrides;
     expect(ov.mode).toBe('ref2va');
-    expect(ov.refs).toEqual(['D:/pics/a.png', 'D:/pics/b.png']);
+    expect(ov.refs).toBeUndefined();
   });
 });
 
