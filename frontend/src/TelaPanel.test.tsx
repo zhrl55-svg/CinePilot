@@ -142,3 +142,26 @@ describe('TelaPanel size dropdown and compact prompt area', () => {
     expect(localStorage.getItem('cinepilot_tela_size')).toBe('832x1472');
   });
 });
+
+describe('TelaPanel reminder restore hint placement', () => {
+  it('renders the "不再提醒 / 恢复提醒" line right after the submit button', async () => {
+    localStorage.clear();
+    localStorage.setItem('cinepilot_tela_skip_gpu_confirm', '1');
+    mockFetch({
+      'GET /tela/status': { online: false, base_url: 'http://127.0.0.1:8765', message: '离线' },
+      'GET /tela/jobs': { items: [] },
+      'GET /gpu/status': { tela: { online: false }, comfyui: { online: false } },
+      'GET /shots/s1/reference-images': { items: [] },
+      'GET /shots/s1/compiled-prompt': { prompt: 'English prompt', plain_english: 'English prompt', cn: '中文', has_visual_en: true },
+      'POST /prompts/translate': { chinese: '中文', english: 'English prompt', used_llm: true },
+    });
+    render(<TelaPanel api={createApi()} project={PROJECT} shots={[SHOT]} confirmFn={() => true} onNotice={() => {}} />);
+    const submitBtn = await screen.findByRole('button', { name: /提交到 tela 生成/ });
+    const restore = await screen.findByRole('button', { name: '恢复提醒' });
+    expect(restore.parentElement?.textContent).toContain('已开启「提交本地视频不再提醒」');
+    expect(submitBtn.compareDocumentPosition(restore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(restore);
+    await waitFor(() => expect(screen.queryByRole('button', { name: '恢复提醒' })).toBeNull());
+    localStorage.clear();
+  });
+});

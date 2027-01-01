@@ -273,7 +273,6 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   return <div className="telaCompactPage">
     {gpuConfirm.modal}
     <GpuStatusBar api={api} onNotice={onNotice} />
-    {gpuConfirm.skipped && <div className="hint" style={{ marginBottom: 8 }}>已开启「提交本地视频不再提醒」<button type="button" style={{ marginLeft: 8 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></div>}
     <div className="panel telaStatusCompact" style={{ marginBottom: 10, padding: '8px 10px' }}>
       <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
         <input style={{ maxWidth: 240, flex: '0 1 240px', padding: '5px 10px' }} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://127.0.0.1:8765" aria-label="tela 服务地址" />
@@ -368,8 +367,11 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </div>
         </div>
 
-        <div className="row" style={{ marginTop: 8, marginBottom: 2 }}>
+        <div className="row" style={{ marginTop: 8, marginBottom: 2, flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
           <button className="primary" disabled={busy} onClick={() => void submit()}>{busy ? '提交中…' : '▶ 提交到 tela 生成（本地）'}</button>
+          {gpuConfirm.skipped && <span className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginBottom: 0 }}>
+            已开启「提交本地视频不再提醒」<button type="button" onClick={gpuConfirm.restoreReminders}>恢复提醒</button>
+          </span>}
           {status?.online === false && <span className="hint">服务离线时提交会自动后台拉起 tela serve</span>}
         </div>
 
