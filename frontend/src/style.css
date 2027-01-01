@@ -175,6 +175,17 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .scriptPanel { width: 100%; max-width: none; margin: 0; box-sizing: border-box; }
 
 .projectGrid, .assetGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+.assetBibleLayout { display: block; }
+.assetBibleLayout > section { min-width: 0; }
+.assetBibleLayout .assetGrid { grid-template-columns: minmax(0, 1fr); }
+.assetManualAdd { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border-divider); }
+.assetPromptLayout { display: grid; grid-template-columns: minmax(220px, .85fr) minmax(0, 1.15fr) minmax(0, 1.15fr); gap: 14px; align-items: start; }
+.assetPromptImageColumn { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.assetPromptImageColumn > strong, .assetPromptFieldHeader { min-height: 32px; display: flex; align-items: center; }
+.assetPromptImageItem { min-width: 0; }
+.assetPromptImageItem img { display: block; width: 100%; height: 300px; object-fit: contain; border-radius: 8px; background: rgba(0,0,0,.15); }
+.assetPromptImageEmpty { height: 300px; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 7px; border: 1px dashed var(--border-main); border-radius: 9px; color: var(--text-muted); font-size: 32px; }
+.assetPromptImageEmpty small { font-size: calc(11.5px * var(--font-scale)); }
 .projectCard { text-align: left; display: flex; flex-direction: column; gap: 9px; padding: 10px; }
 .projectCard span, .projectCard small { font-size: calc(12px * var(--font-scale)); color: var(--text-muted); }
 .projectThumb, .assetIcon { height: 100px; border-radius: 7px; background: radial-gradient(circle at 60% 25%, #a7b9ff55, transparent 32%), linear-gradient(135deg, #121e4b, #473880, #121d43); display: grid; place-items: center; font-size: 38px; color: #d4c9ff; }
@@ -226,9 +237,14 @@ input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: 
 .bibleImageProgress { display: flex; align-items: flex-start; gap: 7px; margin-top: 9px; padding: 8px 9px; border-radius: 7px; background: var(--bg-inset); color: var(--text-muted); font-size: calc(11.5px * var(--font-scale)); line-height: 1.45; overflow-wrap: anywhere; }
 .bibleImageProgress .workingSpinner { flex: 0 0 13px; margin-top: 1px; }
 .bibleImageProgress.isError { color: #e88b8b; border: 1px solid rgba(232, 139, 139, .35); }
-.assetImagePromptPreview { margin-top: 7px; color: var(--text-muted); font-size: calc(11.5px * var(--font-scale)); }
-.assetImagePromptPreview summary { cursor: pointer; color: var(--accent); }
-.assetImagePromptPreview p { margin: 6px 0 0; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assetImagePromptField { margin: 0; }
+.assetImagePromptField textarea { height: 300px; min-height: 300px; line-height: 1.5; font-size: calc(11.5px * var(--font-scale)); }
+.assetPromptFieldHeader { justify-content: space-between; gap: 8px; }
+.assetPromptCopyButton { width: 32px; height: 32px; flex: 0 0 32px; padding: 0; display: grid; place-items: center; border-radius: 7px; color: var(--text-muted); }
+.assetPromptCopyButton:hover:not(:disabled) { color: var(--accent); }
+.assetPromptSaveStatus { min-height: 18px; color: var(--text-muted); font-size: calc(11px * var(--font-scale)); }
+.assetActionButton { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; text-align: center; }
+.assetActionButton input { display: none; }
 
 .insetBox { background: var(--bg-inset); border-radius: 8px; padding: 10px 12px; color: var(--text-body); font-size: calc(13px * var(--font-scale)); }
 .okBox { background: rgba(31, 110, 74, 0.14); border: 1px solid #2e8b57; border-radius: 10px; padding: 12px; margin-top: 10px; }
@@ -503,6 +519,10 @@ input:not([type=checkbox]):focus, textarea:focus, select:focus {
   .main { padding: 18px 16px 32px; }
   .topbar { align-items: flex-start; }
   .topbar > .row { justify-content: flex-end; }
+}
+@media (max-width: 900px) {
+  .assetPromptLayout { grid-template-columns: minmax(0, 1fr); }
+  .assetPromptImageItem img, .assetPromptImageEmpty, .assetImagePromptField textarea { height: 240px; min-height: 240px; }
 }
 @media (max-width: 700px) {
   .sidebar {

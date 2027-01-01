@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { AssetImage, Character, Scene } from './types';
 
@@ -35,7 +35,13 @@ export function AssetsBiblePanel({
   const [assetDescription, setAssetDescription] = useState('');
   const [assetLocked, setAssetLocked] = useState('');
   const [assetEnglish, setAssetEnglish] = useState('');
-  const [editingEn, setEditingEn] = useState<{ id: string; text: string } | null>(null);
+  const [imagePromptDrafts, setImagePromptDrafts] = useState<Record<string, string>>({});
+  const [imagePromptChineseDrafts, setImagePromptChineseDrafts] = useState<Record<string, string>>({});
+  const [promptSaveStatuses, setPromptSaveStatuses] = useState<Record<string, string>>({});
+  const translationTimers = useRef<Record<string, number>>({});
+  const translationSequences = useRef<Record<string, number>>({});
+  const promptSaveChains = useRef<Record<string, Promise<void>>>({});
+  const initializedChinesePrompts = useRef(new Set<string>());
   const [localBusy, setLocalBusy] = useState(false);
   const [assetImages, setAssetImages] = useState<Record<string, AssetImage[]>>({});
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
@@ -56,7 +62,8 @@ export function AssetsBiblePanel({
     setAssetImages(next);
     const auth = getAuthToken?.();
     const pairs = await Promise.all(Object.values(next).flat().map(async item => {
-      const response = await fetch(`${apiBase}${item.file_url}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} });
+      const filePath = item.file_url.startsWith(`${apiBase}/`) ? item.file_url.slice(apiBase.length) : item.file_url;
+      const response = await fetch(`${apiBase}${filePath}`, { headers: auth ? { Authorization: `Bearer ${auth}` } : {} });
       if (!response.ok) return [item.id, ''] as const;
       return [item.id, URL.createObjectURL(await response.blob())] as const;
     }));
@@ -66,9 +73,76 @@ export function AssetsBiblePanel({
   useEffect(() => { void refreshAssetImages().catch(() => setAssetImages({})); }, [project?.id, characters, scenes]);
   useEffect(() => () => { Object.values(imageUrls).forEach(url => URL.revokeObjectURL(url)); }, [imageUrls]);
 
-  const imagePrompt = (a: Character | Scene, model: ImagePromptModel = imagePromptModel) => {
+  const storedImagePrompt = (a: Character | Scene) => ('appearance' in a ? a.appearance.image_prompt_en : a.environment.image_prompt_en)?.trim() || '';
+  const storedChineseImagePrompt = (a: Character | Scene) => ('appearance' in a ? a.appearance.image_prompt_zh : a.environment.image_prompt_zh)?.trim() || '';
+
+  const saveTranslatedPromptPair = (a: Character | Scene, english: string, chinese: string, sequence: number) => {
+    const id = a.id;
+    const save = async () => {
+      if (translationSequences.current[id] !== sequence) return;
+      const type = 'appearance' in a ? 'characters' : 'scenes';
+      const field = 'appearance' in a ? 'appearance' : 'environment';
+      const current = 'appearance' in a ? a.appearance : a.environment;
+      await api(`/${type}/${id}`, {
+        method: 'PATCH', body: JSON.stringify({ [field]: { ...current, image_prompt_en: english, image_prompt_zh: chinese }, force: true }),
+      });
+      if (translationSequences.current[id] === sequence) setPromptSaveStatuses(currentStatus => ({ ...currentStatus, [id]: '已自动保存' }));
+    };
+    setPromptSaveStatuses(current => ({ ...current, [id]: '正在保存…' }));
+    promptSaveChains.current[id] = (promptSaveChains.current[id] || Promise.resolve())
+      .catch(() => undefined)
+      .then(save)
+      .catch(error => {
+        if (translationSequences.current[id] === sequence) setPromptSaveStatuses(current => ({ ...current, [id]: '自动保存失败' }));
+        onError(error);
+      });
+  };
+
+  const translateImagePrompt = (a: Character | Scene, text: string, direction: 'en2cn' | 'cn2en') => {
+    const id = a.id;
+    window.clearTimeout(translationTimers.current[id]);
+    const sequence = (translationSequences.current[id] || 0) + 1;
+    translationSequences.current[id] = sequence;
+    setPromptSaveStatuses(current => ({ ...current, [id]: text.trim() ? '正在同步翻译…' : '正在保存…' }));
+    translationTimers.current[id] = window.setTimeout(() => {
+      if (!text.trim()) {
+        if (direction === 'en2cn') setImagePromptChineseDrafts(current => ({ ...current, [id]: '' }));
+        else setImagePromptDrafts(current => ({ ...current, [id]: '' }));
+        saveTranslatedPromptPair(a, '', '', sequence);
+        return;
+      }
+      void api<{ english?: string; chinese?: string }>('/prompts/translate', {
+        method: 'POST', body: JSON.stringify({ text: text.trim(), direction }),
+      }).then(result => {
+        if (translationSequences.current[id] !== sequence) return;
+        const english = direction === 'en2cn' ? text.trim() : (result.english || '');
+        const chinese = direction === 'en2cn' ? (result.chinese || '') : text.trim();
+        if (direction === 'en2cn') setImagePromptChineseDrafts(current => ({ ...current, [id]: chinese }));
+        if (direction === 'cn2en') setImagePromptDrafts(current => ({ ...current, [id]: english }));
+        saveTranslatedPromptPair(a, english, chinese, sequence);
+      }).catch(error => {
+        if (translationSequences.current[id] === sequence) setPromptSaveStatuses(current => ({ ...current, [id]: '自动翻译失败' }));
+        onError(error);
+      });
+    }, 500);
+  };
+
+  useEffect(() => {
+    const assets = [...characters, ...scenes];
+    for (const asset of assets) {
+      if (initializedChinesePrompts.current.has(asset.id)) continue;
+      initializedChinesePrompts.current.add(asset.id);
+      if (!storedChineseImagePrompt(asset)) {
+        const english = storedImagePrompt(asset);
+        if (english) translateImagePrompt(asset, english, 'en2cn');
+      }
+    }
+    return () => Object.values(translationTimers.current).forEach(window.clearTimeout);
+  }, [characters, scenes]);
+
+  const imagePrompt = (a: Character | Scene, model: ImagePromptModel = imagePromptModel, editedPrompt?: string) => {
     const isCharacter = 'appearance' in a;
-    const visualPrompt = isCharacter ? a.appearance.image_prompt_en : a.environment.image_prompt_en;
+    const visualPrompt = editedPrompt?.trim() || storedImagePrompt(a);
     const english = englishTraits(a);
     const details = isCharacter
       ? [...english, ...detailLines(a.appearance), ...detailLines(a.wardrobe), ...(english.length ? [] : [a.description])]
@@ -77,6 +151,10 @@ export function AssetsBiblePanel({
     if (isCharacter) {
       const framing = 'single character design reference, one subject only, full body visible from head to shoes, natural front three-quarter standing pose, both hands visible, clear face and clothing silhouette, plain light gray studio background, soft even studio lighting, polished cinematic concept art';
       const avoid = 'no extra people, no duplicate character, no turnaround sheet, no collage, no text, no labels, no watermark, no frame';
+      if (visualPrompt && model === 'generic') return visualPrompt;
+      if (visualPrompt && model === 'z-image') return `${visualPrompt} Preserve the stated identity, facial features, hairstyle, body shape, outfit, colors and accessories consistently. ${avoid}.`;
+      if (visualPrompt && model === 'muse') return `Character reference: ${visualPrompt}. Keep the full-body silhouette, face, clothing layers, materials and colors easy to read and reproduce. ${avoid}.`;
+      if (visualPrompt && model === 'chatgpt') return `Create a polished, reusable character reference from this visual brief: ${visualPrompt}. Follow the described framing and visual facts exactly. ${avoid}.`;
       if (model === 'z-image') return `${facts}. ${framing}. Preserve the stated identity, facial features, hairstyle, body shape, outfit, colors and accessories consistently. ${avoid}.`;
       if (model === 'muse') return `Character reference: ${facts}. Show one full-body character in a relaxed three-quarter pose on a clean light-gray studio background. Keep face, silhouette, clothing layers, materials and colors easy to read and reproduce. ${avoid}.`;
       if (model === 'chatgpt') return `Create a polished, reusable character design reference for a film project. Character name: ${a.name}. Visual design: ${facts}. Show the character alone, full length, facing slightly three-quarter toward camera, with the entire outfit and both hands visible. Use a simple light-gray studio background and soft even lighting. Keep every stated feature consistent. ${avoid}.`;
@@ -84,6 +162,10 @@ export function AssetsBiblePanel({
     }
     const framing = 'wide cinematic environment establishing image, clear foreground middle ground and background, readable spatial layout, no people, realistic materials, natural perspective, balanced film lighting';
     const avoid = 'no text, no captions, no logos, no watermark, no collage, no frame';
+    if (visualPrompt && model === 'generic') return visualPrompt;
+    if (visualPrompt && model === 'z-image') return `${visualPrompt} Preserve the specified location, architecture, weather, time of day, materials and color palette. ${avoid}.`;
+    if (visualPrompt && model === 'muse') return `Environment reference: ${visualPrompt}. Keep the spatial depth and described environmental details clear. ${avoid}.`;
+    if (visualPrompt && model === 'chatgpt') return `Create a reusable cinematic environment reference from this visual brief: ${visualPrompt}. Follow the described composition and environmental facts exactly. ${avoid}.`;
     if (model === 'z-image') return `${facts}. ${framing}. Preserve the specified location, architecture, weather, time of day, materials and color palette; do not add conflicting elements. ${avoid}.`;
     if (model === 'muse') return `Environment reference: ${facts}. Show a wide establishing composition with clear depth and recognizable layout. Keep architecture, materials, weather, time of day and light coherent with the description. ${avoid}.`;
     if (model === 'chatgpt') return `Create a reusable cinematic environment reference for a film project. Scene name: ${a.name}. Location and visual design: ${facts}. Use a wide establishing composition with clear foreground, middle ground and background. Preserve the stated architecture, materials, weather, time of day and palette; leave out people. ${avoid}.`;
@@ -91,7 +173,7 @@ export function AssetsBiblePanel({
   };
 
   const copyImagePrompt = async (a: Character | Scene) => {
-    const prompt = imagePrompt(a);
+    const prompt = imagePrompt(a, imagePromptModel, imagePromptDrafts[a.id] || undefined);
     try { await navigator.clipboard.writeText(prompt); onNotice(`已复制「${a.name}」的生图提示词`); }
     catch { onNotice(prompt); }
   };
@@ -99,7 +181,7 @@ export function AssetsBiblePanel({
   const importAssetImage = async (a: Character | Scene, file?: File) => {
     if (!project || !file) return;
     const type = 'appearance' in a ? 'character' : 'scene';
-    const form = new FormData(); form.append('image', file); form.append('prompt', imagePrompt(a));
+    const form = new FormData(); form.append('image', file); form.append('prompt', imagePrompt(a, imagePromptModel, imagePromptDrafts[a.id] || undefined));
     setLocalBusy(true);
     try {
       await api(`/assets/${type}/${a.id}/images`, { method: 'POST', body: form });
@@ -112,7 +194,7 @@ export function AssetsBiblePanel({
     if (!project) return;
     if (!confirmFn(`将使用本地 ComfyUI + Z-Image-Turbo INT8 为「${a.name}」生图。任务会占用 GPU；当前 RTX 3060 12GB 可能需要系统内存卸载，生成速度会受影响。继续吗？`)) return;
     const type = 'appearance' in a ? 'character' : 'scene';
-    const form = new FormData(); form.append('prompt', imagePrompt(a, 'z-image')); form.append('confirm_local_gpu', 'true');
+    const form = new FormData(); form.append('prompt', imagePrompt(a, 'z-image', imagePromptDrafts[a.id] || undefined)); form.append('confirm_local_gpu', 'true');
     setImageGeneratingId(a.id);
     setImageGenerationErrorId(null);
     setImageGenerationMessage('正在连接 ComfyUI 并准备工作流…');
@@ -172,22 +254,6 @@ export function AssetsBiblePanel({
     } catch (e) { onError(e); } finally { setLocalBusy(false); }
   };
 
-  const saveEnglishTraits = async (a: Character | Scene) => {
-    if (!project || !editingEn) return;
-    const text = editingEn.text.trim();
-    setLocalBusy(true);
-    try {
-      if ('appearance' in a) {
-        await api(`/characters/${a.id}`, { method: 'PATCH', body: JSON.stringify({ appearance: { ...a.appearance, en: text } }) });
-      } else {
-        await api(`/scenes/${a.id}`, { method: 'PATCH', body: JSON.stringify({ environment: { ...a.environment, en: text } }) });
-      }
-      await refreshBible(project.id);
-      setEditingEn(null);
-      onNotice(`「${a.name}」的英文设定已保存，之后编译各模型提示词时会自动注入`);
-    } catch (e) { onError(e); } finally { setLocalBusy(false); }
-  };
-
   const removeAsset = async (id: string, nameItem: string) => {
     if (!project) return;
     const url = assetType === 'characters' ? `/characters/${id}` : `/scenes/${id}`;
@@ -234,7 +300,7 @@ export function AssetsBiblePanel({
           <button type="button" disabled={off} onClick={() => void migrateLegacyAssets()}>迁移到后端数据库（保留本地原数据）</button>
         </div>
       </div>}
-      <div className="grid two">
+      <div className="assetBibleLayout">
         <section>
           <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
             <button type="button" className={assetType === 'characters' ? 'primary' : ''} onClick={() => setAssetType('characters')}>角色库 ({characters.length})</button>
@@ -250,35 +316,56 @@ export function AssetsBiblePanel({
           {list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}：可点上方「自动生成角色和场景」，或在右侧手动添加。</p>}
           <div className="assetGrid" style={{ marginTop: 10 }}>
             {list.map(a => <div className="assetCard bibleAssetCard" key={a.id}>
-              <div className="assetIcon" style={{ height: 44, fontSize: 22 }}>{assetType === 'characters' ? '♙' : '✦'}</div>
-              <strong>{a.name}</strong>
-              {(assetImages[a.id] || []).map(image => <div key={image.id} style={{ marginTop: 8 }}>
-                {imageUrls[image.id] && <img src={imageUrls[image.id]} alt={`${a.name}概念图`} style={{ width: '100%', maxHeight: 220, objectFit: 'contain', borderRadius: 8, background: 'rgba(0,0,0,.15)' }} />}
-                <small className="hint" style={{ display: 'block' }}>{image.is_confirmed ? '已确认' : '候选图'} · {image.original_name}</small>
-                {!image.is_confirmed && <button type="button" disabled={off} style={{ marginTop: 5 }} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
-              </div>)}
-              <p>{a.description || '暂无描述'}</p>
-              <details className="assetImagePromptPreview"><summary>文生图专用提示词（{( 'appearance' in a ? a.appearance.image_prompt_en : a.environment.image_prompt_en) ? '已由模型整理' : '按现有设定生成'}）</summary><p>{imagePrompt(a, 'generic')}</p></details>
-              {englishTraits(a).length > 0 && <small className="hint" style={{ display: 'block' }} title="会注入到各模型的英文视频提示词中">英文设定：{englishTraits(a).join('；')}</small>}
+              <div className="assetPromptLayout">
+                <div className="assetPromptImageColumn">
+                  <strong>{a.name}</strong>
+                  {(assetImages[a.id] || []).map(image => <div key={image.id} className="assetPromptImageItem">
+                    {imageUrls[image.id] && <img src={imageUrls[image.id]} alt={`${a.name}概念图`} />}
+                    <small className="hint" style={{ display: 'block' }}>{image.is_confirmed ? '已确认' : '候选图'} · {image.original_name}</small>
+                    {!image.is_confirmed && <button type="button" disabled={off} style={{ marginTop: 5 }} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
+                  </div>)}
+                  {!(assetImages[a.id] || []).length && <div className="assetPromptImageEmpty">{assetType === 'characters' ? '♙' : '✦'}<small>尚无参考图片</small></div>}
+                </div>
+                <div className="field assetImagePromptField">
+                  <div className="assetPromptFieldHeader">
+                    <label htmlFor={`asset-image-prompt-${a.id}`}>生图视觉提示词（英文）</label>
+                    <button type="button" className="assetPromptCopyButton" disabled={off} title="复制生图提示词" aria-label="复制生图提示词" onClick={() => void copyImagePrompt(a)}>
+                      <svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="8" y="8" width="12" height="12" rx="2" /><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
+                      </svg>
+                    </button>
+                  </div>
+                  <textarea id={`asset-image-prompt-${a.id}`} rows={7} value={imagePromptDrafts[a.id] ?? imagePrompt(a, 'generic')} onChange={e => {
+                    const value = e.target.value;
+                    setImagePromptDrafts(current => ({ ...current, [a.id]: value }));
+                    translateImagePrompt(a, value, 'en2cn');
+                  }} />
+                </div>
+                <label className="field assetImagePromptField">
+                  <span className="assetPromptFieldHeader">中文译文</span>
+                  <textarea rows={7} value={imagePromptChineseDrafts[a.id] ?? storedChineseImagePrompt(a)} onFocus={e => {
+                    if (e.currentTarget.value.trim() || promptSaveStatuses[a.id] === '正在同步翻译…') return;
+                    const english = imagePromptDrafts[a.id] ?? imagePrompt(a, 'generic');
+                    if (english.trim()) translateImagePrompt(a, english, 'en2cn');
+                  }} onChange={e => {
+                    const value = e.target.value;
+                    setImagePromptChineseDrafts(current => ({ ...current, [a.id]: value }));
+                    translateImagePrompt(a, value, 'cn2en');
+                  }} />
+                  <small className="assetPromptSaveStatus" role="status" aria-live="polite">{promptSaveStatuses[a.id] || '编辑后自动翻译并保存'}</small>
+                </label>
+              </div>
               <small className="hint">锁定属性：{a.locked_fields.length ? a.locked_fields.join('、') : '无'}</small>
-              {editingEn?.id === a.id && <label className="field" style={{ marginTop: 6 }}>{assetType === 'characters' ? '英文外观与服装（写入视频提示词）' : '英文环境与光线（写入视频提示词）'}
-                <textarea value={editingEn.text} onChange={e => setEditingEn({ id: a.id, text: e.target.value })} rows={3}
-                  placeholder={assetType === 'characters' ? 'a young man in his twenties with short black hair, wearing a simple beige linen coat' : 'vast green grassland with a winding silver river, soft golden morning light'} />
-              </label>}
               <div className="row bibleAssetActions" style={{ marginTop: 8 }}>
-                <button type="button" disabled={off} onClick={() => void copyImagePrompt(a)}>复制生图提示词</button>
                 <select aria-label="生图提示词适配模型" disabled={off} value={imagePromptModel} onChange={e => setImagePromptModel(e.target.value as ImagePromptModel)}>
                   <option value="chatgpt">ChatGPT Images</option><option value="muse">Meta Muse</option><option value="generic">通用格式</option><option value="z-image">Z-Image-Turbo</option>
                 </select>
-                <button type="button" className="primary" disabled={off || imageGeneratingId === a.id || !project} onClick={() => void generateAssetImage(a)}>
+                <button type="button" className="primary assetActionButton" disabled={off || imageGeneratingId === a.id || !project} onClick={() => void generateAssetImage(a)}>
                   {imageGeneratingId === a.id ? <><span className="workingSpinner" aria-hidden="true" />本地 ComfyUI 生图中…</> : '✦ ComfyUI 本地生图'}
                 </button>
-                <label className="button" style={{ display: 'inline-flex', alignItems: 'center', cursor: off ? 'wait' : 'pointer' }}>
-                  导入生成图<input type="file" accept="image/png,image/jpeg,image/webp" disabled={off} style={{ display: 'none' }} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void importAssetImage(a, file); }} />
+                <label className="button assetActionButton">
+                  导入本地图片<input type="file" accept="image/png,image/jpeg,image/webp" disabled={off} style={{ display: 'none' }} onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; void importAssetImage(a, file); }} />
                 </label>
-                {editingEn?.id === a.id
-                  ? <><button type="button" className="primary" disabled={off} onClick={() => void saveEnglishTraits(a)}>保存英文设定</button><button type="button" onClick={() => setEditingEn(null)}>取消</button></>
-                  : <button type="button" onClick={() => setEditingEn({ id: a.id, text: ('appearance' in a ? a.appearance?.en : a.environment?.en) || '' })}>编辑英文设定</button>}
                 <button type="button" disabled={off} onClick={() => void removeAsset(a.id, a.name)}>删除</button>
               </div>
               {imageGeneratingId === a.id && <div className="bibleImageProgress" role="status" aria-live="polite"><span className="workingSpinner" aria-hidden="true" />{imageGenerationMessage}</div>}
@@ -286,7 +373,8 @@ export function AssetsBiblePanel({
             </div>)}
           </div>
         </section>
-        <section>
+      </div>
+      <section className="assetManualAdd">
           <h3 style={{ marginTop: 0 }}>＋ 手动添加{assetType === 'characters' ? '角色' : '场景'}</h3>
           <p className="hint">锁定字段会进入一致性检查：镜头文本与锁定设定冲突时给出警告；修改角色锁定属性需显式确认。被镜头引用的卡删除时会提示确认。</p>
           <label className="field">名称<input value={assetName} onChange={e => setAssetName(e.target.value)} /></label>
@@ -294,8 +382,7 @@ export function AssetsBiblePanel({
           <label className="field">{assetType === 'characters' ? '英文外观与服装（可选，会注入各模型英文视频提示词）' : '英文环境与光线（可选，会注入各模型英文视频提示词）'}<textarea value={assetEnglish} onChange={e => setAssetEnglish(e.target.value)} placeholder={assetType === 'characters' ? 'a young woman with a short black bob, wearing a charcoal trench coat' : 'a quiet coffee shop at night, warm tungsten lamps, rain on the windows'} /></label>
           <label className="field">{assetType === 'characters' ? '锁定服装（如 white shirt，可留空）' : '锁定光线风格（如 moonlit / night，可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} placeholder={assetType === 'characters' ? 'white shirt' : 'moonlit'} /></label>
           <button type="button" className="primary" disabled={off} onClick={() => void saveAsset()}>保存设定</button>
-        </section>
-      </div>
+      </section>
     </div>
   );
 }
