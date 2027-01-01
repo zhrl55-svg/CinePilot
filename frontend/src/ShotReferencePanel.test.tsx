@@ -126,6 +126,42 @@ describe('ShotReferencePanel', () => {
     window.removeEventListener('cinepilot:vision-updated', listener);
   });
 
+  it('copies selected reference images to another shot via the dropdown action', async () => {
+    const item: ShotReferenceImage = {
+      ...makeItem('r1', 'hero.png', 'reference', 0),
+      vision: { summary: 'A woman in a red coat' }, vision_summary: 'A woman in a red coat', vision_description: 'A woman in a red coat',
+    };
+    const otherShot: Shot = { ...SHOT, id: 's2', action: '第二镜头在雨中奔跑' };
+    const moveCalls: { url: string; body: unknown; method: string }[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).replace('/api/v1', '');
+      const method = init?.method || 'GET';
+      if (url.startsWith('/reference-images/') && url.endsWith('/file')) {
+        return new Response(new Blob([new Uint8Array([1, 2])], { type: 'image/png' }), { status: 200 });
+      }
+      if (method === 'GET' && url === '/shots/s1/reference-images') {
+        return new Response(JSON.stringify({ items: [item] }), { status: 200 });
+      }
+      if (method === 'POST' && url === '/shots/s1/reference-images/move') {
+        moveCalls.push({ url, method, body: JSON.parse(String(init?.body || '{}')) });
+        return new Response(JSON.stringify({ items: [item], target_items: [], moved_count: 1, mode: 'copy' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const notices: string[] = [];
+    render(<ShotReferencePanel api={createApi()} shot={SHOT} shots={[SHOT, otherShot]} onNotice={m => notices.push(m)} confirmFn={() => true} />);
+    await screen.findByText('A woman in a red coat');
+    expect(screen.queryByRole('button', { name: '移动过去' })).toBeNull();
+    await userEvent.click(screen.getByLabelText('选择参考图 1'));
+    const select = await screen.findByLabelText('复制到目标镜头');
+    fireEvent.change(select, { target: { value: 's2' } });
+    await userEvent.click(screen.getByRole('button', { name: '复制过去' }));
+    await waitFor(() => expect(moveCalls.length).toBe(1));
+    expect(moveCalls[0].body).toMatchObject({ ref_ids: ['r1'], target_shot_id: 's2', mode: 'copy' });
+    expect(notices.some(n => n.includes('复制到目标镜头'))).toBe(true);
+  });
+
   it('replaces a reference image in place and re-analyzes it to sync cards and prompt', async () => {
     const oldItem: ShotReferenceImage = {
       ...makeItem('r1', 'hero.png', 'reference', 0),

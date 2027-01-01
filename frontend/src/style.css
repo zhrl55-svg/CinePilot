@@ -150,6 +150,8 @@ input:not([type=checkbox]), textarea, select {
   width: 100%; background: var(--bg-input); border: 1px solid var(--border-input); color: var(--text-input);
   border-radius: 8px; padding: 11px; min-width: 0; font-size: calc(13.5px * var(--font-scale));
 }
+select { line-height: 1.4; }
+select option { font-size: calc(13px * var(--font-scale)); line-height: 1.5; }
 textarea { min-height: 110px; resize: vertical; }
 input::placeholder, textarea::placeholder { color: var(--text-subtle); opacity: .8; }
 .large { min-height: 290px; }

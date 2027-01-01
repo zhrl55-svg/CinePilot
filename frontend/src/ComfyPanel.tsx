@@ -518,7 +518,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       <h2 className="stepHead"><span className="stepBadge">④</span>选择镜头并提交本地生成</h2>
       {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
-        <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}</select></label>
+        <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)} style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '6px 8px', height: 'auto' }}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 30)}（{s.duration_ms / 1000}s）</option>)}</select></label>
         <PromptEditorBox
             key={selectedShotId}
             api={api}

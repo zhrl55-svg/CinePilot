@@ -60,13 +60,13 @@ export function App({
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
   const [refDropShotId, setRefDropShotId] = useState<string | null>(null);
 
-  const moveRefsToShot = useCallback(async (fromShotId: string, refIds: string[], toShotId: string) => {
+  const moveRefsToShot = useCallback(async (fromShotId: string, refIds: string[], toShotId: string, mode: 'move' | 'copy' = 'move') => {
     if (!project || fromShotId === toShotId || !refIds.length) return;
     await api(`/shots/${fromShotId}/reference-images/move`, {
-      method: 'POST', body: JSON.stringify({ ref_ids: refIds, target_shot_id: toShotId, mode: 'move' }),
+      method: 'POST', body: JSON.stringify({ ref_ids: refIds, target_shot_id: toShotId, mode }),
     });
     await refreshShots(project.id);
-    setNotice(`已将 ${refIds.length} 张参考图移动到新镜头`);
+    setNotice(mode === 'copy' ? `已将 ${refIds.length} 张参考图复制到新镜头` : `已将 ${refIds.length} 张参考图移动到新镜头`);
     window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: toShotId } }));
   }, [api, project]);
   const [previewRefs, setPreviewRefs] = useState<{ shotId: string; items: ShotReferenceImage[]; thumbs: Record<string, string> } | null>(null);
@@ -375,43 +375,6 @@ export function App({
       alertError(e);
       await refreshShots(project.id).catch(() => undefined);
     } finally { setBusy(false); }
-  };
-
-  const deleteShot = async () => {
-    const current = shots.find(s => s.id === selected);
-    if (!current || !project || !confirmFn(refCounts[current.id] ? `确定删除当前镜头吗？它挂的 ${refCounts[current.id]} 张参考图也会一并删除。` : '确定删除当前镜头吗？')) return;
-    setBusy(true);
-    try {
-      await api(`/shots/${current.id}`, { method: 'DELETE' });
-      await refreshShots(project.id);
-      setProject(await api<Project>(`/projects/${project.id}`));
-      setNotice('镜头已删除');
-    } catch (e) { alertError(e); } finally { setBusy(false); }
-  };
-
-  const duplicate = () => {
-    const current = shots.find(s => s.id === selected);
-    if (current) void addShot(current.action + '（副本）');
-  };
-
-  const move = async (delta: number) => {
-    const current = shots.find(s => s.id === selected);
-    if (!current || !project || busy) return;
-    const idx = shots.findIndex(s => s.id === current.id);
-    const target = idx + delta;
-    if (target < 0 || target >= shots.length) { setNotice('已到达列表边界'); return; }
-    setBusy(true);
-    try {
-      const freshProject = await api<Project>(`/projects/${project.id}`);
-      const ids = shots.map(s => s.id);
-      [ids[idx], ids[target]] = [ids[target], ids[idx]];
-      const res = await api<{ project_revision: number; shots: Shot[]; timeline_issues: Issue[] }>(`/projects/${project.id}/shots/order`, {
-        method: 'PUT', body: JSON.stringify({ shot_ids: ids, expected_project_revision: freshProject.revision }),
-      });
-      setShots(res.shots);
-      setProject({ ...freshProject, revision: res.project_revision });
-      setNotice(res.timeline_issues.length ? `顺序已保存；时间线提示：${res.timeline_issues.map(t => t.code).join(', ')}` : '镜头顺序已保存到数据库');
-    } catch (e) { alertError(e); await refreshShots(project.id).catch(() => undefined); } finally { setBusy(false); }
   };
 
   const saveAsset = async () => {
@@ -811,15 +774,9 @@ export function App({
               <small>S{String(i + 1).padStart(3, '0')} · {s.duration_ms / 1000}s</small>
             </button>;
           })}</div>
-          <div className="row actions">
-            <button disabled={!current || busy} onClick={() => void move(-1)}>↑ 上移</button>
-            <button disabled={!current || busy} onClick={() => void move(1)}>↓ 下移</button>
-            <button disabled={!current || busy} onClick={duplicate}>复制</button>
-            <button disabled={!current || busy} onClick={deleteShot}>删除</button>
-          </div>
           {current && <ShotReferencePanel key={current.id} api={api} apiBase={apiBase} getAuthToken={getAuthToken} shot={current} disabled={busy}
             shots={shots} onNotice={setNotice} confirmFn={confirmFn}
-            onMoveToShot={async (refIds, targetShotId) => { await moveRefsToShot(current.id, refIds, targetShotId); }}
+            onMoveToShot={async (refIds, targetShotId, mode) => { await moveRefsToShot(current.id, refIds, targetShotId, mode); }}
             onChanged={items => setRefCounts(old => (old[current.id] === items.length ? old : { ...old, [current.id]: items.length }))}
             onThumbsChange={(thumbs, items) => setPreviewRefs(old => (old?.shotId === current.id && old.items === items && old.thumbs === thumbs) ? old : { shotId: current.id, items, thumbs })} />}
           {current && <div className="panel insetBox" style={{ marginTop: 14 }}>

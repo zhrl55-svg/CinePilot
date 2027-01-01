@@ -308,8 +308,9 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
         </div>
         <div className="telaInlineRow">
           <span className="telaRowLabel">目标镜头</span>
-          <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}>
-            {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 40)}（{s.duration_ms / 1000}s）</option>)}
+          <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}
+            style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '5px 8px', height: 'auto' }}>
+            {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 28)}（{s.duration_ms / 1000}s）</option>)}
           </select>
           <label className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto', whiteSpace: 'nowrap', marginBottom: 0 }}>
             <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />

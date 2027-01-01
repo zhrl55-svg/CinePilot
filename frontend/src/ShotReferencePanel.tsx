@@ -19,7 +19,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   api: ApiFn; apiBase?: string; getAuthToken?: () => string; shot: Shot; disabled?: boolean; shots?: Shot[];
   onNotice: (msg: string) => void; onChanged?: (items: ShotReferenceImage[]) => void;
   onThumbsChange?: (thumbs: Record<string, string>, items: ShotReferenceImage[]) => void;
-  onMoveToShot?: (refIds: string[], targetShotId: string) => Promise<void>;
+  onMoveToShot?: (refIds: string[], targetShotId: string, mode?: 'move' | 'copy') => Promise<void>;
   confirmFn?: (msg: string) => boolean;
 }) {
   const [items, setItems] = useState<ShotReferenceImage[]>([]);
@@ -257,35 +257,36 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     });
   };
 
-  const moveSelected = async (dstShotId: string, refIds?: string[]) => {
+  const moveSelected = async (dstShotId: string, refIds?: string[], mode: 'move' | 'copy' = 'move') => {
+    const verb = mode === 'copy' ? '复制' : '移动';
     const ids = refIds || Array.from(selectedIds);
     if (!ids.length || !dstShotId || dstShotId === shot.id) {
-      if (dstShotId === shot.id) onNotice('目标镜头是当前镜头，无需移动');
+      if (dstShotId === shot.id) onNotice(`目标镜头是当前镜头，无需${verb}`);
       return;
     }
     if (onMoveToShot) {
       setBusy(true);
       try {
-        await onMoveToShot(ids, dstShotId);
+        await onMoveToShot(ids, dstShotId, mode);
         setSelectedIds(new Set());
         await load();
         notifyPromptRefresh();
         window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
       } catch (e) {
-        onNotice('移动参考图失败：' + (e instanceof Error ? e.message : String(e)));
+        onNotice(`${verb}参考图失败：` + (e instanceof Error ? e.message : String(e)));
       } finally { setBusy(false); }
       return;
     }
     setBusy(true);
     try {
-      await api(`/shots/${shot.id}/reference-images/move`, { method: 'POST', body: JSON.stringify({ ref_ids: ids, target_shot_id: dstShotId, mode: 'move' }) });
+      await api(`/shots/${shot.id}/reference-images/move`, { method: 'POST', body: JSON.stringify({ ref_ids: ids, target_shot_id: dstShotId, mode }) });
       setSelectedIds(new Set());
       await load();
       notifyPromptRefresh();
       window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: dstShotId } }));
-      onNotice(`已把 ${ids.length} 张参考图移动到目标镜头`);
+      onNotice(`已把 ${ids.length} 张参考图${verb}到目标镜头`);
     } catch (e) {
-      onNotice('移动参考图失败：' + (e instanceof Error ? e.message : String(e)));
+      onNotice(`${verb}参考图失败：` + (e instanceof Error ? e.message : String(e)));
     } finally { setBusy(false); }
   };
 
@@ -310,7 +311,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         <h2>🖼 镜头参考图（{items.length}/{MAX_PER_SHOT}）</h2>
         {selectedIds.size > 0 && <span className="hint" style={{ color: 'var(--accent)' }}>已勾选 {selectedIds.size} 张 · 可拖到左侧镜头列表</span>}
       </div>
-      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。勾选图片后可拖动到其他镜头。</p>
+      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。勾选图片后可用下拉框复制到其他镜头，或直接拖到左侧镜头列表移动。</p>
 
       {items.length === 0
         ? <p className="hint" style={{ marginBottom: 10 }}>该镜头还没有参考图，可在下方点击「＋ 选择图片」添加。</p>
@@ -363,14 +364,15 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
           </button>
           {selectedIds.size > 0 && otherShots.length > 0 && <>
             <span className="hint">勾选 {selectedIds.size} 张 →</span>
-            <select aria-label="移动到目标镜头" value={targetShotId} onChange={e => setTargetShotId(e.target.value)} style={{ width: 'auto', minWidth: 180, height: 30 }}>
+            <select aria-label="复制到目标镜头" value={targetShotId} onChange={e => setTargetShotId(e.target.value)}
+              style={{ width: 'auto', minWidth: 240, maxWidth: '100%', height: 'auto', padding: '5px 8px', fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4 }}>
               <option value="">选择目标镜头…</option>
               {otherShots.map(s => {
                 const idxInProj = shots.findIndex(x => x.id === s.id);
-                return <option key={s.id} value={s.id}>S{String(idxInProj + 1).padStart(3, '0')}：{s.action.slice(0, 18)}</option>;
+                return <option key={s.id} value={s.id}>S{String(idxInProj + 1).padStart(3, '0')}：{s.action.slice(0, 22)}</option>;
               })}
             </select>
-            <button type="button" className="primary" style={{ padding: '2px 10px', fontSize: 'inherit' }} disabled={!targetShotId || off} onClick={() => void moveSelected(targetShotId)}>移动过去</button>
+            <button type="button" className="primary" style={{ padding: '2px 10px', fontSize: 'inherit' }} disabled={!targetShotId || off} onClick={() => void moveSelected(targetShotId, undefined, 'copy')}>复制过去</button>
           </>}
         </div>
       )}
