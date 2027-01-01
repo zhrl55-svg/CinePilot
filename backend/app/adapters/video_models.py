@@ -36,11 +36,85 @@ def _motion_phrase(shot: dict) -> str:
 
 
 def _core_visual(shot: dict) -> tuple[str, bool]:
-    """English visual description for the shot and whether it is genuinely English."""
+    """English visual description for the shot and whether it is genuinely English.
+
+    Prefers the planner's English visual prompt, then a vision description of the shot's reference /
+    first-frame / last-frame image, and only then falls back to the raw (possibly Chinese) action.
+    """
     visual = (shot.get("visual_en") or "").strip().rstrip(".")
     if visual:
         return visual, True
+    vision_visual = (shot.get("vision_visual_en") or "").strip().rstrip(".")
+    if vision_visual:
+        return vision_visual, True
     return f"Action: {(shot.get('action') or '').strip()}", False
+
+
+def _clip_words(text: str, max_words: int) -> str:
+    t = re.sub(r"\s+", " ", (text or "")).strip().rstrip(".")
+    words = t.split()
+    if len(words) <= max_words:
+        return t
+    return " ".join(words[:max_words]).rstrip(",;") + "..."
+
+
+def _ensure_period(text: str) -> str:
+    t = (text or "").strip()
+    if not t:
+        return ""
+    return t if t[-1] in ".!?" else t + "."
+
+
+def _vision_sentences(shot: dict, *, include_references: bool = True) -> list[str]:
+    """English sentences describing what the shot's analyzed reference / keyframe images show."""
+    entries = [
+        r for r in (shot.get("reference_vision") or [])
+        if isinstance(r, dict) and (r.get("description_en") or r.get("summary"))
+    ]
+    out: list[str] = []
+    ff = next((e for e in entries if e.get("role") == "first_frame"), None)
+    lf = next((e for e in entries if e.get("role") == "last_frame"), None)
+    if ff is not None:
+        out.append(_ensure_period("The first frame shows " + _clip_words(ff.get("description_en") or ff.get("summary") or "", 55)))
+    if lf is not None:
+        out.append(_ensure_period("The last frame shows " + _clip_words(lf.get("description_en") or lf.get("summary") or "", 55)))
+    if include_references:
+        for i, e in enumerate([x for x in entries if x.get("role") == "reference"], 1):
+            out.append(_ensure_period(f"Reference image {i} shows " + _clip_words(e.get("description_en") or e.get("summary") or "", 55)))
+    return out
+
+
+def _media_role_sentences(shot: dict) -> list[str]:
+    """Natural-language role of every media input (Gemini Omni guidance: describe inputs in plain language, no tags)."""
+    entries = [r for r in (shot.get("reference_vision") or []) if isinstance(r, dict)]
+    roles = list(shot.get("reference_roles") or [])
+    out: list[str] = []
+    ff = next((e for e in entries if e.get("role") == "first_frame"), None)
+    lf = next((e for e in entries if e.get("role") == "last_frame"), None)
+    has_ff = ff is not None or "first_frame" in roles
+    has_lf = lf is not None or "last_frame" in roles
+    if has_ff:
+        desc = _clip_words((ff or {}).get("description_en") or (ff or {}).get("summary") or "", 55)
+        out.append(_ensure_period(
+            "Use the provided first-frame image as the exact opening frame of the video"
+            + (f", which shows {desc}" if desc else "")
+        ))
+    if has_lf:
+        desc = _clip_words((lf or {}).get("description_en") or (lf or {}).get("summary") or "", 55)
+        out.append(_ensure_period(
+            "Use the provided last-frame image as the exact final frame that the video ends on"
+            + (f", which shows {desc}" if desc else "")
+        ))
+    ref_entries = [e for e in entries if e.get("role") == "reference"]
+    n_refs = len(ref_entries) or sum(1 for r in roles if r == "reference")
+    for i in range(1, n_refs + 1):
+        e = ref_entries[i - 1] if i - 1 < len(ref_entries) else {}
+        desc = _clip_words(e.get("description_en") or e.get("summary") or "", 55)
+        out.append(_ensure_period(
+            f"Use reference image {i} as the visual reference for the subject's appearance, styling, environment and visual style"
+            + (f"; it shows {desc}" if desc else "")
+        ))
+    return out
 
 
 def _needs_camera_vocab(visual: str, has_english: bool) -> bool:
@@ -132,6 +206,13 @@ def _shot_vocabulary(shot: dict) -> str:
     return f"{s}, {m}, framed {a}."
 
 
+def _size_label(shot: dict) -> str:
+    return {
+        "extreme_wide": "Extreme wide establishing shot", "wide": "Wide shot", "medium": "Medium shot",
+        "close_up": "Close-up shot", "extreme_close_up": "Extreme close-up shot", "custom": "Custom framing shot",
+    }.get(shot.get("shot_size", "medium"), "Medium shot")
+
+
 class GeminiOmniFlashAdapter:
     """Gemini Omni 1.2 Flash (gemini-omni-1.2-flash), verified against https://ai.google.dev/gemini-api/docs/omni on 2026-12-30."""
     provider = "google_gemini"
@@ -151,9 +232,15 @@ class GeminiOmniFlashAdapter:
         warnings.extend(_english_warnings(shot, has_en))
         char_part, scene_part = _english_extras(shot)
         lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
+        # Gemini Omni guide (aistudio.google.com/docs/omni): one descriptive natural-language paragraph ordered
+        # subject/scene -> action -> camera -> lighting/mood -> style; describe the role of every media input in
+        # plain natural language (no control tags such as <FIRST_FRAME>).
+        camera_part = f"Camera: {_motion_phrase(shot)}." if not lead else ""
+        media_part = " ".join(_media_role_sentences(shot))
+        mood_part = "Lighting and mood: natural cinematic lighting, a coherent color palette and an atmosphere that matches the scene."
+        style_part = "Style: photorealistic cinematic film look, smooth natural motion, fine detail and consistent character appearance."
         audio_part = "Audio: natural synchronized ambient sound matching the scene; no on-screen text, captions or subtitles." if caps.get("native_audio") is True else "No on-screen text, captions or subtitles."
-        # Omni prefers one descriptive natural-language paragraph: subject/action -> setting -> style -> audio.
-        prompt = _join(lead, visual + ".", char_part, scene_part, audio_part)
+        prompt = _join(lead, visual + ".", char_part, scene_part, camera_part, media_part, mood_part, style_part, audio_part)
 
         suggested: dict[str, Any] = {}
         duration_range = constraints.get("duration_ms_range")
@@ -215,11 +302,37 @@ class Seedance20Adapter:
 
         visual, has_en = _core_visual(shot)
         warnings.extend(_english_warnings(shot, has_en))
-        char_part, scene_part = _english_extras(shot)
-        # Seedance follows "subject + action + scene + camera language + style"; camera move stated explicitly.
-        prompt = _join(visual + ".", char_part, scene_part, f"Camera: {_motion_phrase(shot)}.")
+        # Seedance 2.0 official guide (Volcengine Ark): subject binding -> per-shot block
+        # (shot size / camera move -> subject action, posture and micro-expression -> spatial change -> audio),
+        # no hard timestamps, one camera move per shot, ending with quality/style and negative constraints.
+        chars = [c for c in (shot.get("characters_en") or []) if c]
+        scene_en = (shot.get("scene_en") or "").strip().rstrip(".")
+        motion = _motion_phrase(shot)
+        parts: list[str] = []
+        if chars:
+            binds = "; ".join(f"<Subject {i}> is {c.rstrip('.')}" for i, c in enumerate(chars[:4], 1))
+            parts.append(f"Subject binding: {binds}.")
+        vision_lines = _vision_sentences(shot)
+        if vision_lines:
+            parts.append(" ".join(vision_lines))
+        shot_parts = [f"Shot 1: {_size_label(shot)}, {motion}.", visual + "."]
+        if chars:
+            labels = ", ".join(f"<Subject {i}>" for i in range(1, min(len(chars), 4) + 1))
+            shot_parts.append(f"Subjects: {labels}; keep their appearance and styling consistent with the references.")
+        if scene_en:
+            shot_parts.append(f"Scene: {scene_en}.")
+        shot_parts.append(
+            "Action detail: limb movement, posture, hand gestures, gaze direction and facial micro-expressions, "
+            "with a clear spatial and positional change through the shot."
+        )
         if caps.get("native_audio") is True:
-            prompt += " Natural ambient sound that matches the scene."
+            shot_parts.append("Audio: synchronized natural ambient sound and subtle foley matching the action.")
+        parts.append(" ".join(shot_parts))
+        parts.append(
+            "Quality and style: cinematic photorealistic look, natural lighting, rich detail, sharp focus, smooth motion. "
+            "Constraints: no subtitles, no captions, no watermark, no logo, no extra or duplicated characters."
+        )
+        prompt = " ".join(parts)
 
         suggested: dict[str, Any] = {"model": "doubao-seedance-2-0-260128"}
         content: list[dict] = [{"type": "text", "text": prompt}]
@@ -308,10 +421,16 @@ class RunwayGen45Adapter:
         visual, has_en = _core_visual(shot)
         warnings.extend(_english_warnings(shot, has_en))
         char_part, scene_part = _english_extras(shot)
-        # Runway guidance: lead with camera movement, then subject/action, then scene; positive phrasing; promptText <= 1000 chars.
+        # Runway gen4.5 prompt guide: visual description (subject appearance, environment, lighting) + motion
+        # description (subject movement and camera) + temporal progression; positive phrasing; promptText <= 1000 chars.
         camera = _motion_phrase(shot)
         head = f"{camera[0].upper() + camera[1:]}: {visual}."
-        prompt = _truncate(_join(head, char_part, scene_part), 1000)
+        vision_part = " ".join(_vision_sentences(shot))
+        temporal = (
+            "As the shot progresses, the movement unfolds smoothly and continuously with natural body motion, "
+            "consistent lighting and a steadily evolving composition."
+        )
+        prompt = _truncate(_join(head, char_part, scene_part, vision_part, temporal), 1000)
 
         suggested: dict[str, Any] = {"model": "gen4.5"}
         dur_ms = shot.get("duration_ms", 5000)
@@ -372,8 +491,13 @@ class Kling30Adapter:
         warnings.extend(_english_warnings(shot, has_en))
         char_part, scene_part = _english_extras(shot)
         lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
-        # Kling: subject (appearance) + motion + scene + camera language + lighting/atmosphere; prompt <= 2500 chars.
-        prompt = _truncate(_join(lead, visual + ".", char_part, scene_part, f"Camera movement: {_motion_phrase(shot)}."), 2500)
+        # Kling 3.0 guide: subject + action -> details -> lighting -> one camera move per shot -> style; prompt <= 2500 chars.
+        vision_part = " ".join(_vision_sentences(shot))
+        prompt = _truncate(_join(
+            lead, visual + ".", char_part, scene_part, vision_part,
+            f"Camera movement: {_motion_phrase(shot)}.",
+            "Style: cinematic, photorealistic, natural lighting, rich texture, smooth natural motion and consistent character identity.",
+        ), 2500)
 
         settings_obj: dict[str, Any] = {}
         durations = constraints.get("durations_ms")
@@ -439,7 +563,9 @@ class LtxLocalAdapter:
         char_part, scene_part = _english_extras(shot)
         tail = f"The camera uses a {_motion_phrase(shot)}." if _needs_camera_vocab(visual, has_en) else ""
         audio = "Ambient natural sound matches the scene." if caps.get("native_audio") is True else ""
-        prompt = _truncate_words(_join(visual + ".", char_part, scene_part, tail, audio), 220)
+        vision_part = " ".join(_vision_sentences(shot))
+        # Lightricks LTX-2.x guide: one flowing English paragraph — action, details, appearance, environment, camera, lighting.
+        prompt = _truncate_words(_join(visual + ".", char_part, scene_part, vision_part, tail, audio), 220)
 
         fps = int(constraints.get("fps") or 24)
         dur = int(shot.get("duration_ms", 4000))
@@ -477,15 +603,12 @@ class MiniMaxH3LocalAdapter:
         self.template_version = template_version
 
     def compile(self, shot: dict, capabilities: dict) -> dict:
+        from app.services.h3_prompt import build_h3_prompt
+
         constraints = capabilities.get("constraints") or {}
-        caps = capabilities.get("capabilities") or {}
         warnings = self.validate(shot, capabilities)
         visual, has_en = _core_visual(shot)
         warnings.extend(_english_warnings(shot, has_en))
-        char_part, scene_part = _english_extras(shot)
-        lead = _shot_vocabulary(shot) if _needs_camera_vocab(visual, has_en) else ""
-        audio = "Natural synchronized ambient sound matching the scene." if caps.get("native_audio") is True else ""
-        prompt = _truncate_words(_join(lead, visual + ".", char_part, scene_part, audio), 260)
 
         fps = int(constraints.get("fps") or 24)
         dur = int(shot.get("duration_ms", 5000))
@@ -497,6 +620,46 @@ class MiniMaxH3LocalAdapter:
             frames = lo if (lo - 5) % 17 == 0 else 17 * ((lo - 5) // 17 + 1) + 5
         if hi and frames > hi:
             frames = 17 * ((hi - 5) // 17) + 5
+
+        # Official H3 templates: base modes (T2VA / I2VA / FL2VA / L2VA) use the three-field structure,
+        # Ref2VA (reference images present) uses the six-section structure.
+        roles = list(shot.get("reference_roles") or [])
+        has_first = "first_frame" in roles
+        has_last = "last_frame" in roles
+        refs_vision = [r for r in (shot.get("reference_vision") or []) if isinstance(r, dict)]
+        if has_first or has_last:
+            mode = "fl2va"
+        elif any(r.get("role") == "reference" for r in refs_vision) or "reference" in roles:
+            mode = "ref2va"
+        else:
+            mode = "t2va"
+        if mode == "ref2va":
+            # Align <Picture N> labels with the shot's reference images (captions may be missing for some/all)
+            placeholder = {"role": "reference", "summary": "", "subjects": [], "scene": "", "lighting": "", "style": "", "description_en": ""}
+            asset_refs = [a for a in (shot.get("base_required_assets") or []) if a.get("type") == "shot_reference_image"]
+            ordinary = [a for a in asset_refs if a.get("role") == "reference"] or asset_refs
+            ordinary = ordinary[:3]
+            by_id = {e.get("id"): e for e in refs_vision if e.get("id")}
+            if any(e.get("id") for e in refs_vision) and ordinary:
+                refs_vision = [by_id.get(a.get("id")) or dict(placeholder, id=a.get("id")) for a in ordinary]
+            else:
+                existing = [e for e in refs_vision if e.get("role") == "reference"] or refs_vision
+                n = min(3, max(len(ordinary), len(existing)))
+                refs_vision = (existing + [dict(placeholder) for _ in range(max(0, n - len(existing)))])[:3]
+        prompt = build_h3_prompt(
+            visual_en=visual,
+            characters_en=[c for c in (shot.get("characters_en") or []) if c],
+            scene_en=(shot.get("scene_en") or "").strip(),
+            shot_size=shot.get("shot_size") or "medium",
+            camera_angle=shot.get("camera_angle") or "eye_level",
+            camera_motion=shot.get("camera_motion") or "static",
+            mode=mode, has_first=has_first, has_last=has_last,
+            duration_s=frames / float(fps or 24),
+            refs_vision=refs_vision,
+            first_frame_en=shot.get("first_frame_en") or "",
+            last_frame_en=shot.get("last_frame_en") or "",
+        )
+
         ratio = shot.get("aspect_ratio") or "16:9"
         suggested: dict[str, Any] = {"fps": fps, "length": frames, "frame_rule": "17k+5"}
         canvas = (constraints.get("native_canvas") or {}).get(ratio)

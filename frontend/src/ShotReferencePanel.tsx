@@ -31,6 +31,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [targetShotId, setTargetShotId] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const autoAnalyzeSigRef = useRef('');
   const fileInput = useRef<HTMLInputElement>(null);
   const urlsRef = useRef<Record<string, string>>({});
 
@@ -112,7 +114,10 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         }
       }
       await load();
-      if (ok) onNotice(`已为该镜头添加 ${ok} 张参考图${imgs.length > room ? `（超出上限，忽略 ${imgs.length - room} 张）` : ''}`);
+      if (ok) {
+        onNotice(`已为该镜头添加 ${ok} 张参考图${imgs.length > room ? `（超出上限，忽略 ${imgs.length - room} 张）` : ''}`);
+        void runAnalyze(false, true);
+      }
     } finally { setBusy(false); }
   };
 
@@ -125,6 +130,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       setLocalPath('');
       await load();
       onNotice('已从本机路径导入参考图');
+      void runAnalyze(false, true);
     } catch (e) { onNotice('导入失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
@@ -145,6 +151,69 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       await load();
     } catch (e) { onNotice('删除失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
+
+  type AnalyzeResp = {
+    items: ShotReferenceImage[]; analyzed: number; skipped?: number; failed?: number; remaining?: number;
+    vision_available?: boolean; message?: string; errors?: string[]; cards_updated?: boolean;
+  };
+
+  const runAnalyze = async (force = false, silent = false): Promise<void> => {
+    setAnalyzing(true);
+    try {
+      let last: AnalyzeResp | null = null;
+      // 后端每次最多识别 6 张，如还有剩余（remaining > 0）继续请求
+      for (let i = 0; i < 2; i++) {
+        const r = await api<AnalyzeResp>(`/shots/${shot.id}/reference-images/analyze`, {
+          method: 'POST', body: JSON.stringify({ force }),
+        });
+        last = r;
+        apply(r.items || []);
+        if (r.vision_available === false) {
+          if (!silent) onNotice(r.message || '未配置支持视觉的大语言模型，无法识别图片描述');
+          return;
+        }
+        if (!r.remaining) break;
+      }
+      if (!last) return;
+      if ((last.analyzed || 0) > 0) {
+        if (!silent || last.cards_updated) {
+          onNotice(`已识别 ${last.analyzed} 张图片描述：角色、场景与提示词已按图片内容更新`);
+        }
+        window.dispatchEvent(new CustomEvent('cinepilot:vision-updated', { detail: { shotId: shot.id, cardsUpdated: !!last.cards_updated } }));
+      } else if (!silent && (last.failed || 0) > 0) {
+        onNotice('图片描述识别失败：' + (last.errors?.[0] || '视觉模型未返回有效结果'));
+      }
+    } catch (e) {
+      if (!silent) onNotice('识别图片描述失败：' + (e instanceof Error ? e.message : String(e)));
+    } finally { setAnalyzing(false); }
+  };
+
+  const analyzeOne = async (id: string): Promise<void> => {
+    setAnalyzing(true);
+    try {
+      const r = await api<{ item?: ShotReferenceImage; status?: string; vision_available?: boolean; message?: string; error?: string; cards_updated?: boolean }>(
+        `/reference-images/${id}/analyze`, { method: 'POST' },
+      );
+      if (r.vision_available === false) { onNotice(r.message || '未配置支持视觉的大语言模型，无法识别图片描述'); return; }
+      await load();
+      if (r.status === 'analyzed') {
+        onNotice('已重新识别图片描述：角色、场景与提示词已按图片内容更新');
+        window.dispatchEvent(new CustomEvent('cinepilot:vision-updated', { detail: { shotId: shot.id, cardsUpdated: !!r.cards_updated } }));
+      } else if (r.error) {
+        onNotice('识别失败：' + r.error);
+      }
+    } catch (e) { onNotice('识别失败：' + (e instanceof Error ? e.message : String(e))); } finally { setAnalyzing(false); }
+  };
+
+  // Auto-describe images that have no vision description yet (silently; only once per set of missing ids)
+  useEffect(() => {
+    const missing = items.filter(i => !i.vision).map(i => i.id).sort().join(',');
+    if (!missing) return;
+    const sig = `${shot.id}:${missing}`;
+    if (autoAnalyzeSigRef.current === sig) return;
+    autoAnalyzeSigRef.current = sig;
+    void runAnalyze(false, true);
+  }, [items, shot.id]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds(prev => {
@@ -227,12 +296,19 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
                 </label>
               </div>
               <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
+              {it.vision_summary && (
+                <div title={it.vision_description || it.vision_summary}
+                  style={{ marginTop: 4, fontSize: 11, lineHeight: 1.35, color: 'var(--text-muted, #888)', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                  {it.vision_summary}
+                </div>
+              )}
               <select value={it.role} disabled={off} aria-label={`参考图 ${idx + 1} 角色`} onChange={e => void patch(it.id, { role: e.target.value })} style={{ width: '100%', marginTop: 4, height: 28, fontSize: 12 }}>
                 {ROLE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
               <div className="row" style={{ marginTop: 4, gap: 4, flexWrap: 'nowrap', justifyContent: 'space-between' }}>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
+                <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => void analyzeOne(it.id)} title="重新识别图片描述">🔍</button>
                 <button type="button" style={iconBtnStyle} disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
               </div>
             </div>;
@@ -243,6 +319,11 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         <div className="row" style={{ marginBottom: 10, gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 'calc(12.5px * var(--font-scale))' }}>
           <button type="button" style={{ padding: '2px 8px', fontSize: 'inherit' }} onClick={() => setSelectedIds(new Set(items.map(i => i.id)))}>全选</button>
           <button type="button" style={{ padding: '2px 8px', fontSize: 'inherit' }} disabled={selectedIds.size === 0} onClick={() => setSelectedIds(new Set())}>清空选择</button>
+          <button type="button" style={{ padding: '2px 8px', fontSize: 'inherit' }} disabled={off || analyzing}
+            onClick={() => void runAnalyze(items.some(i => !i.vision), false)}
+            title="用视觉大模型识别参考图/首尾帧内容，按图片描述更新角色、场景与提示词">
+            {analyzing ? '⏳ 识别中…' : '🔍 识别图片描述'}
+          </button>
           {selectedIds.size > 0 && otherShots.length > 0 && <>
             <span className="hint">勾选 {selectedIds.size} 张 →</span>
             <select aria-label="移动到目标镜头" value={targetShotId} onChange={e => setTargetShotId(e.target.value)} style={{ width: 'auto', minWidth: 180, height: 30 }}>

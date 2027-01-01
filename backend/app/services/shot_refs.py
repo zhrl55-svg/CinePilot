@@ -36,11 +36,16 @@ def sniff_image_mime(data: bytes) -> str | None:
 
 
 def ref_to_dict(r: ShotReferenceImage) -> dict:
+    from app.services.image_vision import load_vision, vision_description_en
+
+    v = load_vision(r)
     return {
         "id": r.id, "project_id": r.project_id, "shot_id": r.shot_id, "role": r.role,
         "role_label": ROLE_LABELS.get(r.role, r.role), "order_index": r.order_index,
         "original_name": r.original_name, "mime_type": r.mime_type, "size_bytes": r.size_bytes,
         "note": r.note, "file_url": f"/api/v1/reference-images/{r.id}/file",
+        "vision": v, "vision_summary": (v.get("summary") or "") if v else "",
+        "vision_description": vision_description_en(v) if v else "",
         "created_at": r.created_at.isoformat() if r.created_at else None,
     }
 

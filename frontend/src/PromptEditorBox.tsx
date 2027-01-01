@@ -231,6 +231,16 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
     void enToCn(text);
   };
 
+  // Reference images were analyzed / described → cards and compiled prompt changed; reload compiled prompt.
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ shotId?: string }>).detail;
+      if (detail?.shotId && detail.shotId === shotId) void resetToCompiled();
+    };
+    window.addEventListener('cinepilot:vision-updated', handler);
+    return () => window.removeEventListener('cinepilot:vision-updated', handler);
+  }, [shotId, compileUrl]);
+
   const manualBrowserDownload = async () => {
     setBusyDir('en2cn');
     setDlProgress(0);

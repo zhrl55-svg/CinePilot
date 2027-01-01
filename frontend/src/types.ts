@@ -8,7 +8,11 @@ export type Issue = { severity: string; code: string; field?: string; explanatio
 export type Page = 'projects' | 'script' | 'storyboard' | 'assets' | 'models' | 'export' | 'comfyui' | 'tela';
 export type Evidence = { id: string; model_version_id: string; capability_key: string; source_url: string; source_type: string; checked_at: string; notes: string };
 export type RefRole = 'reference' | 'first_frame' | 'last_frame';
-export type ShotReferenceImage = { id: string; project_id: string; shot_id: string; role: RefRole; role_label: string; order_index: number; original_name: string; mime_type: string; size_bytes: number; note: string; file_url: string; created_at?: string | null };
+export type RefVision = {
+  summary?: string; subjects?: string[]; scene?: string; lighting?: string;
+  camera?: string; action?: string; style?: string; text_in_image?: string;
+};
+export type ShotReferenceImage = { id: string; project_id: string; shot_id: string; role: RefRole; role_label: string; order_index: number; original_name: string; mime_type: string; size_bytes: number; note: string; file_url: string; vision?: RefVision | null; vision_summary?: string; vision_description?: string; created_at?: string | null };
 export type DraftCharacter = { name: string; description?: string; appearance_en?: string; wardrobe_en?: string };
 export type DraftScene = { scene_label?: string; name?: string; location?: string; summary?: string; environment_en?: string; lighting_en?: string };
 export type AssetSummary = { created_characters: string[]; reused_characters: string[]; created_scenes: string[]; reused_scenes: string[] };

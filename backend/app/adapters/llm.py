@@ -161,16 +161,8 @@ class OpenAICompatibleProvider:
         with urllib.request.urlopen(req, timeout=timeout_s or settings.llm_timeout_s) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def complete(self, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None) -> str:
-        payload: dict = {
-            "model": self.model,
-            "temperature": 0.35,
-            "response_format": {"type": "json_object"},
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        }
+    def _chat(self, payload: dict, timeout_s: float | None) -> str:
+        """Send a chat payload, degrading optional parameters when a server rejects them."""
         try:
             for _ in range(3):
                 try:
@@ -206,6 +198,33 @@ class OpenAICompatibleProvider:
             raise LLMResponseError(f"LLM 返回响应结构无法解析：{type(exc).__name__}") from exc
         except Exception as exc:  # Never leak raw exception strings that might contain API keys
             raise LLMError(f"LLM 请求异常：{redact_secret(str(exc), [self.api_key])}") from exc
+
+    def complete(self, system_prompt: str, user_prompt: str, *, timeout_s: float | None = None) -> str:
+        payload: dict = {
+            "model": self.model,
+            "temperature": 0.35,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        return self._chat(payload, timeout_s)
+
+    def complete_vision(self, system_prompt: str, user_text: str, image_data_url: str, *, timeout_s: float | None = None) -> str:
+        """Multimodal call: one text instruction + one image (base64 data URI) to an OpenAI-compatible gateway."""
+        payload: dict = {
+            "model": self.model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": [
+                    {"type": "text", "text": user_text},
+                    {"type": "image_url", "image_url": {"url": image_data_url}},
+                ]},
+            ],
+        }
+        return self._chat(payload, timeout_s)
 
 
 def get_llm_provider(name: str | None = None, *, override: dict | None = None) -> LLMProvider:

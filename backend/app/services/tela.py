@@ -543,16 +543,33 @@ def _normalize_keyframe(path_raw: str) -> str:
 def ensure_shot_visual_en(db, shot: Shot) -> str:
     """Return shot's English visual description; if missing and LLM is configured, translate & persist it to director_notes.
 
+    Reference / keyframe image descriptions (vision analysis) are folded in first when available.
     Falls back to offline glossary translation (pure ASCII) so build_request always has an English prompt.
     """
+    from app.services.h3_prompt import _leading_sentences, _sentence
+    from app.services.image_vision import vision_entries_for_refs
     from app.services.model_registry import english_visual_of
+
     existing = english_visual_of(shot)
     if existing:
         return existing
+    vision_lead = ""
+    ventries = vision_entries_for_refs(db, shot)
+    if ventries:
+        lead_entry = next((e for e in ventries if e["role"] == "first_frame"), None) or ventries[0]
+        vision_lead = _leading_sentences(lead_entry.get("description_en") or "", 2).rstrip(".")
     action = (shot.action or "").strip()
     notes = (shot.director_notes or "").strip()
     source = action or notes
     if not source:
+        if vision_lead:
+            shot.director_notes = _sentence(vision_lead)
+            try:
+                db.add(shot)
+                db.commit()
+            except Exception:
+                db.rollback()
+            return shot.director_notes
         return ""
     # If director_notes already contains pure English lines (e.g. card mix), combine or pick English part
     import re
@@ -563,6 +580,11 @@ def ensure_shot_visual_en(db, shot: Shot) -> str:
     # Strip any residual CJK characters defensively
     visual_en = re.sub(r"[一-鿿㐀-䶿]+", "", visual_en)
     visual_en = re.sub(r"\s{2,}", " ", visual_en).strip(" ,;")
+    if vision_lead:
+        if not visual_en:
+            visual_en = vision_lead
+        elif vision_lead.lower() not in visual_en.lower():
+            visual_en = f"{_sentence(vision_lead)} {visual_en}"
     if visual_en and len(visual_en.split()) >= 6:
         # Persist into director_notes only when director_notes is currently Chinese/empty, so we don't clobber manual notes
         if not notes or re.search(r"[一-鿿㐀-䶿]", notes):
@@ -573,115 +595,133 @@ def ensure_shot_visual_en(db, shot: Shot) -> str:
             except Exception:
                 db.rollback()
         return visual_en
-    return ""
+    return vision_lead
 
 
-_SIZE_PHRASES = {
-    "extreme_wide": "extreme wide establishing shot",
-    "wide": "wide shot",
-    "medium": "medium shot",
-    "close_up": "close-up shot",
-    "extreme_close_up": "extreme close-up shot",
-}
+def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Character], scene: Scene | None, overrides: dict[str, Any], db=None) -> str:
+    """Build the official MiniMax-H3 prompt (strictly English).
 
-_ANGLE_PHRASES = {
-    "eye_level": "at eye level",
-    "low_angle": "from a low angle looking up at the subject",
-    "high_angle": "from a high angle looking down at the subject",
-    "overhead": "from a top-down overhead angle",
-    "dutch": "with a slightly tilted Dutch angle",
-    "over_shoulder": "over the shoulder of the foreground character",
-    "pov": "from a first-person point-of-view angle",
-    "worm_eye": "from an extreme low worm's-eye angle looking straight up",
-    "profile": "from a side profile angle",
-    "three_quarter": "from a three-quarter angle",
-}
-
-_MOTION_PHRASES = {
-    "static": "locked-off static camera with subtle atmospheric motion",
-    "pan": "smooth horizontal panning camera movement",
-    "tilt": "smooth vertical tilting camera movement",
-    "dolly_in": "smooth slow camera push-in (dolly in)",
-    "dolly_out": "smooth slow camera pull-out (dolly out)",
-    "tracking": "fluid tracking shot following the subject's movement",
-    "handheld": "natural handheld camera with gentle breathing movement",
-    "arc": "smooth circular arc movement orbiting around the subject",
-    "crane_up": "graceful crane camera rising upward to reveal the scene",
-    "crane_down": "smooth crane camera descending downward toward the subject",
-    "whip_pan": "quick whip-pan camera motion settling onto the subject",
-    "steadicam": "steady floating steadicam movement gliding through the space",
-}
-
-
-def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Character], scene: Scene | None, overrides: dict[str, Any]) -> str:
-    """Build the official 6-section MiniMax-H3 prompt (strictly English text; no Chinese card/action fragments)."""
+    Template follows the H3 guide: T2VA / I2VA / FL2VA / L2VA use the three-field structure
+    (integrated_multimodal_description + overall_soundscape + non_diegetic_music, with an alignment
+    instruction line for image modes); Ref2VA uses the six-section structure.
+    When db is provided, vision descriptions of reference / keyframe images enrich characters, scene and prompt.
+    """
     explicit = overrides.get("prompt")
     if isinstance(explicit, str) and explicit.strip():
         return explicit.strip()
 
-    from app.services.model_registry import _english_values, english_visual_of
+    from app.services.h3_prompt import build_h3_prompt
+    from app.services.model_registry import _english_values, english_shot_context, english_visual_of, vision_prompt_sentences
 
+    characters_en: list[str] = []
+    scene_en = ""
+    refs_vision: list[dict] = []
+    first_frame_en = ""
+    last_frame_en = ""
+    shot_refs_roles: list[str] = []
     visual_en = overrides.get("visual_en") if isinstance(overrides.get("visual_en"), str) else ""
-    visual_en = (visual_en or english_visual_of(shot) or "").strip()
-    if overrides.get("use_h3_template") is False:
-        parts = [visual_en] if visual_en else ["Cinematic shot, photorealistic, natural lighting, shallow depth of field."]
+    visual_en = (visual_en or "").strip()
+    if db is not None:
+        ectx = english_shot_context(db, shot)
+        characters_en = list(ectx.get("characters_en") or [])
+        scene_en = ectx.get("scene_en") or ""
+        refs_vision = list(ectx.get("reference_vision") or [])
+        first_frame_en = ectx.get("first_frame_en") or ""
+        last_frame_en = ectx.get("last_frame_en") or ""
+        if not visual_en:
+            visual_en = (ectx.get("visual_en") or ectx.get("vision_visual_en") or "").strip()
+        from app.services.shot_refs import generation_refs
+        shot_refs_roles = [r.role for r in generation_refs(db, shot)["all"]]
+    else:
         for c in (characters or [])[:4]:
             en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
             if en:
-                parts.append("Keep character appearance consistent: " + en + ".")
+                characters_en.append(en)
         if scene:
-            sen = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
-            if sen:
-                parts.append("Setting: " + sen + ".")
+            scene_en = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
+        if not visual_en:
+            visual_en = (english_visual_of(shot) or "").strip()
+        refs_vision = [r for r in (overrides.get("_refs_vision") or []) if isinstance(r, dict)]
+        shot_refs_roles = list(overrides.get("reference_roles") or [r.get("role") for r in refs_vision if r.get("role")])
+        first_frame_en = next((e.get("description_en") or "" for e in refs_vision if e.get("role") == "first_frame"), "")
+        last_frame_en = next((e.get("description_en") or "" for e in refs_vision if e.get("role") == "last_frame"), "")
+        if not visual_en and refs_vision:
+            visual_en = first_frame_en or last_frame_en or refs_vision[0].get("description_en") or ""
+
+    if overrides.get("use_h3_template") is False:
+        parts = [visual_en] if visual_en else ["Cinematic shot, photorealistic, natural lighting, shallow depth of field."]
+        for en in characters_en[:4]:
+            parts.append("Keep character appearance consistent: " + en + ".")
+        if scene_en:
+            parts.append("Setting: " + scene_en + ".")
+        parts.extend(vision_prompt_sentences({"reference_vision": refs_vision}))
         return "\n".join(parts)
 
-    lines = ["subject_definitions:"]
-    if characters:
-        for i, c in enumerate(characters[:4], 1):
-            en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
-            if en:
-                lines.append(f"<Subject {i}>: {en}.")
-            else:
-                # Never fall back to Chinese name/description in the English prompt
-                lines.append(f"<Subject {i}>: the main character shown in the shot.")
-    else:
-        lines.append("<Subject 1>: the main subject described in the shot.")
-    if scene:
-        sen = ", ".join(_english_values(scene.environment or {}, scene.lighting or {}))
-        if sen:
-            lines.append(f"<Scene 1>: {sen}.")
+    mode = overrides.get("_mode")
+    has_first = overrides.get("_has_first")
+    has_last = overrides.get("_has_last")
+    if has_first is None:
+        has_first = "first_frame" in shot_refs_roles
+    if has_last is None:
+        has_last = "last_frame" in shot_refs_roles
+    if mode is None:
+        if has_first or has_last:
+            mode = "fl2va"
+        elif refs_vision or any(r == "reference" for r in shot_refs_roles):
+            mode = "ref2va"
         else:
-            lines.append("<Scene 1>: the environment described in the shot.")
-    else:
-        lines.append("<Scene 1>: the environment described in the shot.")
+            mode = "t2va"
 
-    summary_text = visual_en.rstrip(".") if visual_en else "A cinematic moment captured in the scene, smooth and natural motion"
-    lines += ["", "summary:", f"[reference generation] {summary_text}", "", "retention_analysis:"]
-    if characters:
-        for i in range(1, min(len(characters), 4) + 1):
-            lines.append(f"<Subject {i}> (throughout [Shot 1]): face, identity, hair, and clothing fully_preserved.")
-    if scene:
-        lines.append("<Scene 1> (throughout [Shot 1]): location, lighting, and atmosphere fully_preserved.")
+    frames = overrides.get("_frames")
+    try:
+        duration_s = int(frames) / 24.0 if frames not in (None, "") else compute_h3_frames(int(getattr(shot, "duration_ms", 5000) or 5000))[0] / 24.0
+    except (TypeError, ValueError):
+        duration_s = 3.0
 
-    size_raw = (shot.shot_size or "medium").strip()
-    angle_raw = (shot.camera_angle or "eye_level").strip()
-    motion_raw = (shot.camera_motion or "static").strip()
-    size_phrase = _SIZE_PHRASES.get(size_raw, f"{size_raw} shot")
-    angle_phrase = _ANGLE_PHRASES.get(angle_raw, "at a cinematic camera angle")
-    motion_phrase = _MOTION_PHRASES.get(motion_raw, "smooth cinematic camera movement")
-    shot_desc = f"[Shot 1] {size_phrase}, {angle_phrase}, with {motion_phrase}. {summary_text}."
-    lines += [
-        "", "detailed_description:", shot_desc, "",
-        "overall_soundscape: Natural ambient sound matching the scene; subtle movement and environment tones.",
-        "", "non_diegetic_music: N/A",
-    ]
-    return "\n".join(lines)
+    if str(mode or "t2va").strip().lower() == "ref2va":
+        # Align <Picture N> labels with the reference images actually sent to Ref2VA (captions may be missing).
+        placeholder = {"role": "reference", "summary": "", "subjects": [], "scene": "", "lighting": "", "style": "", "description_en": ""}
+        refs_source = overrides.get("_refs_source")
+        if db is not None and refs_source != "overrides":
+            from app.services.shot_refs import generation_refs
+            grouped = generation_refs(db, shot)
+            ordered = [r for r in grouped["all"] if r.role == "reference"] or list(grouped["all"])
+            if overrides.get("_ref_count"):
+                ordered = ordered[: int(overrides["_ref_count"])]
+            ordered = ordered[:3]
+            if ordered:
+                by_id = {e.get("id"): e for e in refs_vision if e.get("id")}
+                refs_vision = [by_id.get(r.id) or dict(placeholder, id=r.id) for r in ordered]
+        else:
+            try:
+                target_ref_count = min(3, int(overrides.get("_ref_count") or 0))
+            except (TypeError, ValueError):
+                target_ref_count = 0
+            have = sum(1 for e in refs_vision if e.get("role") == "reference")
+            if target_ref_count > have:
+                refs_vision = list(refs_vision) + [dict(placeholder) for _ in range(target_ref_count - have)]
+
+    return build_h3_prompt(
+        visual_en=visual_en, characters_en=characters_en, scene_en=scene_en,
+        shot_size=getattr(shot, "shot_size", "medium") or "medium",
+        camera_angle=getattr(shot, "camera_angle", "eye_level") or "eye_level",
+        camera_motion=getattr(shot, "camera_motion", "static") or "static",
+        mode=str(mode or "t2va"), has_first=bool(has_first), has_last=bool(has_last),
+        duration_s=duration_s, refs_vision=refs_vision,
+        first_frame_en=first_frame_en, last_frame_en=last_frame_en,
+    )
 
 
 def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = None) -> dict:
     """Validate shot + overrides and build the POST /v1/videos payload (raises ApiError on invalid input)."""
     overrides = dict(overrides or {})
     project = db.get(Project, shot.project_id)
+    # Ensure reference / keyframe images have vision descriptions so cards & prompt follow the pictures
+    try:
+        from app.services.image_vision import ensure_refs_described
+        ensure_refs_described(db, shot, limit=5)
+    except Exception:
+        pass
     characters = list(shot.characters or [])
     scene = shot.scene
     refs_raw = _split_refs(overrides.get("refs"))
@@ -723,7 +763,6 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
         from app.services.model_registry import english_visual_of
         if not english_visual_of(shot):
             ensure_shot_visual_en(db, shot)
-    prompt = compile_h3_prompt(shot, project, characters, scene, overrides)
     warnings: list[str] = []
     first_frame = ""
     last_frame = ""
@@ -779,6 +818,15 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
         warnings.append(frame_note)
     if frames not in (73, 90, 107, 124, 141, 192, 243, 362, 651):
         warnings.append(f"帧数 {frames} 属于合法 17k+5 网格，但本机仅实测过 73 帧；若 mp4 封装失败请改用 73 帧。")
+
+    compile_overrides = dict(overrides)
+    compile_overrides["_mode"] = mode
+    compile_overrides["_has_first"] = bool(first_frame)
+    compile_overrides["_has_last"] = bool(last_frame)
+    compile_overrides["_frames"] = frames
+    compile_overrides["_ref_count"] = len(refs) if mode == "ref2va" else 0
+    compile_overrides["_refs_source"] = refs_source
+    prompt = compile_h3_prompt(shot, project, characters, scene, compile_overrides, db=db)
 
     seed_raw = overrides.get("seed")
     if seed_raw in (None, ""):

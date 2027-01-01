@@ -127,7 +127,9 @@ def test_tela_h3_template_uses_english_visual_and_card_descriptions(client, monk
     with main_mod.SessionLocal() as db:
         shot = db.get(Shot, shot_id)
         text = compile_h3_prompt(shot, None, list(shot.characters or []), shot.scene, {})
-    assert "subject_definitions:" in text and "detailed_description:" in text
+    # Shot without reference images -> official T2VA three-field structure
+    assert "integrated_multimodal_description:" in text and "overall_soundscape:" in text
+    assert "subject_definitions:" not in text
     assert not CJK.search(text), text
     assert "sharp short black bob" in text and "rain-streaked windows" in text
 

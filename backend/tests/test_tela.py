@@ -165,7 +165,11 @@ def test_tela_preflight_submit_poll_download(client, tela_env, monkeypatch):
     assert pf["ok"] is True, pf
     assert pf["computed_frames"] == 73 and pf["mode"] == "t2va"
     assert pf["request_preview"]["size"] == "1312x736"
-    assert "subject_definitions:" in pf["compiled_prompt_text"] and "detailed_description:" in pf["compiled_prompt_text"]
+    # T2VA uses the official three-field H3 structure (no subject_definitions / detailed_description)
+    assert "integrated_multimodal_description:" in pf["compiled_prompt_text"]
+    assert "overall_soundscape:" in pf["compiled_prompt_text"]
+    assert "non_diegetic_music:" in pf["compiled_prompt_text"]
+    assert "subject_definitions:" not in pf["compiled_prompt_text"]
     assert record["submitted"] == []  # preflight never submits
 
     # Submit without explicit GPU confirmation must be rejected
@@ -353,8 +357,12 @@ def test_tela_prompt_pure_english_and_diverse_camera(monkeypatch):
     txt = compile_h3_prompt(shot, None, [char], scene, {})
     assert english_visual_of(shot) != ""
     assert not any("一" <= ch <= "龥" for ch in txt), txt
+    # Official T2VA three-field template, natural-English camera motion (type + amplitude + speed)
+    assert txt.startswith("integrated_multimodal_description:")
+    assert "overall_soundscape:" in txt and "non_diegetic_music: N/A" in txt
+    assert "subject_definitions:" not in txt and "detailed_description:" not in txt
     assert "from a low angle looking up at the subject" in txt
-    assert "smooth slow camera push-in (dolly in)" in txt
+    assert "The camera pushes in with small amplitude at slow speed toward the subject." in txt
     assert "teenage boy with messy dark hair" in txt and "moonlit shallow riverbank" in txt
 
     # Card without English descriptions must never fall back to Chinese names/desc

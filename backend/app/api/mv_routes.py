@@ -108,12 +108,18 @@ def shot_compiled_prompt(shot_id: str, engine: str = "tela", template: bool = Tr
     shot = db.get(Shot, shot_id)
     if not shot:
         raise ApiError(404, "SHOT_NOT_FOUND")
+    # Analyze reference / keyframe images lacking a vision caption (cached per file; no-op when no vision LLM configured)
+    try:
+        from app.services.image_vision import ensure_refs_described
+        ensure_refs_described(db, shot, limit=5)
+    except Exception:
+        pass
     from app.services.model_registry import english_default_prompt, english_visual_of
     plain_en = english_default_prompt(db, shot)
     cn = (shot.action or "").strip()
     if engine == "tela":
         from app.services.tela import compile_h3_prompt
-        text = compile_h3_prompt(shot, shot.project, list(shot.characters or []), shot.scene, {"use_h3_template": template})
+        text = compile_h3_prompt(shot, shot.project, list(shot.characters or []), shot.scene, {"use_h3_template": template}, db=db)
     else:
         text = plain_en
     return {"prompt": text, "plain_english": plain_en, "cn": cn, "has_visual_en": bool(english_visual_of(shot))}

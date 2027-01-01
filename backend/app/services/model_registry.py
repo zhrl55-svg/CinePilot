@@ -402,6 +402,62 @@ def english_visual_of(shot: Shot) -> str:
     return ""
 
 
+def _vision_context(db: Session, shot: Shot) -> dict[str, Any]:
+    """Vision descriptions of the shot's reference / first-frame / last-frame images (analyzed via LLM)."""
+    from app.services.image_vision import vision_entries_for_refs
+
+    entries = vision_entries_for_refs(db, shot)
+    ff = next((e for e in entries if e["role"] == "first_frame"), None)
+    lf = next((e for e in entries if e["role"] == "last_frame"), None)
+    ordered = ([ff] if ff else []) + ([lf] if lf else []) + [e for e in entries if e["role"] not in ("first_frame", "last_frame")]
+    subjects: list[str] = []
+    for e in ordered:
+        for s in e.get("subjects") or []:
+            if s and s not in subjects:
+                subjects.append(s)
+    scene_parts: list[str] = []
+    for e in ordered:
+        for k in ("scene", "lighting"):
+            bit = (e.get(k) or "").strip().rstrip(".")
+            if bit and not any(bit.lower() in b.lower() or b.lower() in bit.lower() for b in scene_parts):
+                scene_parts.append(bit)
+    first_frame_en = ff["description_en"] if ff else ""
+    last_frame_en = lf["description_en"] if lf else ""
+    vision_visual_en = first_frame_en or last_frame_en or (ordered[0]["description_en"] if ordered else "")
+    return {
+        "reference_vision": entries,
+        "vision_subjects_en": subjects,
+        "vision_scene_en": ", ".join(scene_parts),
+        "vision_scene_parts": scene_parts,
+        "first_frame_en": first_frame_en,
+        "last_frame_en": last_frame_en,
+        "vision_visual_en": vision_visual_en,
+    }
+
+
+def vision_prompt_sentences(ctx: dict[str, Any], *, brief: bool = False) -> list[str]:
+    """English sentences describing what the shot's reference / keyframe images actually show."""
+    entries = ctx.get("reference_vision") or []
+    if not entries:
+        return []
+
+    def _short(e: dict) -> str:
+        return ((e.get("summary") if brief else e.get("description_en")) or e.get("description_en") or e.get("summary") or "").strip().rstrip(".")
+
+    out: list[str] = []
+    ff = next((e for e in entries if e.get("role") == "first_frame"), None)
+    lf = next((e for e in entries if e.get("role") == "last_frame"), None)
+    refs = [e for e in entries if e.get("role") == "reference"]
+    if ff and _short(ff):
+        out.append("The first frame shows: " + _short(ff) + ".")
+    if lf and _short(lf):
+        out.append("The last frame shows: " + _short(lf) + ".")
+    for i, e in enumerate(refs, 1):
+        if _short(e):
+            out.append(f"Reference image {i} shows: {_short(e)}.")
+    return out
+
+
 def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
     """English building blocks shared by prompt compilation, ComfyUI submission and tela H3 templates."""
     chars = [c for c in (db.get(Character, cid) for cid in shot_character_ids(db, shot.id)) if c]
@@ -417,15 +473,33 @@ def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
             asset_warnings.append(f"[CHARACTER_NO_ENGLISH] 角色「{c.name}」缺少英文外观/服装描述，英文提示词中无法锁定其外貌；可在「角色与场景」页补充英文外观")
     scene = db.get(Scene, shot.scene_id) if shot.scene_id else None
     scene_en = ", ".join(_english_values(scene.environment or {}, scene.lighting or {})) if scene else ""
+
+    vctx = _vision_context(db, shot)
+    # When reference / keyframe images were analyzed, characters and scene in the prompt follow the images:
+    # image-derived subject descriptions fill missing card English and enrich what the cards already say.
+    for s in vctx["vision_subjects_en"]:
+        low = s.lower()
+        if not any(low in c.lower() or c.lower() in low for c in characters_en):
+            characters_en.append(s)
+    scene_parts = [scene_en] if scene_en else []
+    for bit in vctx["vision_scene_parts"]:
+        if not any(bit.lower() in p.lower() or p.lower() in bit.lower() for p in scene_parts):
+            scene_parts.append(bit)
+    scene_en_out = ", ".join(p for p in scene_parts if p)
+
     return {
-        "visual_en": english_visual_of(shot), "characters_en": characters_en, "scene_en": scene_en,
+        "visual_en": english_visual_of(shot), "characters_en": characters_en, "scene_en": scene_en_out,
         "asset_warnings": asset_warnings, "characters": chars, "scene": scene,
+        "reference_vision": vctx["reference_vision"], "vision_subjects_en": vctx["vision_subjects_en"],
+        "vision_scene_en": vctx["vision_scene_en"], "first_frame_en": vctx["first_frame_en"],
+        "last_frame_en": vctx["last_frame_en"], "vision_visual_en": vctx["vision_visual_en"],
     }
 
 
 def english_default_prompt(db: Session, shot: Shot) -> str:
     """Plain English prompt for local generation when the user did not type one (never leaks Chinese action)."""
     ctx = english_shot_context(db, shot)
+    img_sents = vision_prompt_sentences(ctx, brief=True)
     if not ctx["visual_en"]:
         act = (shot.action or "").strip()
         from app.adapters.video_models import is_english
@@ -439,16 +513,24 @@ def english_default_prompt(db: Session, shot: Shot) -> str:
             extra.append("Characters: " + "; ".join(ctx["characters_en"]))
         if ctx["scene_en"]:
             extra.append("Setting: " + ctx["scene_en"])
+        extra.extend(img_sents)
         return (base.rstrip(".") + (", " + ", ".join(extra) if extra else "") + ".").strip()
     parts = [ctx["visual_en"].rstrip(".") + "."]
     if ctx["characters_en"]:
         parts.append("Keep character appearance consistent: " + "; ".join(ctx["characters_en"]) + ".")
     if ctx["scene_en"]:
         parts.append(f"Setting: {ctx['scene_en']}.")
+    parts.extend(img_sents)
     return " ".join(parts)
 
 
 def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_compatibility: bool = True) -> tuple[dict, list[dict]]:
+    # Analyze reference / keyframe images lacking a vision caption so characters, scene and prompt follow the pictures
+    try:
+        from app.services.image_vision import ensure_refs_described
+        ensure_refs_described(db, shot, limit=5)
+    except Exception:
+        pass
     char_ids = shot_character_ids(db, shot.id)
     ectx = english_shot_context(db, shot)
     chars = ectx["characters"]
@@ -505,6 +587,9 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
         positive_prompt = " ".join(parts)
         if shot.director_notes:
             positive_prompt += f" Director notes: {shot.director_notes.strip()}."
+        for sent in vision_prompt_sentences(ectx):
+            if sent not in positive_prompt:
+                positive_prompt += " " + sent
 
     issues = []
     proj = shot.project if shot.project else None
@@ -532,6 +617,9 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
             "visual_en": english_visual, "characters_en": characters_en, "scene_en": scene_en,
             "asset_warnings": asset_warnings,
             "reference_roles": [r.role for r in shot_refs],
+            "reference_vision": ectx["reference_vision"],
+            "first_frame_en": ectx["first_frame_en"], "last_frame_en": ectx["last_frame_en"],
+            "vision_visual_en": ectx["vision_visual_en"],
         }
         caps_payload = {"capabilities": model.capabilities or {}, "constraints": model.constraints or {}, "_compat_issues": issues}
         compiled = adapter.compile(shot_ctx, caps_payload)

@@ -1,0 +1,329 @@
+"""Vision descriptions of reference / keyframe images and official model prompt templates."""
+import json
+import re
+
+CJK = re.compile(r"[\u3400-\u9fff]")
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+VISION_REPLY = json.dumps({
+    "summary": "A young woman in a red wool coat stands on a rainy neon street at night.",
+    "subjects": [
+        "a young woman with long chestnut hair, wearing a red wool coat and black boots, holding a transparent umbrella, calm expression"
+    ],
+    "scene": "a wet city street with glowing neon signs and rain puddles",
+    "lighting": "night, cold blue neon with warm red reflections",
+    "camera": "medium shot, slight low angle, shallow depth of field",
+    "action": "standing still and looking slightly to the left",
+    "style": "cinematic photorealistic film still",
+    "text_in_image": "",
+}, ensure_ascii=False)
+
+
+class FakeVisionProvider:
+    def __init__(self):
+        self.calls = []
+
+    def complete_vision(self, system_prompt, user_text, image_data_url, *, timeout_s=None):
+        self.calls.append({"system": system_prompt, "user": user_text, "image": image_data_url[:32]})
+        return "```json\n" + VISION_REPLY + "\n```"
+
+
+def _make_shot(client, duration_ms=3000):
+    pid = client.post("/api/v1/projects", json={"name": "识图测试", "aspect_ratio": "16:9"}).json()["id"]
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={
+        "order_index": 0, "start_ms": 0, "duration_ms": duration_ms,
+        "action": "女孩在雨中撑伞旋转", "shot_size": "medium", "camera_angle": "eye_level", "camera_motion": "dolly_in",
+    }).json()
+    return pid, shot
+
+
+def _upload(client, shot_id, name="a.png", role="reference"):
+    r = client.post(f"/api/v1/shots/{shot_id}/reference-images?filename={name}&role={role}", content=PNG, headers={"Content-Type": "image/png"})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _attach_blank_cards(pid, shot_id):
+    import app.main as main_mod
+    from app.db.models import Character, Scene, Shot, ShotCharacter
+
+    with main_mod.SessionLocal() as db:
+        c = Character(project_id=pid, name="女主", description="女孩", appearance={}, wardrobe={})
+        sc = Scene(project_id=pid, name="雨夜街头", location="街角", description="", environment={}, lighting={})
+        db.add_all([c, sc])
+        db.flush()
+        shot = db.get(Shot, shot_id)
+        shot.scene_id = sc.id
+        db.add(ShotCharacter(shot_id=shot_id, character_id=c.id))
+        db.commit()
+        return c.id, sc.id
+
+
+def test_analyze_reference_images_fills_cards_and_compiles_prompts(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Character, Scene
+    from app.services import image_vision
+
+    fake = FakeVisionProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+
+    pid, shot = _make_shot(client)
+    cid, sid = _attach_blank_cards(pid, shot["id"])
+    ff = _upload(client, shot["id"], "first.png", "first_frame")
+    ref = _upload(client, shot["id"], "hero.png", "reference")
+
+    r = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["vision_available"] is True and body["analyzed"] == 2 and body["remaining"] == 0
+    assert len(fake.calls) == 2
+    assert fake.calls[0]["image"].startswith("data:image/png;base64,")
+    assert "first frame" in fake.calls[0]["user"].lower()
+    items = {i["id"]: i for i in body["items"]}
+    assert "red wool coat" in items[ff["id"]]["vision_summary"]
+    assert items[ref["id"]]["vision"]["subjects"] and not CJK.search(items[ref["id"]]["vision_description"])
+    assert body["cards_updated"] is True
+
+    # Blank English card fields were filled from the image descriptions (vision subjects/scene/lighting)
+    with main_mod.SessionLocal() as db:
+        c = db.get(Character, cid)
+        s = db.get(Scene, sid)
+        assert "red wool coat" in (c.appearance or {}).get("en", "")
+        assert "neon" in (s.environment or {}).get("en", "")
+        assert "neon" in (s.lighting or {}).get("en", "")
+
+    # Cached: second call skips without calling the vision model again
+    again = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={}).json()
+    assert again["analyzed"] == 0 and again["skipped"] == 2 and len(fake.calls) == 2
+
+    # Force single re-analysis
+    one = client.post(f"/api/v1/reference-images/{ref['id']}/analyze").json()
+    assert one["status"] == "analyzed" and one["analyzed"] == 1 and len(fake.calls) == 3
+
+    # Tela compiled prompt (engine=tela): first frame present -> official I2VA alignment + three-field body
+    compiled = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()
+    text = compiled["prompt"]
+    assert not CJK.search(text), text
+    assert text.startswith("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description:")
+    assert "overall_soundscape:" in text and "non_diegetic_music: N/A" in text
+    assert "red wool coat" in text and "neon" in text
+    assert "subject_definitions:" not in text
+
+
+def test_analyze_without_vision_llm_degrades_gracefully(client):
+    pid, shot = _make_shot(client)
+    _upload(client, shot["id"], "a.png", "reference")
+    r = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={"force": True})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["vision_available"] is False and body["analyzed"] == 0
+    assert "未配置" in body["message"]
+    one = client.post(f"/api/v1/reference-images/{body['items'][0]['id']}/analyze").json()
+    assert one["vision_available"] is False and one["status"] == "unavailable"
+
+
+def test_compiled_prompt_endpoint_auto_describes_refs_once(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Character
+    from app.services import image_vision
+
+    fake = FakeVisionProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    pid, shot = _make_shot(client)
+    cid, _ = _attach_blank_cards(pid, shot["id"])
+    _upload(client, shot["id"], "hero.png", "reference")
+
+    first = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert len(fake.calls) == 1
+    assert not CJK.search(first)
+    assert first.startswith("subject_definitions:\n") and "red wool coat" in first and "neon" in first
+    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in first
+
+    # Cached: second request does not call the vision model again
+    again = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert len(fake.calls) == 1 and "red wool coat" in again
+    with main_mod.SessionLocal() as db:
+        assert "red wool coat" in (db.get(Character, cid).appearance or {}).get("en", "")
+
+
+def test_tela_build_request_auto_describes_missing_refs(client, monkeypatch):
+    import app.main as main_mod
+    from app.db.models import Shot
+    from app.services import image_vision
+    from app.services.tela import build_request
+
+    fake = FakeVisionProvider()
+    monkeypatch.setattr(image_vision, "_default_provider", lambda: fake)
+    pid, shot = _make_shot(client, duration_ms=3000)
+    _attach_blank_cards(pid, shot["id"])
+    _upload(client, shot["id"], "first.png", "first_frame")
+    with main_mod.SessionLocal() as db:
+        req = build_request(db, db.get(Shot, shot["id"]), {})
+    assert len(fake.calls) == 1
+    assert req["mode"] == "fl2va" and req["first_frame"].endswith(".png") and req["last_frame"] == ""
+    assert not CJK.search(req["prompt"])
+    assert req["prompt"].startswith(
+        "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+        "integrated_multimodal_description:"
+    )
+    assert "red wool coat" in req["prompt"] and "neon" in req["prompt"]
+
+
+def test_ref2va_without_vision_still_labels_reference_pictures(client):
+    pid, shot = _make_shot(client)
+    _upload(client, shot["id"], "hero.png", "reference")
+    r = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela")
+    text = r.json()["prompt"]
+    assert not CJK.search(text)
+    assert text.startswith("subject_definitions:\n") and "<Picture 1>" in text
+    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in text
+
+
+def test_h3_official_templates_all_variants():
+    from app.services.h3_prompt import build_h3_prompt
+
+    base = dict(
+        visual_en="A woman turns slowly under an umbrella in a neon street.",
+        characters_en=["a young woman in a red wool coat"],
+        scene_en="a wet city street with glowing neon signs",
+        shot_size="medium", camera_angle="eye_level", camera_motion="dolly_in", duration_s=5.0,
+    )
+
+    # T2VA: no alignment line, three core fields, natural-English camera motion
+    t2 = build_h3_prompt(**base, mode="t2va")
+    assert t2.startswith("integrated_multimodal_description: [Shot 1] Live-action, cinematic, medium shot, at eye level.")
+    assert "\noverall_soundscape: " in t2 and t2.endswith("non_diegetic_music: N/A")
+    assert "The camera pushes in with small amplitude at slow speed toward the subject." in t2
+    assert "subject_definitions:" not in t2 and "detailed_description:" not in t2
+
+    # I2VA: exact alignment line + blank line + three fields
+    i2 = build_h3_prompt(**base, mode="fl2va", has_first=True, has_last=False, first_frame_en="A woman holds a red umbrella.")
+    assert i2.startswith(
+        "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+        "integrated_multimodal_description:"
+    )
+    assert "<Picture 1>" in i2 and "A woman holds a red umbrella" in i2
+
+    # FL2VA: bare Picture 1 / Picture 2 / Shot N, S.SS = duration with two decimals
+    fl = build_h3_prompt(**base, mode="fl2va", has_first=True, has_last=True,
+                         first_frame_en="A woman holds a red umbrella.", last_frame_en="She spins under neon lights.")
+    assert fl.startswith(
+        "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+        "Picture 2 (from Shot 1) aligns with the 5.00-second mark of the target video.\n\nintegrated_multimodal_description:"
+    )
+    assert "ends exactly on <Picture 2>" in fl
+
+    # L2VA: bracketed <Picture 1> and [Shot N]
+    l2 = build_h3_prompt(**base, mode="fl2va", has_first=False, has_last=True, last_frame_en="She spins under neon lights.")
+    assert l2.startswith(
+        "How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 5.00-second mark of the target video.\n\n"
+        "integrated_multimodal_description:"
+    )
+
+    # Ref2VA: six sections; <Picture N> cited inside subject/scene definitions; official retention format
+    refs = [{
+        "role": "reference", "summary": "A woman in a red coat on a rainy neon street.",
+        "subjects": ["a young woman with long chestnut hair in a red wool coat"],
+        "scene": "a wet city street with glowing neon signs", "lighting": "cold blue neon at night",
+        "style": "cinematic photorealistic film still",
+        "description_en": "A woman in a red coat on a rainy neon street. Visible subjects: a young woman in a red wool coat. Setting: a wet city street with glowing neon signs. Lighting: cold blue neon at night. Visual style: cinematic photorealistic film still.",
+    }]
+    rf = build_h3_prompt(**base, mode="ref2va", refs_vision=refs)
+    order = ["subject_definitions:", "summary:", "retention_analysis:", "detailed_description:", "overall_soundscape:", "non_diegetic_music: N/A"]
+    positions = [rf.index(name) for name in order]
+    assert positions == sorted(positions), rf
+    defs = rf.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
+    assert any(line.startswith("<Subject 1> is the character shown in <Picture 1>:") for line in defs)
+    assert any(line.startswith("<Scene 1> is the setting") for line in defs)
+    assert not any(line.startswith("<Picture 1>:") for line in defs)  # no standalone picture entry for content refs
+    assert "[reference generation]" in rf
+    retention = rf.split("retention_analysis:\n", 1)[1].split("\n\ndetailed_description:", 1)[0]
+    assert "<Subject 1> (appears in [Shot 1]): fully_preserved - " in retention
+    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in retention
+    detailed = rf.split("detailed_description:\n", 1)[1].split("\n\noverall_soundscape:", 1)[0]
+    style_before = detailed.split("[Shot 1]", 1)[0]
+    assert 1 <= len([s for s in re.split(r"(?<=[.!?])\s+", style_before.strip()) if s]) <= 2
+    assert "The shot features <Subject 1>." in detailed and "Setting: <Scene 1>." in detailed
+    assert not CJK.search(rf)
+
+    # Reference images without vision captions still get <Picture N> labels cited in definitions/retention
+    rf_plain = build_h3_prompt(**base, mode="ref2va", refs_vision=[{"role": "reference"}])
+    assert rf_plain.startswith("subject_definitions:\n") and "<Picture 1>" in rf_plain
+    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in rf_plain
+    assert not CJK.search(rf_plain)
+
+
+def test_model_adapters_follow_official_guides_with_vision(client, monkeypatch):
+    from app.adapters.video_models import (
+        GeminiOmniFlashAdapter,
+        Kling30Adapter,
+        LtxLocalAdapter,
+        MiniMaxH3LocalAdapter,
+        RunwayGen45Adapter,
+        Seedance20Adapter,
+    )
+
+    vision_entry = {
+        "role": "reference", "summary": "A woman in a red coat on a rainy neon street.",
+        "subjects": ["a young woman in a red wool coat"], "scene": "a wet city street with glowing neon signs",
+        "lighting": "cold blue neon at night", "style": "cinematic photorealistic film still",
+        "description_en": "A woman in a red coat on a rainy neon street. Visible subjects: a young woman with long chestnut hair, wearing a red wool coat. Setting: a wet city street with glowing neon signs. Lighting: cold blue neon at night.",
+    }
+    first_entry = dict(vision_entry, role="first_frame")
+    ctx = {
+        "shot_size": "medium", "camera_angle": "eye_level", "camera_motion": "dolly_in",
+        "action": "女孩在雨中撑伞旋转", "narrative_purpose": "", "director_notes": "",
+        "duration_ms": 4000, "aspect_ratio": "16:9", "scene_name": "",
+        "character_names": [],
+        "base_required_assets": [
+            {"type": "shot_reference_image", "role": "first_frame", "name": "first.png"},
+            {"type": "shot_reference_image", "role": "reference", "name": "hero.png"},
+        ],
+        "visual_en": "Medium shot at eye level: the woman spins slowly with her umbrella in the rain.",
+        "characters_en": ["a young woman with long chestnut hair, wearing a red wool coat"],
+        "scene_en": "a wet city street with glowing neon signs",
+        "asset_warnings": [], "reference_roles": ["first_frame", "reference"],
+        "reference_vision": [first_entry, vision_entry],
+        "first_frame_en": first_entry["description_en"], "last_frame_en": "",
+        "vision_visual_en": "A woman in a red coat on a rainy neon street.",
+    }
+    caps = {"capabilities": {"native_audio": True}, "constraints": {"fps": 24}}
+
+    gemini = GeminiOmniFlashAdapter().compile(ctx, caps)["positive_prompt"]
+    assert not CJK.search(gemini)
+    assert "Use the provided first-frame image as the exact opening frame of the video" in gemini
+    assert "Use reference image 1 as the visual reference" in gemini
+    assert "<FIRST_FRAME>" not in gemini and "red wool coat" in gemini
+
+    seedance = Seedance20Adapter().compile(ctx, caps)["positive_prompt"]
+    assert not CJK.search(seedance)
+    assert "Subject binding:" in seedance and "<Subject 1>" in seedance
+    assert "Shot 1: Medium shot, slow dolly-in push." in seedance
+    assert "The first frame shows" in seedance and "Reference image 1 shows" in seedance
+    assert "Quality and style:" in seedance and "Constraints: no subtitles, no captions, no watermark, no logo" in seedance
+    assert "red wool coat" in seedance and "rain-streaked" not in seedance
+
+    runway = RunwayGen45Adapter().compile(ctx, caps)["positive_prompt"]
+    assert runway.startswith("Slow dolly-in push:") and len(runway) <= 1000 and not CJK.search(runway)
+    assert "As the shot progresses" in runway
+
+    kling = Kling30Adapter().compile(ctx, caps)["positive_prompt"]
+    assert not CJK.search(kling)
+    assert "Camera movement: slow dolly-in push." in kling and "Style: cinematic, photorealistic" in kling
+    assert kling.index("The first frame shows") < kling.index("Camera movement:")
+
+    ltx = LtxLocalAdapter("ltx-2.5", "ltx-2.5-local-v1").compile(ctx, caps)
+    assert not CJK.search(ltx["positive_prompt"]) and ltx["negative_prompt"]
+    assert "\n" not in ltx["positive_prompt"] and len(ltx["positive_prompt"].split()) <= 220
+
+    h3 = MiniMaxH3LocalAdapter("minimax_tela", "minimax-h3-tela", "minimax-h3-tela-v1").compile(ctx, caps)["positive_prompt"]
+    assert not CJK.search(h3)
+    assert h3.startswith("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description:")
+    assert "overall_soundscape:" in h3 and "non_diegetic_music: N/A" in h3
+    assert "red wool coat" in h3
+
+    # Reference-only shot -> Ref2VA six-section template
+    ctx_ref = dict(ctx, reference_roles=["reference"], reference_vision=[vision_entry], first_frame_en="",
+                   base_required_assets=[{"type": "shot_reference_image", "role": "reference", "name": "hero.png"}])
+    h3_ref = MiniMaxH3LocalAdapter("minimax_tela", "minimax-h3-tela", "minimax-h3-tela-v1").compile(ctx_ref, caps)["positive_prompt"]
+    assert h3_ref.startswith("subject_definitions:\n") and "detailed_description:" in h3_ref and "[reference generation]" in h3_ref

@@ -81,4 +81,48 @@ describe('ShotReferencePanel', () => {
     expect(calls.some(c => c.method === 'POST' && String(c.url).includes('import-local'))).toBe(true);
     expect(notices.length).toBeGreaterThan(0);
   });
+
+  it('auto-analyzes images without vision description, shows summary and notifies prompt refresh', async () => {
+    const base = makeItem('r1', 'hero.png', 'first_frame', 0);
+    const described: ShotReferenceImage = {
+      ...base,
+      vision: { summary: 'A woman in a red wool coat under neon lights', subjects: ['a woman in a red wool coat'] },
+      vision_summary: 'A woman in a red wool coat under neon lights',
+      vision_description: 'A woman in a red wool coat under neon lights. Visible subjects: a woman in a red wool coat.',
+    };
+    let analyzedFlag = false;
+    const analyzeBodies: unknown[] = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).replace('/api/v1', '');
+      const method = init?.method || 'GET';
+      if (url.startsWith('/reference-images/') && url.endsWith('/file')) {
+        return new Response(new Blob([new Uint8Array([1, 2])], { type: 'image/png' }), { status: 200 });
+      }
+      if (method === 'GET' && url === '/shots/s1/reference-images') {
+        return new Response(JSON.stringify({ items: [analyzedFlag ? described : base] }), { status: 200 });
+      }
+      if (method === 'POST' && url === '/shots/s1/reference-images/analyze') {
+        analyzeBodies.push(JSON.parse(String(init?.body || '{}')));
+        analyzedFlag = true;
+        return new Response(JSON.stringify({
+          items: [described], analyzed: 1, skipped: 0, failed: 0, remaining: 0,
+          vision_available: true, messages: [], errors: [], cards_updated: true,
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const events: { shotId?: string; cardsUpdated?: boolean }[] = [];
+    const listener = (ev: Event) => events.push((ev as CustomEvent<{ shotId?: string; cardsUpdated?: boolean }>).detail || {});
+    window.addEventListener('cinepilot:vision-updated', listener);
+    const notices: string[] = [];
+    render(<ShotReferencePanel api={createApi()} shot={SHOT} onNotice={m => notices.push(m)} confirmFn={() => true} />);
+
+    await waitFor(() => expect(screen.getByText('A woman in a red wool coat under neon lights')).toBeTruthy());
+    expect(analyzeBodies.length).toBe(1);
+    expect(events.some(e => e.shotId === 's1' && e.cardsUpdated === true)).toBe(true);
+    expect(notices.some(n => n.includes('已识别 1 张图片描述'))).toBe(true);
+    expect(screen.getByRole('button', { name: /识别图片描述/ })).toBeTruthy();
+    window.removeEventListener('cinepilot:vision-updated', listener);
+  });
 });

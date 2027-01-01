@@ -116,6 +116,7 @@ class ShotReferenceImage(Base):
     mime_type: Mapped[str] = mapped_column(String(40), default="image/png")
     size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
+    vision_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
