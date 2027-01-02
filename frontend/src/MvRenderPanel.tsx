@@ -14,6 +14,11 @@ type RenderTask = {
 };
 type TimelineEdit = { shot_id: string; duration_ms: number; trim_start_ms: number; transition_ms: number; video_job_id?: string; video_filename?: string };
 
+function videoPreviewUrl(video: VideoVersion): string {
+  const engine = video.source === 'tela' ? 'tela' : 'comfyui';
+  return video.download_url || `/api/v1/${engine}/jobs/${encodeURIComponent(video.job_id)}/files/${encodeURIComponent(video.filename)}`;
+}
+
 export function MvRenderPanel({ api, project, shots, onNotice }: {
   api: ApiFn; project: Project | null; shots: Shot[]; onNotice: (msg: string) => void;
 }) {
@@ -103,9 +108,11 @@ export function MvRenderPanel({ api, project, shots, onNotice }: {
         <div className="row space">
           <strong>剪辑位 {String(order + 1).padStart(3, '0')} · S{String(it.index + 1).padStart(3, '0')}</strong>
           <span><button type="button" disabled={order === 0} onClick={() => moveTimeline(it.shot_id, -1)}>↑</button> <button type="button" disabled={order === timeline.length - 1} onClick={() => moveTimeline(it.shot_id, 1)}>↓</button></span>
-          <span className="tag" style={selectedVideo ? undefined : { background: 'rgba(217,119,6,.2)', color: '#e0a43a' }}>{selectedVideo?.stale ? '⚠ 提示词已改，素材为旧版' : selectedVideo ? `已就绪（${selectedVideo.source === 'tela' ? 'tela H3' : 'ComfyUI'}）` : '待生成视频'}</span>
+          <span className="tag" style={selectedVideo ? undefined : { background: 'rgba(217,119,6,.2)', color: '#e0a43a' }}>{selectedVideo?.stale ? '⚠ 素材需复核' : selectedVideo ? `已就绪（${selectedVideo.source === 'tela' ? 'tela H3' : 'ComfyUI'}）` : '待生成视频'}</span>
         </div>
-        <p style={{ margin: '6px 0 2px', color: 'var(--text-body)' }}>{it.caption}</p>
+        {selectedVideo ? <video key={videoPreviewUrl(selectedVideo)} aria-label={`S${String(it.index + 1).padStart(3, '0')} 视频预览`}
+          className="editClipPreview" src={videoPreviewUrl(selectedVideo)} controls playsInline preload="metadata" />
+          : <p style={{ margin: '6px 0 2px', color: 'var(--text-body)' }}>{it.caption || '该镜头尚未生成视频'}</p>}
         <div className="row" style={{ flexWrap: 'wrap', marginTop: 8 }}>
           <label className="hint">片段时长 <input aria-label={`S${it.index + 1}片段时长`} type="number" min="0.5" step="0.5" value={(edit.duration_ms / 1000).toFixed(1)} style={{ width: 72 }} onChange={e => saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, duration_ms: Math.max(500, Number(e.target.value) * 1000 || 500) } : x))} /> 秒</label>
           <label className="hint">入点 <input aria-label={`S${it.index + 1}入点`} type="number" min="0" step="0.5" value={(edit.trim_start_ms / 1000).toFixed(1)} style={{ width: 72 }} onChange={e => saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, trim_start_ms: Math.max(0, Number(e.target.value) * 1000 || 0) } : x))} /> 秒</label>

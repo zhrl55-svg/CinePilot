@@ -693,3 +693,13 @@ input:not([type=checkbox]):focus, textarea:focus, select:focus {
   border-radius: 9px;
   background: var(--bg-subtle);
 }
+
+.editClipPreview {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border-radius: 9px;
+  margin: 10px 0;
+}
