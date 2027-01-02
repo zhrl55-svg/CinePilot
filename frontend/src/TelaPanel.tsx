@@ -20,7 +20,7 @@ type TelaStatus = {
 };
 type TelaJob = {
   id: string; project_id: string; shot_id: string; mode: string; remote_video_id: string | null;
-  status: string; progress: number; compiled_prompt_text: string; error_message: string | null;
+  status: string; progress: number; compiled_prompt_text: string; error_message: string | null; poll_warning?: string | null;
   created_at: string; started_at?: string | null; finished_at?: string | null; request_payload?: Record<string, unknown>;
   result_files: { filename: string; local_path?: string; media_type: string; kind: string; download_url?: string; error?: string }[];
 };
@@ -236,21 +236,33 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => { latestBaseUrl.current = baseUrl; }, [baseUrl]);
+  const refreshRequests = useRef(new Set<string>());
+  const latestProjectId = useRef(project?.id);
+  useEffect(() => { latestProjectId.current = project?.id; }, [project?.id]);
 
   const refreshAll = useCallback(async () => {
     const requestedUrl = baseUrl;
+    const projectId = project?.id;
+    const key = JSON.stringify([requestedUrl, projectId]);
+    if (refreshRequests.current.has(key)) return;
+    refreshRequests.current.add(key);
+    const isCurrent = () => latestBaseUrl.current === requestedUrl && latestProjectId.current === projectId;
     try {
-      const st = await api<TelaStatus>(`/tela/status?tela_base_url=${encodeURIComponent(requestedUrl)}`);
-      if (latestBaseUrl.current === requestedUrl) setStatus(st);
-    } catch (e) {
-      if (latestBaseUrl.current === requestedUrl) {
-        setStatus({ online: false, base_url: requestedUrl, message: e instanceof Error ? e.message : String(e) });
-      }
-    }
-    try {
-      const j = await api<{ items: TelaJob[] }>('/tela/jobs' + (project ? `?project_id=${project.id}&` : '?') + `tela_base_url=${encodeURIComponent(requestedUrl)}`);
-      if (latestBaseUrl.current === requestedUrl) setJobs(j.items);
-    } catch { /* ignore polling errors */ }
+      await Promise.all([
+        (async () => {
+          try {
+            const st = await api<TelaStatus>(`/tela/status?tela_base_url=${encodeURIComponent(requestedUrl)}`);
+            if (isCurrent()) setStatus(st);
+          } catch { /* 保留上次服务状态 */ }
+        })(),
+        (async () => {
+          try {
+            const j = await api<{ items: TelaJob[] }>('/tela/jobs' + (projectId ? `?project_id=${projectId}&` : '?') + `tela_base_url=${encodeURIComponent(requestedUrl)}`);
+            if (isCurrent()) setJobs(j.items);
+          } catch { /* 保留上次进度，下次自动重试 */ }
+        })(),
+      ]);
+    } finally { refreshRequests.current.delete(key); }
   }, [api, baseUrl, project?.id]);
 
   const updateTela = async () => {
@@ -570,7 +582,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
           <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
         </details>
-        {j.error_message && <div style={{ color: j.status === 'cancelled' ? '#ffd08a' : '#ff9b9b', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
+        {j.poll_warning && ['queued', 'running'].includes(j.status) && <div role="status" className="hint" style={{ marginTop: 6 }}>{j.poll_warning}</div>}
+        {j.error_message && !(['queued', 'running'].includes(j.status) && j.error_message.startsWith('查询 tela 任务进度失败：')) && <div style={{ color: j.status === 'cancelled' ? '#ffd08a' : '#ff9b9b', fontSize: 12, marginTop: 6 }}>{j.error_message}</div>}
         {['queued', 'running'].includes(j.status) && <div className="row" style={{ marginTop: 8 }}><button onClick={() => void cancelJob(j.id)}>取消跟踪</button></div>}
         {j.result_files.length > 0 && <div className="row" style={{ marginTop: 10, alignItems: 'flex-start' }}>
           {j.result_files.map((f, i) => <div key={i} style={{ maxWidth: 360 }}>

@@ -23,7 +23,8 @@ describe('useGpuConfirm (不再提醒)', () => {
   it('skips local GPU prompt once 不再提醒 is checked, but never skips cloud billing warnings', async () => {
     render(<Harness />);
     await userEvent.click(screen.getByRole('button', { name: '本地提交' }));
-    await screen.findByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('.gpuConfirmCard')).toBeTruthy();
     await userEvent.click(screen.getByLabelText('不再提醒'));
     await userEvent.click(screen.getByRole('button', { name: '确认提交' }));
     await screen.findByText('已跳过提醒');

@@ -29,6 +29,8 @@ from app.services.comfyui import (
     save_template_from_json,
     submit_job,
     template_to_dict,
+    template_identity,
+    unique_template_groups,
     update_template_mapping,
     upload_image_to_comfy,
 )
@@ -258,7 +260,9 @@ def list_comfy_templates(model_family: str | None = Query(default=None), db: Ses
     if model_family:
         q = q.where(ComfyWorkflowTemplate.model_family == model_family)
     rows = db.scalars(q).all()
-    return {"items": [template_to_dict(r) for r in rows]}
+    groups = unique_template_groups(list(rows))
+    groups.sort(key=lambda group: group[0].created_at.timestamp(), reverse=True)
+    return {"items": [{**template_to_dict(row), "duplicate_ids": duplicates} for row, duplicates in groups]}
 
 
 @router.get("/comfyui/templates/{template_id}")
@@ -315,11 +319,20 @@ def repair_template_outputs(template_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/comfyui/templates/{template_id}", status_code=204)
-def delete_comfy_template(template_id: str, db: Session = Depends(get_db)):
+def delete_comfy_template(template_id: str, include_duplicates: bool = False, db: Session = Depends(get_db)):
     t = db.get(ComfyWorkflowTemplate, template_id)
     if not t:
         raise ApiError(404, "NOT_FOUND", "工作流模板不存在")
-    db.delete(t)
+    if include_duplicates:
+        candidates = db.scalars(select(ComfyWorkflowTemplate).where(
+            ComfyWorkflowTemplate.model_family == t.model_family,
+        )).all()
+        identity = template_identity(t.workflow_json, t.slot_mapping, t.model_family)
+        for candidate in candidates:
+            if template_identity(candidate.workflow_json, candidate.slot_mapping, candidate.model_family) == identity:
+                db.delete(candidate)
+    else:
+        db.delete(t)
     db.commit()
     return None
 

@@ -316,7 +316,7 @@ def test_compiled_prompt_endpoint_uses_cached_reference_descriptions(client, mon
         assert "red wool coat" in (db.get(Character, cid).appearance or {}).get("en", "")
 
 
-def test_tela_build_request_auto_describes_missing_refs(client, monkeypatch):
+def test_tela_build_request_does_not_analyze_missing_refs(client, monkeypatch):
     import app.main as main_mod
     from app.db.models import Shot
     from app.services import image_vision
@@ -329,7 +329,7 @@ def test_tela_build_request_auto_describes_missing_refs(client, monkeypatch):
     _upload(client, shot["id"], "first.png", "first_frame")
     with main_mod.SessionLocal() as db:
         req = build_request(db, db.get(Shot, shot["id"]), {})
-    assert len(fake.calls) == 1
+    assert fake.calls == []
     assert req["mode"] == "fl2va" and req["first_frame"].endswith(".png") and req["last_frame"] == ""
     assert not CJK.search(req["prompt"])
     assert req["prompt"].startswith(

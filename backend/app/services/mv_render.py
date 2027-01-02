@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
-from app.db.models import ComfyJob, TelaJob
+from app.db.models import ComfyJob, Shot, TelaJob
 from app.services.storyboard import list_project_shots
 
 # In-memory MV render tasks: task_id -> {status, progress, stage, output_path, ...}
@@ -84,6 +84,10 @@ def list_shot_videos(db: Session, shot_id: str) -> list[dict]:
         for r in rows:
             created_ts = r.created_at.timestamp() if r.created_at else 0.0
             for f in (r.result_files or []):
+                if f.get("kind") and f.get("kind") != "video":
+                    continue
+                if f.get("media_type") and not str(f["media_type"]).startswith("video/"):
+                    continue
                 lp = f.get("local_path")
                 if lp and Path(lp).is_file():
                     src = "tela" if model_cls is TelaJob else "comfyui"
@@ -103,10 +107,16 @@ def list_shot_videos(db: Session, shot_id: str) -> list[dict]:
     return [item for _, item in candidates]
 
 
+def adopted_video(shot: Shot, videos: list[dict]) -> dict | None:
+    """Resolve the adopted video, falling back to the newest available file."""
+    return next((v for v in videos if v["source"] == shot.selected_video_source
+                 and v["job_id"] == shot.selected_video_job_id
+                 and v["filename"] == shot.selected_video_filename), videos[0] if videos else None)
+
+
 def find_shot_video(db: Session, shot_id: str) -> dict | None:
-    """Latest local video result for a shot."""
-    videos = list_shot_videos(db, shot_id)
-    return videos[0] if videos else None
+    shot = db.get(Shot, shot_id)
+    return adopted_video(shot, list_shot_videos(db, shot_id)) if shot else None
 
 
 def build_mv_plan(db: Session, project_id: str) -> dict:
@@ -117,7 +127,7 @@ def build_mv_plan(db: Session, project_id: str) -> dict:
     cursor = 0
     for idx, s in enumerate(shots):
         versions = list_shot_videos(db, s.id)
-        v = versions[0] if versions else None
+        v = adopted_video(s, versions)
         dur_ms = s.duration_ms
         is_stale = bool(v and v.get("stale"))
         if is_stale:
@@ -150,15 +160,24 @@ def shot_media_summary(db: Session, project_id: str) -> dict:
     shots = list_project_shots(db, project_id)
     items = []
     for idx, s in enumerate(shots):
-        v = find_shot_video(db, s.id)
-        items.append({
-            "index": idx, "shot_id": s.id, "caption": (s.action or "").strip(),
-            "duration_ms": s.duration_ms, "start_ms": s.start_ms, "version": s.version,
-            "video": v, "status": ("missing" if not v else ("stale" if v["stale"] else "ready")),
-        })
+        items.append(shot_media_item(db, s, idx))
     ready = sum(1 for i in items if i["status"] == "ready")
     stale = sum(1 for i in items if i["status"] == "stale")
     return {"project_id": project_id, "shot_count": len(shots), "ready_count": ready, "stale_count": stale, "items": items}
+
+
+def shot_media_item(db: Session, shot: Shot, index: int | None = None) -> dict:
+    versions = list_shot_videos(db, shot.id)
+    video = adopted_video(shot, versions)
+    explicit = bool(video and video["source"] == shot.selected_video_source
+                    and video["job_id"] == shot.selected_video_job_id
+                    and video["filename"] == shot.selected_video_filename)
+    return {
+        "index": shot.order_index if index is None else index, "shot_id": shot.id, "caption": (shot.action or "").strip(),
+        "duration_ms": shot.duration_ms, "start_ms": shot.start_ms, "version": shot.version,
+        "video": video, "video_versions": versions, "has_adopted_video": explicit,
+        "status": "missing" if not video else "stale" if video["stale"] else "ready",
+    }
 
 
 def generate_ambient_score(wav_path: Path, duration_s: float, sr: int = 22050) -> None:

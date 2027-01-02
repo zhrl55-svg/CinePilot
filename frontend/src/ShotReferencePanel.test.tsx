@@ -82,7 +82,7 @@ describe('ShotReferencePanel', () => {
     expect(notices.length).toBeGreaterThan(0);
   });
 
-  it('auto-analyzes images without vision description, shows summary and notifies prompt refresh', async () => {
+  it('only analyzes images on request and then shows the summary', async () => {
     const base = makeItem('r1', 'hero.png', 'first_frame', 0);
     const described: ShotReferenceImage = {
       ...base,
@@ -118,6 +118,9 @@ describe('ShotReferencePanel', () => {
     const notices: string[] = [];
     render(<ShotReferencePanel api={createApi()} shot={SHOT} onNotice={m => notices.push(m)} confirmFn={() => true} />);
 
+    await screen.findByTestId('ref-card');
+    expect(analyzeBodies.length).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: /识别图片描述/ }));
     await waitFor(() => expect(screen.getByText('A woman in a red wool coat under neon lights')).toBeTruthy());
     expect(analyzeBodies.length).toBe(1);
     expect(events.some(e => e.shotId === 's1' && e.cardsUpdated === true)).toBe(true);
@@ -208,10 +211,9 @@ describe('ShotReferencePanel', () => {
     const replaceBtn = screen.getByTestId('ref-card').querySelector('button[title^="替换图片"]') as HTMLButtonElement;
     fireEvent.click(replaceBtn);
     fireEvent.change(screen.getByLabelText('替换参考图'), { target: { files: [new File(['newimg'], 'new.png', { type: 'image/png' })] } });
-    await waitFor(() => expect(screen.getByText('New blue linen shirt on a sunny beach')).toBeTruthy());
+    await waitFor(() => expect(calls.some(c => c.startsWith('POST /reference-images/r1/replace'))).toBe(true));
     expect(calls.some(c => c.startsWith('POST /reference-images/r1/replace'))).toBe(true);
-    expect(calls.some(c => c === 'POST /shots/s1/reference-images/analyze')).toBe(true);
+    expect(calls.some(c => c === 'POST /shots/s1/reference-images/analyze')).toBe(false);
     expect(notices.some(n => n.includes('已替换参考图'))).toBe(true);
-    expect(notices.some(n => n.includes('已识别 1 张图片描述'))).toBe(true);
   });
 });

@@ -601,12 +601,7 @@ def english_default_prompt(db: Session, shot: Shot, *, image_conditioned: bool |
 
 
 def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_compatibility: bool = True) -> tuple[dict, list[dict]]:
-    # Analyze reference / keyframe images lacking a vision caption so characters, scene and prompt follow the pictures
-    try:
-        from app.services.image_vision import ensure_refs_described
-        ensure_refs_described(db, shot, limit=5)
-    except Exception:
-        pass
+    # Compilation uses saved text and references without invoking a vision model.
     char_ids = shot_character_ids(db, shot.id)
     ectx = english_shot_context(db, shot)
     chars = ectx["characters"]

@@ -38,7 +38,7 @@ export function useGpuConfirm(storageKey: string, fallbackConfirm?: (msg: string
       position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.55)',
       display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
     }} onKeyDown={e => { if (e.key === 'Escape') settle(false); }}>
-      <div className="panel" style={{ maxWidth: 560, width: '100%', background: 'var(--bg-panel)' }}>
+      <div className="panel gpuConfirmCard">
         <h3 style={{ marginTop: 0 }}>{pending.allowSkip ? '确认提交本地视频生成？' : '⚠️ 高危扣费风险确认'}</h3>
         <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6, fontSize: 14 }}>{pending.message}</div>
         {pending.allowSkip ? (

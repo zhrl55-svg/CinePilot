@@ -281,7 +281,6 @@ class GenerateShotVisualBody(BaseModel):
 @router.post("/shots/{shot_id}/generate-visual-prompt")
 def generate_shot_visual(shot_id: str, payload: GenerateShotVisualBody, db: Session = Depends(get_db)):
     from app.adapters.llm import LLMError
-    from app.services.image_vision import ensure_refs_described
     from app.services.shot_visual_prompt import generate_visual_prompt
 
     shot = db.get(Shot, shot_id)
@@ -289,8 +288,6 @@ def generate_shot_visual(shot_id: str, payload: GenerateShotVisualBody, db: Sess
         raise ApiError(404, "SHOT_NOT_FOUND")
     if shot.version != payload.expected_version:
         raise ApiError(409, "SHOT_VERSION_CONFLICT", details={"current_version": shot.version})
-    # Image analysis happens on this explicit action, after the edit has been saved.
-    ensure_refs_described(db, shot, limit=9)
     try:
         prompt, mode, note = generate_visual_prompt(db, shot)
     except (LLMError, ValueError) as exc:

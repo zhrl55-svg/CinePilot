@@ -803,12 +803,7 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     """Validate shot + overrides and build the POST /v1/videos payload (raises ApiError on invalid input)."""
     overrides = dict(overrides or {})
     project = db.get(Project, shot.project_id)
-    # Ensure reference / keyframe images have vision descriptions so cards & prompt follow the pictures
-    try:
-        from app.services.image_vision import ensure_refs_described
-        ensure_refs_described(db, shot, limit=5)
-    except Exception:
-        pass
+    # Submission uses the ordered image files directly; no vision analysis is required.
     characters = list(shot.characters or [])
     scene = shot.scene
     refs_raw = _split_refs(overrides.get("refs"))
@@ -1026,6 +1021,7 @@ def job_to_dict(j: TelaJob) -> dict:
         "remote_video_id": j.remote_video_id, "status": j.status, "progress": j.progress or 0,
         "compiled_prompt_text": j.compiled_prompt_text, "request_payload": j.request_payload or {},
         "result_files": j.result_files or [], "error_message": j.error_message,
+        "poll_warning": getattr(j, "_poll_warning", None),
         "output_dir": j.output_dir,
         "created_at": utc_timestamp(j.created_at),
         "started_at": utc_timestamp(j.started_at),
@@ -1104,9 +1100,28 @@ def refresh_job_status(db: Session, job: TelaJob, base_url: str | None = None) -
         return job
     client = get_client(base_url)
     try:
+        return _refresh_job_status_with_client(db, job, client)
+    finally:
+        client.close()
+
+
+def _refresh_job_status_with_client(db: Session, job: TelaJob, client: TelaClient) -> TelaJob:
+    # Older versions stored polling errors as permanent job errors. Clear those
+    # independently of the remote render state, including on recovery.
+    job._poll_warning = None
+    if (job.error_message or "").startswith("查询 tela 任务进度失败："):
+        job.error_message = None
+    try:
         st = client.get_video(job.remote_video_id)
-    except Exception as exc:
-        job.error_message = redact_secret(f"查询 tela 任务进度失败：{str(exc)[:200]}")
+    except TelaError as exc:
+        if exc.status_code is None or exc.status_code == 429 or exc.status_code >= 500:
+            job._poll_warning = "暂未获取最新进度，保留上次进度，稍后自动重试。"
+        else:
+            job._poll_warning = redact_secret(f"查询进度失败，任务状态尚未确认：{str(exc)[:200]}")
+        db.commit()
+        return job
+    except (ValueError, TypeError) as exc:
+        job._poll_warning = redact_secret(f"tela 进度响应格式异常，稍后重试：{str(exc)[:200]}")
         db.commit()
         return job
 
@@ -1159,6 +1174,15 @@ def refresh_job_status(db: Session, job: TelaJob, base_url: str | None = None) -
                 client.delete_video(job.remote_video_id)  # keep the tela server's temp dir tidy
             except Exception:
                 pass
+        except TelaError as exc:
+            if exc.status_code is None or exc.status_code == 429 or exc.status_code >= 500:
+                job._poll_warning = "视频已生成，暂未下载成功，稍后自动重试。"
+                db.commit()
+                return job
+            job.status = "failed"
+            job.error_message = redact_secret(f"下载 tela 生成结果失败：{str(exc)[:300]}")[:1000]
+            job.finished_at = datetime.now(UTC)
+            db.commit()
         except Exception as exc:
             job.status = "failed"
             job.error_message = redact_secret(f"下载 tela 生成结果失败：{str(exc)[:300]}")[:1000]

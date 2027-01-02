@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import random
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -232,7 +233,25 @@ def job_to_dict(j: ComfyJob) -> dict:
     }
 
 
-def save_template_from_json(db: Session, name: str, raw_workflow: dict, model_family: str = "custom", slot_mapping: dict | None = None, base_url: str | None = None) -> tuple[ComfyWorkflowTemplate, dict]:
+def template_identity(workflow: dict, mapping: dict, family: str) -> str:
+    """Compare the executable graph and its parameter mapping, independent of display name."""
+    return json.dumps([family, workflow or {}, mapping or {}], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def unique_template_groups(rows: list[ComfyWorkflowTemplate]) -> list[tuple[ComfyWorkflowTemplate, list[str]]]:
+    # Prefer presets, then the oldest record, so the representative stays stable.
+    ordered = sorted(rows, key=lambda t: (not bool(t.is_preset), t.created_at.timestamp(), t.id))
+    groups: dict[str, tuple[ComfyWorkflowTemplate, list[str]]] = {}
+    for row in ordered:
+        key = template_identity(row.workflow_json, row.slot_mapping, row.model_family)
+        if key not in groups:
+            groups[key] = (row, [])
+        else:
+            groups[key][1].append(row.id)
+    return list(groups.values())
+
+
+def save_template_from_json(db: Session, name: str, raw_workflow: dict, model_family: str = "custom", slot_mapping: dict | None = None, base_url: str | None = None, *, reuse_existing: bool = True) -> tuple[ComfyWorkflowTemplate, dict]:
     object_info = fetch_object_info_safe(base_url) if base_url is not False else {}
     workflow, fmt = normalize_workflow(raw_workflow, object_info)
     cloud_risk = detect_cloud_risk(workflow)
@@ -247,15 +266,24 @@ def save_template_from_json(db: Session, name: str, raw_workflow: dict, model_fa
             elif k in final_map:
                 final_map[k] = None
 
+    family = model_family or "custom"
+    if reuse_existing:
+        key = template_identity(workflow, final_map, family)
+        candidates = db.scalars(select(ComfyWorkflowTemplate).where(ComfyWorkflowTemplate.model_family == family)).all()
+        for existing, _ in unique_template_groups(candidates):
+            if template_identity(existing.workflow_json, existing.slot_mapping, existing.model_family) == key:
+                return existing, {"slots": slots, "auto_mapping": final_map, "cloud_risk_nodes": cloud_risk,
+                                  "source_format": fmt, "reused": True}
+
     t = ComfyWorkflowTemplate(
-        name=(name or "未命名工作流")[:120], model_family=model_family or "custom", source_format=fmt,
+        name=(name or "未命名工作流")[:120], model_family=family, source_format=fmt,
         workflow_json=workflow, slot_mapping=final_map, cloud_risk_nodes=cloud_risk,
         is_preset=0,
     )
     db.add(t)
     db.commit()
     db.refresh(t)
-    return t, {"slots": slots, "auto_mapping": final_map, "cloud_risk_nodes": cloud_risk, "source_format": fmt}
+    return t, {"slots": slots, "auto_mapping": final_map, "cloud_risk_nodes": cloud_risk, "source_format": fmt, "reused": False}
 
 
 def install_preset_template(db: Session, preset_key: str, base_url: str | None = None) -> ComfyWorkflowTemplate:
@@ -279,7 +307,7 @@ def install_preset_template(db: Session, preset_key: str, base_url: str | None =
         db.commit()
         db.refresh(existing)
         return existing
-    t, _ = save_template_from_json(db, preset["name"], preset["workflow"], preset["model_family"], mapping, base_url=base_url)
+    t, _ = save_template_from_json(db, preset["name"], preset["workflow"], preset["model_family"], mapping, base_url=base_url, reuse_existing=False)
     t.is_preset = 1
     db.commit()
     db.refresh(t)

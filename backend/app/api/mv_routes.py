@@ -8,6 +8,7 @@ import json
 import tempfile
 import zipfile
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import FileResponse, StreamingResponse
@@ -16,8 +17,8 @@ from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
 from app.db.base import get_db
-from app.db.models import Project
-from app.services.mv_render import build_mv_plan, get_mv_task, list_project_mv_tasks, start_mv_render
+from app.db.models import Project, Shot
+from app.services.mv_render import build_mv_plan, get_mv_task, list_project_mv_tasks, list_shot_videos, shot_media_item, start_mv_render
 
 router = APIRouter(prefix="/api/v1")
 
@@ -170,6 +171,40 @@ def shot_media_route(project_id: str, db: Session = Depends(get_db)):
     if not p:
         raise ApiError(404, "PROJECT_NOT_FOUND")
     return shot_media_summary(db, project_id)
+
+
+class VideoSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: Literal["tela", "comfyui"]
+    job_id: str
+    filename: str
+
+
+@router.put("/shots/{shot_id}/video-selection")
+def select_shot_video(shot_id: str, payload: VideoSelection, db: Session = Depends(get_db)):
+    shot = db.get(Shot, shot_id)
+    if not shot:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    if not any(v["source"] == payload.source and v["job_id"] == payload.job_id and v["filename"] == payload.filename
+               for v in list_shot_videos(db, shot_id)):
+        raise ApiError(404, "VIDEO_NOT_FOUND", "该视频不属于此镜头或本地文件已不存在")
+    shot.selected_video_source = payload.source
+    shot.selected_video_job_id = payload.job_id
+    shot.selected_video_filename = payload.filename
+    db.commit()
+    return shot_media_item(db, shot)
+
+
+@router.delete("/shots/{shot_id}/video-selection")
+def reset_shot_video_selection(shot_id: str, db: Session = Depends(get_db)):
+    shot = db.get(Shot, shot_id)
+    if not shot:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    shot.selected_video_source = None
+    shot.selected_video_job_id = None
+    shot.selected_video_filename = None
+    db.commit()
+    return shot_media_item(db, shot)
 
 
 @router.get("/shots/{shot_id}/compiled-prompt")

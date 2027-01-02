@@ -39,7 +39,7 @@ export function MvRenderPanel({ api, project, shots, onNotice }: {
         return [...ordered, ...p.items.filter(it => !included.has(it.shot_id))].map(it => {
           const existing = source.find(x => x.shot_id === it.shot_id);
           const stillAvailable = existing?.video_job_id && it.video_versions.some(v => v.job_id === existing.video_job_id && v.filename === existing.video_filename);
-          return existing ? { ...existing, video_job_id: stillAvailable ? existing.video_job_id : it.video?.job_id, video_filename: stillAvailable ? existing.video_filename : it.video?.filename } : { shot_id: it.shot_id, duration_ms: it.duration_ms, trim_start_ms: 0, transition_ms: 350, video_job_id: it.video?.job_id, video_filename: it.video?.filename };
+          return existing ? { ...existing, video_job_id: stillAvailable ? existing.video_job_id : undefined, video_filename: stillAvailable ? existing.video_filename : undefined } : { shot_id: it.shot_id, duration_ms: it.duration_ms, trim_start_ms: 0, transition_ms: 350 };
         });
       });
     } catch { /* ignore */ }
@@ -111,7 +111,7 @@ export function MvRenderPanel({ api, project, shots, onNotice }: {
           <label className="hint">入点 <input aria-label={`S${it.index + 1}入点`} type="number" min="0" step="0.5" value={(edit.trim_start_ms / 1000).toFixed(1)} style={{ width: 72 }} onChange={e => saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, trim_start_ms: Math.max(0, Number(e.target.value) * 1000 || 0) } : x))} /> 秒</label>
           <label className="hint">转场 <input aria-label={`S${it.index + 1}转场`} type="number" min="0" max="1.5" step="0.1" value={(edit.transition_ms / 1000).toFixed(1)} style={{ width: 62 }} onChange={e => saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, transition_ms: Math.max(0, Math.min(1500, Number(e.target.value) * 1000 || 0)) } : x))} /> 秒</label>
         </div>
-        {it.video_versions.length > 1 && <label className="hint" style={{ display: 'block', marginTop: 8 }}>成片版本<select aria-label={`S${it.index + 1}成片版本`} value={selectedVideo ? `${selectedVideo.job_id}::${selectedVideo.filename}` : ''} onChange={e => { const [video_job_id, ...filename] = e.target.value.split('::'); saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, video_job_id, video_filename: filename.join('::') } : x)); }}><option value="">最新版本</option>{it.video_versions.map((v, vi) => <option key={`${v.job_id}-${v.filename}`} value={`${v.job_id}::${v.filename}`}>版本 {it.video_versions.length - vi} · {v.source === 'tela' ? 'tela' : 'ComfyUI'} · {v.filename}{v.stale ? '（旧提示词）' : ''}</option>)}</select></label>}
+        {it.video_versions.length > 1 && <label className="hint" style={{ display: 'block', marginTop: 8 }}>成片版本<select aria-label={`S${it.index + 1}成片版本`} value={edit.video_job_id ? `${edit.video_job_id}::${edit.video_filename}` : ''} onChange={e => { const [video_job_id, ...filename] = e.target.value.split('::'); saveTimeline(timeline.map(x => x.shot_id === it.shot_id ? { ...x, video_job_id: video_job_id || undefined, video_filename: video_job_id ? filename.join('::') : undefined } : x)); }}><option value="">分镜采用版本（默认）</option>{it.video_versions.map((v, vi) => <option key={`${v.job_id}-${v.filename}`} value={`${v.job_id}::${v.filename}`}>版本 {it.video_versions.length - vi} · {v.source === 'tela' ? 'tela' : 'ComfyUI'} · {v.filename}{v.stale ? '（旧提示词）' : ''}</option>)}</select></label>}
         <span className="hint">{selectedVideo ? `文件：${selectedVideo.filename}` : '该镜头缺少素材'}</span>
       </div>; })}
     </div>}
@@ -120,7 +120,7 @@ export function MvRenderPanel({ api, project, shots, onNotice }: {
       <label className="row" style={{ gap: 6, fontSize: 'calc(13px * var(--font-scale))' }}><input type="checkbox" checked={useScore} onChange={e => setUseScore(e.target.checked)} /> 叠加原创草原风纯音乐</label>
     </div>
     <div className="row">
-      <button onClick={() => { if (project) { localStorage.removeItem(`cinepilot_timeline:${project.id}`); setTimeline(plan?.items.map(it => ({ shot_id: it.shot_id, duration_ms: it.duration_ms, trim_start_ms: 0, transition_ms: 350, video_job_id: it.video?.job_id, video_filename: it.video?.filename })) || []); } }}>恢复默认时间线</button>
+      <button onClick={() => { if (project) { localStorage.removeItem(`cinepilot_timeline:${project.id}`); setTimeline(plan?.items.map(it => ({ shot_id: it.shot_id, duration_ms: it.duration_ms, trim_start_ms: 0, transition_ms: 350 })) || []); } }}>恢复默认时间线</button>
       <button onClick={() => project && window.open(`/api/v1/projects/${project.id}/mv/handoff?timeline=${encodeURIComponent(JSON.stringify(timeline))}`, '_blank')}>⇩ 下载剪辑交接包</button>
       <button disabled={!project || !plan || plan.ready_count === 0 || busy || task?.status === 'running' || task?.status === 'queued'} onClick={() => void startRender(true)}>低清粗剪预览（640×360）</button>
       <button className="primary" disabled={!project || !plan || plan.ready_count === 0 || busy || task?.status === 'running' || task?.status === 'queued'} onClick={() => void startRender(false)}>

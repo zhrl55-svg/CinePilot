@@ -135,6 +135,37 @@ describe('ComfyPanel resolution dropdown', () => {
   });
 });
 
+it('submits selected shots in order from the main submit button', async () => {
+  localStorage.clear();
+  const template = {
+    id: 't1', name: '本地模板', model_family: 'custom', source_format: 'api', node_count: 1,
+    slot_mapping: {}, cloud_risk_nodes: [], is_preset: false,
+    workflow_json: { '1': { class_type: 'SaveVideo', inputs: {} } },
+  };
+  const calls = mockFetch({
+    'GET /comfyui/status': { online: true, base_url: 'http://127.0.0.1:8188', message: '在线' },
+    'GET /comfyui/templates': { items: [template] },
+    'GET /comfyui/jobs': { items: [] },
+    'POST /comfyui/jobs': (body: { shot_id: string }) => ({ id: 'job-' + body.shot_id }),
+    'GET /comfyui/jobs/job-s1': { status: 'succeeded' },
+    'GET /comfyui/jobs/job-s2': { status: 'succeeded' },
+  });
+  render(<ComfyPanel api={createApi()} project={{ id: 'p1', name: '项目', aspect_ratio: '16:9' } as never}
+    shots={[{ id: 's1', action: '奔跑', duration_ms: 3000 }, { id: 's2', action: '停下', duration_ms: 3000 }] as never}
+    confirmFn={() => true} onNotice={() => {}} />);
+  await screen.findByText('本地模板');
+  await userEvent.click(screen.getByRole('button', { name: /选用此模板/ }));
+  await userEvent.click(screen.getByText(/多镜头生成队列/));
+  await userEvent.click(screen.getByRole('checkbox', { name: /S002/ }));
+  await userEvent.click(screen.getByRole('checkbox', { name: /S001/ }));
+  expect(calls.filter(c => c.method === 'POST' && c.url === '/comfyui/jobs')).toHaveLength(0);
+  expect(screen.queryByRole('button', { name: '按当前顺序启动队列' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: /提交到 ComfyUI 生成/ }));
+  await waitFor(() => expect(calls.filter(c => c.method === 'POST' && c.url === '/comfyui/jobs')).toHaveLength(2));
+  expect(calls.filter(c => c.method === 'POST' && c.url === '/comfyui/jobs').map(c => (c.body as { shot_id: string }).shot_id))
+    .toEqual(['s2', 's1']);
+});
+
 describe('ComfyPanel per-project template persistence', () => {
   it('restores chosen template when switching back to a project and hides mapping panel by default', async () => {
     localStorage.clear();

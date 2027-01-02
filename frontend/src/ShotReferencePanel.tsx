@@ -33,7 +33,6 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [targetShotId, setTargetShotId] = useState('');
   const [analyzing, setAnalyzing] = useState(false);
-  const autoAnalyzeSigRef = useRef('');
   const [replaceTargetId, setReplaceTargetId] = useState<string | null>(null);
   const replaceInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -126,7 +125,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       await load();
       if (ok) {
         onNotice(`已为该镜头添加 ${ok} 张参考图${imgs.length > room ? `（超出上限，忽略 ${imgs.length - room} 张）` : ''}${oversized ? `，跳过 ${oversized} 张超出 25 MiB 的图片` : ''}`);
-        void runAnalyze(false, true);
+        notifyPromptRefresh();
       }
     } finally { setBusy(false); }
   };
@@ -140,7 +139,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       setLocalPath('');
       await load();
       onNotice('已从本机路径导入参考图');
-      void runAnalyze(false, true);
+      notifyPromptRefresh();
     } catch (e) { onNotice('导入失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
@@ -175,10 +174,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       });
       if (urlsRef.current[id]) { URL.revokeObjectURL?.(urlsRef.current[id]); delete urlsRef.current[id]; }
       await load();
-      onNotice('已替换参考图，正在按新图片识别描述并更新角色/场景与提示词…');
-      // 新图片没有识图缓存 → 清掉去重标记后立即识别，完成后会刷新提示词编辑器
-      autoAnalyzeSigRef.current = '';
-      void runAnalyze(false, false);
+      onNotice('已替换参考图，请重新保存并生成视觉提示词');
+      notifyPromptRefresh();
     } catch (e) { onNotice('替换图片失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusy(false); }
   };
 
@@ -245,16 +242,6 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
     } catch (e) { onNotice('识别失败：' + (e instanceof Error ? e.message : String(e))); } finally { setAnalyzing(false); }
   };
 
-  // Auto-describe images that have no vision description yet (silently; only once per set of missing ids)
-  useEffect(() => {
-    const missing = items.filter(i => !i.vision).map(i => i.id).sort().join(',');
-    if (!missing) return;
-    const sig = `${shot.id}:${missing}`;
-    if (autoAnalyzeSigRef.current === sig) return;
-    autoAnalyzeSigRef.current = sig;
-    void runAnalyze(false, true);
-  }, [items, shot.id]);
-
   const toggleSelect = (id: string) => {
     setSelectedIds(prev => {
       const next = new Set(prev);
@@ -308,6 +295,12 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
 
   const off = disabled || busy;
   const preview = items.find(i => i.id === previewId);
+  const keyframes = [
+    ...items.filter(i => i.role === 'first_frame').slice(0, 1),
+    ...items.filter(i => i.role === 'last_frame').slice(0, 1),
+  ];
+  const autoInputs = keyframes.length ? keyframes : items.filter(i => i.role === 'reference').slice(0, 3);
+  const pictureNumbers = new Map(autoInputs.map((item, index) => [item.id, index + 1]));
   const otherShots = shots.filter(s => s.id !== shot.id);
   const iconBtnStyle: React.CSSProperties = { padding: '0 0', width: 24, height: 22, minWidth: 0, fontSize: 11, lineHeight: '22px', borderRadius: 4, flex: '1 1 0' };
 
@@ -317,7 +310,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
         <h2>🖼 镜头参考图（{items.length}/{MAX_PER_SHOT}）</h2>
         {selectedIds.size > 0 && <span className="hint" style={{ color: 'var(--accent)' }}>已勾选 {selectedIds.size} 张 · 可拖到左侧镜头列表</span>}
       </div>
-      <p className="hint">有「首帧」或「尾帧」时 tela 自动走首尾帧锁定（FL2VA）；只有普通参考图时自动走 Ref2VA。勾选图片后可用下拉框复制到其他镜头，或直接拖到左侧镜头列表移动。</p>
+      <p className="hint">图片显示 tela 自动模式下的编号。有首帧或尾帧时使用关键帧，否则使用前 3 张参考图。勾选图片后可复制到其他镜头，或拖到左侧镜头列表移动。</p>
 
       {items.length === 0
         ? <p className="hint" style={{ marginBottom: 10 }}>该镜头还没有参考图，可在下方点击「＋ 选择图片」添加。</p>
@@ -338,7 +331,9 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
                   <input type="checkbox" aria-label={`选择参考图 ${idx + 1}`} checked={isSel} onChange={() => toggleSelect(it.id)} style={{ margin: 0, width: 15, height: 15 }} />
                 </label>
               </div>
-              <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>#{idx + 1} {it.original_name}</small>
+              <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={it.original_name}>
+                {pictureNumbers.has(it.id) ? `<Picture ${pictureNumbers.get(it.id)}>` : `#${idx + 1}（自动模式未使用）`} {it.original_name}
+              </small>
               {it.vision_summary && (
                 <div title={it.vision_description || it.vision_summary}
                   style={{ marginTop: 4, fontSize: 11, lineHeight: 1.35, color: 'var(--text-muted, #888)', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
@@ -352,7 +347,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
               <div className="row" style={{ marginTop: 4, gap: 4, flexWrap: 'nowrap', justifyContent: 'space-between' }}>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === 0} onClick={() => void patch(it.id, { order_index: idx - 1 })} title="前移">←</button>
                 <button type="button" style={iconBtnStyle} disabled={off || idx === items.length - 1} onClick={() => void patch(it.id, { order_index: idx + 1 })} title="后移">→</button>
-                <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => { setReplaceTargetId(it.id); replaceInput.current?.click(); }} title="替换图片（保留角色与顺序，自动重新识别描述）">🔁</button>
+                <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => { setReplaceTargetId(it.id); replaceInput.current?.click(); }} title="替换图片（保留角色与顺序）">🔁</button>
                 <button type="button" style={iconBtnStyle} disabled={off || analyzing} onClick={() => void analyzeOne(it.id)} title="重新识别图片描述">🔍</button>
                 <button type="button" style={iconBtnStyle} disabled={off} onClick={() => void remove(it)} title="删除">✕</button>
               </div>

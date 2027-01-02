@@ -5,6 +5,8 @@ import type { ApiFn } from './api';
 import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
+import { ShotVideoVersions, videoKey } from './ShotVideoVersions';
+import type { ShotMedia, ShotVideo } from './ShotVideoVersions';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
 import { AssetsBiblePanel } from './AssetsBiblePanel';
 import { PropsPanel } from './PropsPanel';
@@ -77,9 +79,11 @@ export function App({
     window.dispatchEvent(new CustomEvent('cinepilot:refs-moved', { detail: { shotId: toShotId } }));
   }, [api, project]);
   const [previewRefs, setPreviewRefs] = useState<{ shotId: string; items: ShotReferenceImage[]; thumbs: Record<string, string> } | null>(null);
-  type ShotMediaItem = { shot_id: string; status: 'ready' | 'stale' | 'missing'; video: { download_url: string; filename: string; source: string } | null };
+  type ShotMediaItem = ShotMedia;
   const [shotMedia, setShotMedia] = useState<Record<string, ShotMediaItem>>({});
   const [previewMode, setPreviewMode] = useState<'auto' | 'video' | 'ref'>('auto');
+  const [previewVideoKey, setPreviewVideoKey] = useState('');
+  const [savingVideoSelection, setSavingVideoSelection] = useState(false);
 
   useEffect(() => {
     if (!project) { setShotMedia({}); return; }
@@ -97,7 +101,7 @@ export function App({
     return () => { alive = false; clearInterval(timer); };
   }, [api, project?.id]);
   const [previewIdx, setPreviewIdx] = useState<number | null>(null);
-  useEffect(() => { setPreviewIdx(null); setPreviewMode('auto'); }, [selected]);
+  useEffect(() => { setPreviewIdx(null); setPreviewMode('auto'); setPreviewVideoKey(''); }, [selected]);
   const [name, setName] = useState('星空之约 MV');
   const [kind, setKind] = useState('music_video');
   const [ratio, setRatio] = useState('16:9');
@@ -399,6 +403,20 @@ export function App({
     } finally { setBusy(false); }
   };
 
+  const saveVideoSelection = async (shotId: string, video: ShotVideo | null) => {
+    setSavingVideoSelection(true);
+    try {
+      const item = await api<ShotMediaItem>(`/shots/${shotId}/video-selection`, video
+        ? { method: 'PUT', body: JSON.stringify({ source: video.source, job_id: video.job_id, filename: video.filename }) }
+        : { method: 'DELETE' });
+      setShotMedia(old => ({ ...old, [shotId]: item }));
+      setPreviewVideoKey(item.video ? videoKey(item.video) : '');
+      setPreviewMode('video');
+      setNotice(video ? '已设为采用版本，合成与导出将默认使用此视频' : '已恢复自动采用最新视频');
+    } catch (e) { setNotice('保存采用版本失败：' + (e instanceof Error ? e.message : String(e))); }
+    finally { setSavingVideoSelection(false); }
+  };
+
   const generateAssetsFromScript = async () => {
     if (!project) { setNeedProjFor('assets'); setNotice('角色和场景需要保存在项目里：请先选择或新建一个项目'); return; }
     if (!script.trim()) { setNotice('请先填写故事 / 歌词，再自动生成角色和场景'); return; }
@@ -532,7 +550,7 @@ export function App({
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><span className="brandIcon">▶</span><span>CinePilot<small>AI Director Studio</small></span></div>
-      <nav>{PAGES.map(p => <button key={p.key} className={page === p.key ? 'active' : ''} onClick={() => setPage(p.key)}><span className="navIcon">{p.icon}</span>{p.label}</button>)}</nav>
+      <nav>{PAGES.map(p => <button key={p.key} aria-label={p.label} aria-current={page === p.key ? 'page' : undefined} className={page === p.key ? 'active' : ''} onClick={() => setPage(p.key)}><span className="navIcon" aria-hidden="true">{p.icon}</span>{p.label}</button>)}</nav>
       <div className="sidebarFoot"><span>◉</span><div>Creator<small>本地开发版本 · v0.5</small></div></div>
     </aside>
     <main className="main">
@@ -734,21 +752,22 @@ export function App({
             </div>
           </div>}
           <div className="preview">
+            {current && shotMedia[current.id]?.video && <div className="previewTopBar">
+              <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button type="button" className={previewMode !== 'ref' ? 'on' : ''} onClick={() => setPreviewMode('video')}>▶ 成片</button>
+                <button type="button" className={previewMode === 'ref' ? 'on' : ''} onClick={() => setPreviewMode('ref')}>参考图</button>
+              </span>
+            </div>}
             {(() => {
               const mediaItem = current ? shotMedia[current.id] : undefined;
-              const videoUrl = mediaItem?.video?.download_url || '';
+              const previewVideo = mediaItem?.video_versions?.find(v => videoKey(v) === previewVideoKey) || mediaItem?.video;
+              const videoUrl = previewVideo?.download_url || '';
               const hasVideo = Boolean(videoUrl);
               const showVideo = hasVideo && previewMode !== 'ref';
-              if (hasVideo) {
+              if (showVideo) {
                 return <>
                   <video key={videoUrl} src={videoUrl} controls loop muted={false} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />
-                  <div className="previewTopBar">
-                    <span style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                      <button type="button" className={showVideo ? 'on' : ''} onClick={() => setPreviewMode('video')}>▶ 成片</button>
-                      <button type="button" className={!showVideo ? 'on' : ''} onClick={() => setPreviewMode('ref')}>参考图</button>
-                    </span>
-                    {mediaItem?.status === 'stale' && <span style={{ color: '#fbbf24', fontWeight: 600 }}>⚠ 提示词已修改，此视频为旧版素材</span>}
-                  </div>
+                  {previewVideo?.stale && <div className="previewBadge" style={{ top: 44, bottom: 'auto', color: '#fbbf24' }}>⚠ 提示词已修改，此视频为旧版素材</div>}
                 </>;
               }
               const imgs = current && previewRefs?.shotId === current.id ? previewRefs.items : [];
@@ -774,6 +793,10 @@ export function App({
               </>;
             })()}
           </div>
+          {current && shotMedia[current.id] && previewMode !== 'ref' && <ShotVideoVersions
+            media={shotMedia[current.id]} previewKey={previewVideoKey} busy={savingVideoSelection}
+            onPreview={key => { setPreviewVideoKey(key); setPreviewMode('video'); }}
+            onAdopt={video => void saveVideoSelection(current.id, video)} />}
           <div className="filmstrip">{shots.map((s, i) => {
             const thumb = s.id === current?.id && previewRefs?.shotId === s.id ? previewRefs.items.find(it => previewRefs.thumbs[it.id]) : undefined;
             const url = thumb && previewRefs ? previewRefs.thumbs[thumb.id] : '';

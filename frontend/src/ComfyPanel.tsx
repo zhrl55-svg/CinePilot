@@ -14,6 +14,7 @@ type ComfyTemplate = {
   id: string; name: string; model_family: string; source_format: string;
   slot_mapping: Record<string, SlotTarget>; cloud_risk_nodes: { node_id: string; class_type: string }[];
   node_count: number; is_preset: boolean; workflow_json: Record<string, { class_type: string; inputs: Record<string, unknown> }>;
+  duplicate_ids?: string[];
 };
 type ComfyJob = {
   id: string; project_id: string; shot_id: string; prompt_id: string | null; status: string;
@@ -57,6 +58,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const [mappingDraft, setMappingDraft] = useState<Record<string, string>>({});
   const [selectedShotId, setSelectedShotId] = useState('');
   const [batchShotIds, setBatchShotIds] = useState<string[]>([]);
+  const batchDetailsRef = useRef<HTMLDetailsElement>(null);
   const [overrideSize, setOverrideSize] = useState(() => localStorage.getItem('cinepilot_comfy_size') || '');
   const [overrideLength, setOverrideLength] = useState('');
   const [overrideSeed, setOverrideSeed] = useState('');
@@ -162,9 +164,10 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     try {
       const savedId = localStorage.getItem('cinepilot_comfy_tpl:' + projKey);
       if (savedId) {
-        const found = templates.find(t => t.id === savedId);
+        const found = templates.find(t => t.id === savedId || t.duplicate_ids?.includes(savedId));
         if (found && found.id !== activeTpl?.id) {
           setActiveTpl(found);
+          if (found.id !== savedId) localStorage.setItem('cinepilot_comfy_tpl:' + projKey, found.id);
           return;
         }
       }
@@ -281,13 +284,13 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
   const importFile = async (filePath: string) => {
     setBusyLocal(true);
     try {
-      const r = await api<{ template: ComfyTemplate }>('/comfyui/workflows/import-local-file', {
+      const r = await api<{ template: ComfyTemplate; reused?: boolean }>('/comfyui/workflows/import-local-file', {
         method: 'POST', body: JSON.stringify({ file_path: filePath, model_family: family, name: importName || null, comfyui_base_url: baseUrl }),
       });
       await refreshAll();
       openTemplate(r.template);
       setImportName('');
-      onNotice(`已导入工作流「${r.template.name}」（${r.template.node_count} 个节点），已自动识别槽位`);
+      onNotice(r.reused ? `已复用相同工作流「${r.template.name}」` : `已导入工作流「${r.template.name}」（${r.template.node_count} 个节点），已自动识别槽位`);
     } catch (e) { onNotice(e instanceof Error ? e.message : String(e)); } finally { setBusyLocal(false); }
   };
 
@@ -297,11 +300,11 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     try {
       const parsed = JSON.parse(jsonText);
       const fam = family === 'auto' ? 'custom' : family;
-      const r = await api<{ template: ComfyTemplate }>('/comfyui/templates/import', {
+      const r = await api<{ template: ComfyTemplate; reused?: boolean }>('/comfyui/templates/import', {
         method: 'POST', body: JSON.stringify({ name: importName || '粘贴导入的工作流', model_family: fam, workflow: parsed, comfyui_base_url: baseUrl }),
       });
       await refreshAll(); openTemplate(r.template); setJsonText(''); setImportName('');
-      onNotice(`工作流已导入（来源格式：${r.template.source_format === 'canvas' ? '画布 JSON，已自动转 API 格式' : 'API JSON'}）`);
+      onNotice(r.reused ? `已复用相同工作流「${r.template.name}」` : `工作流已导入（来源格式：${r.template.source_format === 'canvas' ? '画布 JSON，已自动转 API 格式' : 'API JSON'}）`);
     } catch (e) { onNotice('导入失败：' + (e instanceof Error ? e.message : String(e))); } finally { setBusyLocal(false); }
   };
 
@@ -371,9 +374,17 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
     if (!activeTpl || !batchShotIds.length) return;
     if (shotQueue.queue.entries.some(item => item.status === 'pending' || item.status === 'running')) { onNotice('当前队列尚未结束，请先继续、暂停或取消剩余任务'); return; }
     if (activeTpl.cloud_risk_nodes.length) { onNotice('批量队列仅支持无云端风险的本地工作流；请先选择纯本地模板。'); return; }
-    if (!confirmFn(`将按分镜顺序把 ${batchShotIds.length} 个镜头加入本地 ComfyUI 任务队列，沿用当前模板和参数。继续？`)) return;
+    const msg = `将按所选顺序把 ${batchShotIds.length} 个镜头提交到本地 ComfyUI（${baseUrl}），沿用当前模板和参数，会占用本机 GPU。确认提交吗？`;
+    const ok = isTestMode ? confirmFn(msg) : await gpuConfirm.askGpuConfirm(msg, true);
+    if (!ok) return;
     shotQueue.start(batchShotIds);
     setBatchShotIds([]);
+    if (batchDetailsRef.current) batchDetailsRef.current.open = true;
+  };
+
+  const submitSelection = () => {
+    if (batchShotIds.length) void submitBatch();
+    else void submitLocal();
   };
 
   const cancelJob = async (id: string) => {
@@ -487,6 +498,7 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
               <span className="tag">{t.model_family}</span>
             </div>
             <div className="hint">{t.node_count} 节点 · 来源 {t.source_format === 'canvas' ? '画布（已转 API）' : 'API 格式'}</div>
+            {!!t.duplicate_ids?.length && <div className="hint">已合并显示 {t.duplicate_ids.length} 个相同副本</div>}
             {!templateHasOutput(t) && <div style={{ color: '#f59e0b', fontSize: 12, marginTop: 4 }}>⚠️ 这是旧版无输出节点的骨架模板（提交时会自动补齐；也可点下方按钮永久补全）</div>}
             {t.cloud_risk_nodes.length > 0 && <div style={{ color: '#e05252', fontSize: 12, margin: '6px 0' }}>⚠️ 含 {t.cloud_risk_nodes.length} 个疑似云端计费节点（提交需二次确认）</div>}
             <div className="row" style={{ marginTop: 6, flexWrap: 'wrap' }}>
@@ -500,7 +512,15 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
                   onNotice(r.message);
                 } catch (e) { onNotice(String(e instanceof Error ? e.message : e)); } finally { setBusyLocal(false); }
               }}>补全输出节点</button>}
-              <button onClick={async () => { try { await api(`/comfyui/templates/${t.id}`, { method: 'DELETE' }); if (activeTpl?.id === t.id) setActiveTpl(null); await refreshAll(); } catch (e) { onNotice(String(e)); } }}>删除模板</button>
+              <button onClick={async () => {
+                const count = t.duplicate_ids?.length || 0;
+                if (count && !confirmFn(`删除「${t.name}」及其 ${count} 个相同副本？`)) return;
+                try {
+                  await api(`/comfyui/templates/${t.id}${count ? '?include_duplicates=true' : ''}`, { method: 'DELETE' });
+                  if (activeTpl?.id === t.id) setActiveTpl(null);
+                  await refreshAll();
+                } catch (e) { onNotice(String(e)); }
+              }}>删除模板</button>
             </div>
           </div>)}
         </div>}
@@ -556,9 +576,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
       {!activeTpl && <p className="hint">请先在上方「② 已导入的工作流模板」中选择一个工作流模板后再提交。</p>}
       {!project || !shots.length ? <p className="hint">请先在上方项目中心打开一个含镜头的项目（当前可选镜头数：{shots.length}）。</p> : <>
         <label className="field">目标镜头<select value={selectedShotId} onChange={e => setSelectedShotId(e.target.value)} style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '6px 8px', height: 'auto' }}>{shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{shotDisplayName(s, i)}（{s.duration_ms / 1000}s）</option>)}</select></label>
-        <details className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列从上到下提交；可用 ↑ ↓ 调整顺序。每个镜头使用自己的提示词和参考图。</p>
+        <details ref={batchDetailsRef} className="assetCard" style={{ margin: '10px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">勾选镜头后，点击下方「提交到 ComfyUI 生成」启动队列。可用 ↑ ↓ 调整顺序，每个镜头使用自己的提示词和参考图。</p>
           <BatchShotSelector shots={shots} ids={batchShotIds} setIds={setBatchShotIds} />
-          <button type="button" className="primary" disabled={!batchShotIds.length || busyLocal || !activeTpl || activeTpl.cloud_risk_nodes.length > 0 || shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running')} onClick={() => void submitBatch()}>按当前顺序启动队列</button>
           {shotQueue.queue.entries.length > 0 && <div style={{ marginTop: 10 }}><div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running') && (shotQueue.queue.paused ? <button type="button" onClick={shotQueue.resume}>▶ 继续队列</button> : <button type="button" onClick={shotQueue.pause}>⏸ 暂停（当前镜头完成后）</button>)}
             <button type="button" onClick={shotQueue.cancelRemaining} disabled={!shotQueue.queue.entries.some(x => x.status === 'pending')}>取消剩余镜头</button>
@@ -605,7 +624,8 @@ export function ComfyPanel({ api, project, shots, confirmFn, onNotice }: {
           <label className="field">覆盖帧数 length（留空按镜头时长与帧网格自动换算）<input type="number" value={overrideLength} onChange={e => setOverrideLength(e.target.value)} placeholder={activeTpl?.model_family === 'minimax_h3' ? '17k+5，如 124' : '8n+1，如 121'} /></label>
           <label className="field">覆盖种子 seed（留空随机）<input type="number" value={overrideSeed} onChange={e => setOverrideSeed(e.target.value)} placeholder="随机" /></label>
         </div>
-        <button className="primary" disabled={busyLocal || status?.online === false || !activeTpl} onClick={() => void submitLocal()}>{(activeTpl?.cloud_risk_nodes.length || 0) ? '⚠️ 承担风险并提交（含云端节点）' : '▶ 提交到 ComfyUI 生成（本地）'}</button>
+        <button className="primary" disabled={busyLocal || status?.online === false || !activeTpl || shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running')} onClick={submitSelection}>{(activeTpl?.cloud_risk_nodes.length || 0) ? '⚠️ 承担风险并提交（含云端节点）' : '▶ 提交到 ComfyUI 生成（本地）'}</button>
+        {batchShotIds.length > 0 && <span className="hint" style={{ marginLeft: 8 }}>将按所选顺序提交 {batchShotIds.length} 个镜头</span>}
         {gpuConfirm.skipped && <span className="hint" style={{ marginLeft: 8 }}>已开启不再提醒（不含云端扣费节点）<button type="button" style={{ marginLeft: 6 }} onClick={gpuConfirm.restoreReminders}>恢复提醒</button></span>}
         {status?.online === false && <span className="hint" style={{ marginLeft: 10 }}>ComfyUI 离线时不可提交</span>}
       </>}
