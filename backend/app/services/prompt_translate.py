@@ -109,6 +109,84 @@ def translate_to_english(text: str) -> dict:
     return {"english": translate_offline(clean), "used_llm": False, "note": "当前未启用外部大模型，已用本地词组映射生成英文（接入大模型后翻译更自然准确）"}
 
 
+TRANSLATE_IMAGE_TO_EN_SYSTEM = (
+    "你是专业的中英视觉提示词翻译师。将用户给出的中文文生图视觉提示词忠实翻译成英文。"
+    "保留原文全部主体、外观、服装、物件、空间关系、构图、色彩、材质、光线和风格信息；不得新增、删减或改写画面事实。"
+    "不要添加视频动作、运镜、景别、镜头运动、景深或原文没有的审美修饰。只输出英文译文，不要解释、标题、引号或 Markdown。"
+)
+
+TRANSLATE_IMAGE_TO_CN_SYSTEM = (
+    "你是专业的中英视觉提示词翻译师。将用户给出的英文文生图视觉提示词准确翻译成中文。"
+    "逐项保留主体、外观、服装、物件、空间关系、构图、色彩、材质、光线和风格，不得新增或删减画面事实。"
+    "只输出中文译文，不要解释、标题、引号或 Markdown。"
+)
+
+
+def _translate_with_google_web(text: str, direction: str) -> str | None:
+    """Use Google's public web translation endpoint without an API key."""
+    try:
+        import httpx
+
+        source, target = ("zh-CN", "en") if direction == "cn2en" else ("en", "zh-CN")
+        response = httpx.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": source, "tl": target, "dt": "t", "q": text},
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=12.0,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        segments = payload[0] if isinstance(payload, list) and payload else []
+        translated = "".join(str(segment[0]) for segment in segments if isinstance(segment, list) and segment and segment[0]).strip()
+        return translated or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def translate_image_prompt_to_english(text: str) -> dict:
+    clean = (text or "").strip()
+    if not clean:
+        return {"english": "", "used_llm": False, "note": "中文提示词为空"}
+    google = _translate_with_google_web(clean, "cn2en")
+    if google:
+        return {"english": google, "used_llm": False, "used_google": True, "translator": "Google 翻译", "note": "已由 Google 翻译"}
+    eff = get_effective_llm_settings()
+    if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
+        try:
+            provider = get_llm_provider("openai_compatible")
+            raw = _complete_text(provider, TRANSLATE_IMAGE_TO_EN_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            out = _unwrap_translation_text(raw)
+            cn_chars = sum(1 for c in out if "一" <= c <= "龥")
+            if out and cn_chars < 10:
+                return {"english": out, "used_llm": True, "used_google": False, "translator": "大模型", "note": f"已由大模型（{eff.get('model')}）忠实翻译成英文"}
+        except Exception as exc:  # noqa: BLE001
+            return {"english": translate_offline(clean), "used_llm": False, "note": f"大模型翻译未成功（{str(exc)[:120]}）"}
+    return {"english": translate_offline(clean), "used_llm": False, "note": "未启用大模型，使用本地词组映射"}
+
+
+def translate_image_prompt_to_chinese(text: str) -> dict:
+    clean = (text or "").strip()
+    if not clean:
+        return {"chinese": "", "used_llm": False}
+    cn_count = sum(1 for c in clean if "一" <= c <= "龥")
+    if cn_count > len(clean) * 0.4:
+        return {"chinese": clean, "used_llm": False}
+    google = _translate_with_google_web(clean, "en2cn")
+    if google:
+        return {"chinese": google, "used_llm": False, "used_google": True, "translator": "Google 翻译", "note": "已由 Google 翻译"}
+    eff = get_effective_llm_settings()
+    if eff.get("provider") == "openai_compatible" and eff.get("base_url"):
+        try:
+            provider = get_llm_provider("openai_compatible")
+            raw = _complete_text(provider, TRANSLATE_IMAGE_TO_CN_SYSTEM, clean, timeout_s=min(90.0, float(eff.get("timeout_s") or 60)))
+            out = _unwrap_translation_text(raw)
+            if out:
+                return {"chinese": out, "used_llm": True, "used_google": False, "translator": "大模型"}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"chinese": f"【中文译文待补充】{clean[:80]}", "used_llm": False}
+
+
 TRANSLATE_TO_CN_SYSTEM = (
     "你是电影镜头提示词翻译师。把用户给出的英文视频生成提示词准确、通顺地翻译成中文。"
     "要求：1) 只输出中文译文本身，不要任何解释、标题或 Markdown；"

@@ -353,7 +353,7 @@ def _english_values(*dicts: dict) -> list[str]:
             out.append(str(d["en"]).strip().rstrip("."))
         for k, v in d.items():
             key = str(k)
-            if key != "en" and not key.startswith("_") and not key.endswith("_auto") and v and is_english(str(v)):
+            if key != "en" and key not in {"asset_code", "image_prompt_en", "image_prompt_zh"} and not key.startswith("_") and not key.endswith("_auto") and v and is_english(str(v)):
                 out.append(str(v).strip().rstrip("."))
     return list(dict.fromkeys(out))
 
@@ -611,17 +611,22 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
     scene_en = ectx["scene_en"]
     char_desc = []
     required_assets: list[dict] = []
+    from app.db.models import Prop
+    from app.services.storyboard import shot_prop_ids
+    props = [p for p in (db.get(Prop, pid) for pid in shot_prop_ids(db, shot.id)) if p]
+    for p in props:
+        required_assets.append({"type": "prop_reference", "id": p.id, "name": p.name})
     for c in chars:
         traits = []
         for src in (c.appearance or {}, c.wardrobe or {}):
-            traits.extend(str(v) for v in src.values() if v)
+            traits.extend(str(v) for k, v in src.items() if v and k not in {"asset_code", "image_prompt_en", "image_prompt_zh"})
         desc = ", ".join(traits) if traits else (c.description or c.name)
         char_desc.append(f"{c.name} ({desc})")
         required_assets.append({"type": "character_reference", "id": c.id, "name": c.name})
 
     scene_part = ""
     if scene:
-        env = ", ".join(str(v) for v in (scene.environment or {}).values() if v)
+        env = ", ".join(str(v) for k, v in (scene.environment or {}).items() if v and k not in {"asset_code", "image_prompt_en", "image_prompt_zh"})
         light = ", ".join(str(v) for v in (scene.lighting or {}).values() if v)
         extras = ", ".join(x for x in [env, light] if x)
         scene_part = f"Scene: {scene.name}{' (' + extras + ')' if extras else ''}. "
@@ -664,6 +669,9 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
             if sent not in positive_prompt:
                 positive_prompt += " " + sent
 
+    if props:
+        prop_parts = [f"{p.asset_code} ({p.name}): " + ", ".join(_english_values(p.design or {}) or [str((p.design or {}).get('image_prompt_en') or p.description or p.name)]) for p in props]
+        positive_prompt += " Props: " + "; ".join(prop_parts) + ". Keep prop design consistent with reference images."
     issues = []
     proj = shot.project if shot.project else None
     proj_ratio = proj.aspect_ratio if proj else "16:9"

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.adapters.comfyui import apply_slot_values, auto_mapping, detect_cloud_risk, detect_slots, normalize_workflow
 from app.api.errors import ApiError
 from app.db.base import get_db
-from app.db.models import AssetImage, AssetImageGenerationJob, Character, Scene, Shot, ShotCharacter, ShotReferenceImage
+from app.db.models import AssetImage, AssetImageGenerationJob, Character, Prop, Scene, Shot, ShotCharacter, ShotProp, ShotReferenceImage
 from app.services.comfyui import friendly_comfy_error, get_client, has_output_node
 from app.services.shot_refs import MAX_REF_BYTES, MAX_REFS_PER_SHOT, add_shot_ref, sniff_image_mime
 from app.settings import settings
@@ -146,7 +146,9 @@ def _refresh_generation_job(db: Session, job: AssetImageGenerationJob, client) -
 
 
 def _asset_or_404(db: Session, asset_type: str, asset_id: str):
-    model = Character if asset_type == "character" else Scene
+    model = {"character": Character, "scene": Scene, "prop": Prop}.get(asset_type)
+    if model is None:
+        raise ApiError(404, "ASSET_NOT_FOUND")
     asset = db.get(model, asset_id)
     if not asset:
         raise ApiError(404, "ASSET_NOT_FOUND", "角色或场景不存在")
@@ -164,7 +166,7 @@ def _image_dict(item: AssetImage) -> dict:
 
 @router.get("/assets/{asset_type}/{asset_id}/images")
 def list_asset_images(asset_type: str, asset_id: str, db: Session = Depends(get_db)):
-    if asset_type not in ("character", "scene"):
+    if asset_type not in ("character", "scene", "prop"):
         raise ApiError(404, "ASSET_NOT_FOUND")
     asset = _asset_or_404(db, asset_type, asset_id)
     rows = db.scalars(select(AssetImage).where(
@@ -178,7 +180,7 @@ async def upload_asset_image(
     asset_type: str, asset_id: str, image: UploadFile = File(...), prompt: str = Form(default=""),
     db: Session = Depends(get_db),
 ):
-    if asset_type not in ("character", "scene"):
+    if asset_type not in ("character", "scene", "prop"):
         raise ApiError(404, "ASSET_NOT_FOUND")
     asset = _asset_or_404(db, asset_type, asset_id)
     data = await image.read(MAX_REF_BYTES + 1)
@@ -210,7 +212,7 @@ def generate_asset_image(
     asset_type: str, asset_id: str, prompt: str = Form(min_length=3, max_length=12000),
     confirm_local_gpu: bool = Form(default=False), db: Session = Depends(get_db),
 ):
-    if asset_type not in ("character", "scene"):
+    if asset_type not in ("character", "scene", "prop"):
         raise ApiError(404, "ASSET_NOT_FOUND")
     if not confirm_local_gpu:
         raise ApiError(400, "CONFIRMATION_REQUIRED", "本地生图会占用 GPU；请确认后重试")
@@ -305,6 +307,10 @@ def confirm_asset_image(image_id: str, db: Session = Depends(get_db)):
     if item.asset_type == "character":
         shots = db.scalars(select(Shot).join(ShotCharacter, ShotCharacter.shot_id == Shot.id).where(
             Shot.project_id == item.project_id, ShotCharacter.character_id == item.asset_id,
+        ).order_by(Shot.order_index)).all()
+    elif item.asset_type == "prop":
+        shots = db.scalars(select(Shot).join(ShotProp, ShotProp.shot_id == Shot.id).where(
+            Shot.project_id == item.project_id, ShotProp.prop_id == item.asset_id,
         ).order_by(Shot.order_index)).all()
     else:
         shots = db.scalars(select(Shot).where(

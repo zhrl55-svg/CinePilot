@@ -30,6 +30,7 @@ class Project(Base):
     shots: Mapped[list["Shot"]] = relationship(back_populates="project", cascade="all, delete-orphan", order_by="Shot.order_index")
     characters: Mapped[list["Character"]] = relationship(back_populates="project", cascade="all, delete-orphan")
     scenes: Mapped[list["Scene"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    props: Mapped[list["Prop"]] = relationship(back_populates="project", cascade="all, delete-orphan")
 
 
 class ScriptRevision(Base):
@@ -72,6 +73,22 @@ class Scene(Base):
     project: Mapped[Project] = relationship(back_populates="scenes")
 
 
+class Prop(Base):
+    __tablename__ = "props"
+    __table_args__ = (UniqueConstraint("project_id", "asset_code", name="uq_props_project_asset_code"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    asset_code: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str] = mapped_column(String(80))
+    category: Mapped[str] = mapped_column(String(40), default="prop")
+    description: Mapped[str] = mapped_column(Text, default="")
+    design: Mapped[dict] = mapped_column("design_json", JSON, default=dict)
+    locked_fields: Mapped[list] = mapped_column("locked_fields_json", JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    project: Mapped[Project] = relationship(back_populates="props")
+
+
 class Shot(Base):
     __tablename__ = "shots"
     __table_args__ = (
@@ -100,6 +117,7 @@ class Shot(Base):
     project: Mapped[Project] = relationship(back_populates="shots")
     scene: Mapped[Scene | None] = relationship()
     characters: Mapped[list["Character"]] = relationship("Character", secondary="shot_characters")
+    props: Mapped[list["Prop"]] = relationship("Prop", secondary="shot_props")
     reference_images: Mapped[list["ShotReferenceImage"]] = relationship(
         "ShotReferenceImage", cascade="all, delete-orphan", order_by="ShotReferenceImage.order_index",
     )
@@ -160,6 +178,13 @@ class ShotCharacter(Base):
     __tablename__ = "shot_characters"
     shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), primary_key=True)
     character_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"), primary_key=True)
+    role_note: Mapped[str] = mapped_column(Text, default="")
+
+
+class ShotProp(Base):
+    __tablename__ = "shot_props"
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id", ondelete="CASCADE"), primary_key=True)
+    prop_id: Mapped[str] = mapped_column(ForeignKey("props.id", ondelete="CASCADE"), primary_key=True)
     role_note: Mapped[str] = mapped_column(Text, default="")
 
 

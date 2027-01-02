@@ -41,6 +41,7 @@ class ShotCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scene_id: str | None = None
     character_ids: list[str] = Field(default_factory=list)
+    prop_ids: list[str] = Field(default_factory=list)
     order_index: int = Field(ge=0)
     start_ms: int = Field(ge=0)
     duration_ms: int = Field(gt=0, le=600000)
@@ -58,6 +59,7 @@ class ShotRead(BaseModel):
     project_id: str
     scene_id: str | None = None
     character_ids: list[str] = Field(default_factory=list)
+    prop_ids: list[str] = Field(default_factory=list)
     order_index: int
     start_ms: int
     duration_ms: int
@@ -78,6 +80,7 @@ class ShotChanges(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scene_id: str | None = None
     character_ids: list[str] | None = None
+    prop_ids: list[str] | None = None
     start_ms: int | None = Field(default=None, ge=0)
     duration_ms: int | None = Field(default=None, gt=0, le=600000)
     shot_size: str | None = None
@@ -165,6 +168,33 @@ class SceneRead(SceneBase):
     project_id: str
     created_at: datetime
     updated_at: datetime
+
+
+class PropBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    category: str = Field(default="prop", max_length=40)
+    description: str = ""
+    design: dict[str, str] = Field(default_factory=dict)
+    locked_fields: list[str] = Field(default_factory=list)
+
+
+class PropRead(PropBase):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    project_id: str
+    asset_code: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class PropUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    category: str | None = Field(default=None, max_length=40)
+    description: str | None = None
+    design: dict[str, str] | None = None
+    locked_fields: list[str] | None = None
 
 
 class ConsistencyCheckRequest(BaseModel):

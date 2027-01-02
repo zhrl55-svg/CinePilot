@@ -6,8 +6,9 @@ import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
 import { AssetsBiblePanel } from './AssetsBiblePanel';
+import { PropsPanel } from './PropsPanel';
 import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
-import type { Project, Shot, Character, Scene, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
+import type { Project, Shot, Character, Scene, Prop, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
 import { translateWithBrowser } from './browserTranslate';
 import { SupportServicesPanel } from './SupportServicesPanel';
@@ -18,7 +19,9 @@ function assetNoticeText(a?: AssetSummary): string {
   const parts: string[] = [];
   if (a.created_characters.length) parts.push(`新建角色卡：${a.created_characters.join('、')}`);
   if (a.created_scenes.length) parts.push(`新建场景卡：${a.created_scenes.join('、')}`);
-  if (a.reused_characters.length || a.reused_scenes.length) parts.push(`复用已有卡 ${a.reused_characters.length + a.reused_scenes.length} 张`);
+  if (a.created_props?.length) parts.push(`新建道具卡：${a.created_props.join('、')}`);
+  const reused = a.reused_characters.length + a.reused_scenes.length + (a.reused_props?.length || 0);
+  if (reused) parts.push(`复用已有卡 ${reused} 张`);
   return parts.length ? `；${parts.join('；')}` : '';
 }
 
@@ -139,6 +142,7 @@ export function App({
 
   const [characters, setCharacters] = useState<Character[]>([]);
   const [scenes, setScenes] = useState<Scene[]>([]);
+  const [props, setProps] = useState<Prop[]>([]);
   const [legacyAssets, setLegacyAssets] = useState<{ type: string; name: string; description: string }[] | null>(null);
   const [consistencyText, setConsistencyText] = useState('');
 
@@ -179,8 +183,8 @@ export function App({
   }, [api]);
 
   const refreshBible = useCallback(async (id: string) => {
-    const [c, s] = await Promise.all([api<Character[]>(`/projects/${id}/characters`), api<Scene[]>(`/projects/${id}/scenes`)]);
-    setCharacters(c); setScenes(s);
+    const [c, s, p] = await Promise.all([api<Character[]>(`/projects/${id}/characters`), api<Scene[]>(`/projects/${id}/scenes`), api<Prop[]>(`/projects/${id}/props`)]);
+    setCharacters(c); setScenes(s); setProps(p);
   }, [api]);
 
   const refreshJobs = useCallback(async (pid: string) => {
@@ -395,8 +399,10 @@ export function App({
       const parts: string[] = [];
       if (s?.created_characters.length) parts.push(`新建角色：${s.created_characters.join('、')}`);
       if (s?.created_scenes.length) parts.push(`新建场景：${s.created_scenes.join('、')}`);
-      if (s?.reused_characters.length || s?.reused_scenes.length) parts.push(`复用已有卡 ${s.reused_characters.length + s.reused_scenes.length} 张`);
-      setNotice('已自动生成角色和场景' + (parts.length ? '：' + parts.join('；') : '') + '。确认后可继续生成 AI 分镜');
+      if (s?.created_props?.length) parts.push(`新建道具：${s.created_props.join('、')}`);
+      const reused = (s?.reused_characters.length || 0) + (s?.reused_scenes.length || 0) + (s?.reused_props?.length || 0);
+      if (reused) parts.push(`复用已有卡 ${reused} 张`);
+      setNotice('已自动生成角色、场景和道具' + (parts.length ? '：' + parts.join('；') : '') + '。确认后可继续生成 AI 分镜');
     } catch (e) { alertError(e); } finally { setAutoAssetsBusy(false); }
   };
 
@@ -579,6 +585,8 @@ export function App({
           legacyAssets={legacyAssets} onLegacyMigrated={() => setLegacyAssets(null)}
           onAutoGenerate={generateAssetsFromScript} autoGenerating={autoAssetsBusy}
         />
+        <PropsPanel api={api} apiBase={apiBase} getAuthToken={getAuthToken} projectId={project?.id} props={props}
+          refresh={refreshBible} refreshShots={refreshShots} busy={busy} onNotice={setNotice} onError={alertError} />
         <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
         <div className="row">
           <button disabled={busy || !script.trim()} onClick={saveScript}>▣ 保存剧本修订</button>
@@ -767,7 +775,7 @@ export function App({
         <section className="panel inspector">
           <div className="row space"><h2>镜头设置</h2><button disabled={!project} onClick={runConsistency}>一致性检查</button></div>
           {current
-            ? <ShotInspector key={current.id + '-' + current.version} shot={current} characters={characters} scenes={scenes} disabled={busy} onSave={updateShot} alertFn={alertFn} api={api} setNotice={setNotice} />
+            ? <ShotInspector key={current.id + '-' + current.version} shot={current} characters={characters} scenes={scenes} props={props} disabled={busy} onSave={updateShot} alertFn={alertFn} api={api} setNotice={setNotice} />
             : <p className="hint">选择镜头后可编辑时长、景别、机位、运镜、场景与角色引用。</p>}
           {consistencyText && <pre className="output" style={{ marginTop: 14 }}>{consistencyText}</pre>}
         </section>
@@ -880,8 +888,8 @@ function ProjectEdit({ project, onSaved, onError, api }: { project: Project; onS
   </div>;
 }
 
-function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, api, setNotice }: {
-  shot: Shot; characters: Character[]; scenes: Scene[]; disabled: boolean;
+function ShotInspector({ shot, characters, scenes, props, disabled, onSave, alertFn, api, setNotice }: {
+  shot: Shot; characters: Character[]; scenes: Scene[]; props: Prop[]; disabled: boolean;
   onSave: (changes: Record<string, unknown>) => Promise<void>; alertFn: (msg: string) => void;
   api: ApiFn; setNotice: (msg: string) => void;
 }) {
@@ -892,6 +900,7 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, ap
   const [action, setAction] = useState(shot.action);
   const [sceneId, setSceneId] = useState(shot.scene_id || '');
   const [charIds, setCharIds] = useState<string[]>(shot.character_ids || []);
+  const [propIds, setPropIds] = useState<string[]>(shot.prop_ids || []);
   const [purpose, setPurpose] = useState(shot.narrative_purpose);
   const [notes, setNotes] = useState(shot.director_notes);
   const [cnPrompt, setCnPrompt] = useState(shot.action);
@@ -936,12 +945,13 @@ function ShotInspector({ shot, characters, scenes, disabled, onSave, alertFn, ap
   const submit = () => {
     if (!Number.isFinite(duration) || duration <= 0 || duration > 600) { alertFn('镜头时长必须在 0～600 秒之间'); return; }
     if (!action.trim()) { alertFn('镜头描述不能为空'); return; }
-    void onSave({ duration_ms: Math.round(duration * 1000), shot_size: size, camera_angle: angle, camera_motion: motion, action: action.trim(), scene_id: sceneId || null, character_ids: charIds, narrative_purpose: purpose, director_notes: notes });
+    void onSave({ duration_ms: Math.round(duration * 1000), shot_size: size, camera_angle: angle, camera_motion: motion, action: action.trim(), scene_id: sceneId || null, character_ids: charIds, prop_ids: propIds, narrative_purpose: purpose, director_notes: notes });
   };
   return <>
     <label className="field fieldInline">时长（秒）<input type="number" min="0.1" max="600" step="0.1" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
     <label className="field fieldInline">场景<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">未指定场景</option>{scenes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
     <div className="field fieldInline">引用角色（可多选）<div className="row" style={{ flex: '1 1 0', minWidth: 0 }}>{characters.length === 0 && <small className="hint">暂无角色，请先在「AI 导演 / 剧本」页的角色与场景中自动生成或手动添加</small>}{characters.map(c => <label key={c.id} style={{ fontSize: 12, whiteSpace: 'nowrap' }}><input type="checkbox" checked={charIds.includes(c.id)} onChange={e => setCharIds(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.name}</label>)}</div></div>
+    <div className="field fieldInline">引用道具（可多选）<div className="row" style={{ flex: '1 1 0', minWidth: 0 }}>{props.length === 0 && <small className="hint">暂无道具，请先在剧本页添加</small>}{props.map(p => <label key={p.id} style={{ fontSize: 12, whiteSpace: 'nowrap' }}><input type="checkbox" checked={propIds.includes(p.id)} onChange={e => setPropIds(old => e.target.checked ? [...old, p.id] : old.filter(x => x !== p.id))} /> {p.asset_code} · {p.name}</label>)}</div></div>
     <label className="field fieldInline">景别<select value={size} onChange={e => setSize(e.target.value)}><option value="extreme_wide">大远景</option><option value="wide">远景</option><option value="medium">中景</option><option value="close_up">特写</option><option value="extreme_close_up">大特写</option></select></label>
     <label className="field fieldInline">机位 / 角度<select value={angle} onChange={e => setAngle(e.target.value)}><option value="eye_level">平视</option><option value="low_angle">仰视</option><option value="high_angle">俯视</option><option value="overhead">顶视</option><option value="dutch">倾斜机位</option><option value="over_shoulder">过肩视角</option><option value="pov">第一人称主观视角</option><option value="worm_eye">极低仰拍</option><option value="profile">侧面视角</option><option value="three_quarter">斜侧四分之三视角</option></select></label>
     <label className="field fieldInline">运镜<select value={motion} onChange={e => setMotion(e.target.value)}><option value="static">固定</option><option value="dolly_in">缓慢推进</option><option value="dolly_out">拉远</option><option value="pan">横摇</option><option value="tilt">俯仰摇镜</option><option value="tracking">跟拍</option><option value="handheld">手持</option><option value="arc">环绕运镜</option><option value="crane_up">升降摇臂·上升</option><option value="crane_down">升降摇臂·下降</option><option value="whip_pan">甩镜快摇</option><option value="steadicam">斯坦尼康平滑移动</option></select></label>

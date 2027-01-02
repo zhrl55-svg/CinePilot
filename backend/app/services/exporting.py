@@ -7,8 +7,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Character, CompiledPrompt, ModelVersion, Project, Scene, ScriptRevision, Shot
-from app.services.storyboard import list_project_shots, shot_character_ids
+from app.db.models import Character, CompiledPrompt, ModelVersion, Project, Prop, Scene, ScriptRevision, Shot
+from app.services.storyboard import list_project_shots, shot_character_ids, shot_prop_ids
 
 
 def safe_csv_cell(value: Any) -> str:
@@ -46,6 +46,7 @@ def _shot_dict(db: Session, s: Shot) -> dict:
     return {
         "id": s.id, "project_id": s.project_id, "scene_id": s.scene_id,
         "character_ids": shot_character_ids(db, s.id), "order_index": s.order_index,
+        "prop_ids": shot_prop_ids(db, s.id),
         "start_ms": s.start_ms, "duration_ms": s.duration_ms, "shot_size": s.shot_size,
         "camera_angle": s.camera_angle, "camera_motion": s.camera_motion, "action": s.action,
         "narrative_purpose": s.narrative_purpose, "director_notes": s.director_notes, "version": s.version,
@@ -65,6 +66,7 @@ def build_export_bundle(db: Session, project: Project, include_prompts: bool = T
     scripts = list(db.scalars(select(ScriptRevision).where(ScriptRevision.project_id == project.id).order_by(ScriptRevision.revision_no)).all())
     chars = list(db.scalars(select(Character).where(Character.project_id == project.id).order_by(Character.created_at)).all())
     scenes = list(db.scalars(select(Scene).where(Scene.project_id == project.id).order_by(Scene.created_at)).all())
+    props = list(db.scalars(select(Prop).where(Prop.project_id == project.id).order_by(Prop.created_at)).all())
     shots = list_project_shots(db, project.id)
     shot_ids = [s.id for s in shots]
 
@@ -99,6 +101,8 @@ def build_export_bundle(db: Session, project: Project, include_prompts: bool = T
         ],
         "characters": [_char_dict(c) for c in chars],
         "scenes": [_scene_dict(s) for s in scenes],
+        "props": [{"id": p.id, "asset_code": p.asset_code, "name": p.name, "category": p.category,
+                   "description": p.description, "design": p.design or {}, "locked_fields": p.locked_fields or []} for p in props],
         "shots": [_shot_dict(db, s) for s in shots],
         "compiled_prompts": compiled_json,
         "model_versions": [_model_dict(m) for m in models],
@@ -108,14 +112,16 @@ def build_export_bundle(db: Session, project: Project, include_prompts: bool = T
 def render_csv(bundle: dict) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["order_index", "shot_id", "start_ms", "duration_ms", "shot_size", "camera_angle", "camera_motion", "scene_name", "characters", "action", "narrative_purpose", "director_notes"])
+    writer.writerow(["order_index", "shot_id", "start_ms", "duration_ms", "shot_size", "camera_angle", "camera_motion", "scene_name", "characters", "props", "action", "narrative_purpose", "director_notes"])
     chars_by_id = {c["id"]: c["name"] for c in bundle["characters"]}
     scenes_by_id = {s["id"]: s["name"] for s in bundle["scenes"]}
+    props_by_id = {p["id"]: p["name"] for p in bundle.get("props", [])}
     for s in bundle["shots"]:
         writer.writerow([safe_csv_cell(v) for v in [
             s["order_index"], s["id"], s["start_ms"], s["duration_ms"], s["shot_size"],
             s["camera_angle"], s["camera_motion"], scenes_by_id.get(s["scene_id"], ""),
             " / ".join(chars_by_id.get(cid, cid) for cid in s["character_ids"]),
+            " / ".join(props_by_id.get(pid, pid) for pid in s.get("prop_ids", [])),
             s["action"], s["narrative_purpose"], s["director_notes"],
         ]])
     return "﻿" + buf.getvalue()
@@ -144,8 +150,13 @@ def render_markdown(bundle: dict) -> str:
     for s in bundle["scenes"]:
         lines.append(f"- **{s['name']}**（{s['location']}）：{s['description']}（锁定：{'、'.join(s['locked_fields']) or '无'}）")
 
+    lines.extend(["", "## 道具设定", ""])
+    for p in bundle.get("props", []):
+        lines.append(f"- **{p['asset_code']} · {p['name']}**：{p['description']}")
+
     scenes_by_id = {s["id"]: s["name"] for s in bundle["scenes"]}
     chars_by_id = {c["id"]: c["name"] for c in bundle["characters"]}
+    props_by_id = {p["id"]: p["name"] for p in bundle.get("props", [])}
     lines.extend(["", "## 分镜表", ""])
     for s in bundle["shots"]:
         lines.extend([
@@ -153,6 +164,7 @@ def render_markdown(bundle: dict) -> str:
             f"- 动作：{s['action']}",
             f"- 景别/机位/运镜：{s['shot_size']} / {s['camera_angle']} / {s['camera_motion']}",
             f"- 场景：{scenes_by_id.get(s['scene_id'], '未指定')}　角色：{'、'.join(chars_by_id.get(cid, cid) for cid in s['character_ids']) or '无'}",
+            f"- 道具：{'、'.join(props_by_id.get(pid, pid) for pid in s.get('prop_ids', [])) or '无'}",
             f"- 叙事目的：{s['narrative_purpose']}　导演备注：{s['director_notes']}", "",
         ])
 
@@ -219,7 +231,16 @@ def import_bundle(db: Session, payload: dict, include_prompts: bool = False) -> 
         db.flush()
         scene_map[s.get("id", "")] = new_s
 
-    from app.db.models import CompiledPrompt, ShotCharacter
+    prop_map: dict[str, Prop] = {}
+    for index, p in enumerate(payload.get("props", []) or [], 1):
+        new_p = Prop(project_id=proj.id, asset_code=f"PROP-{index:03d}", name=(p.get("name") or "未命名道具")[:80],
+                     category=p.get("category") or "prop", description=p.get("description") or "",
+                     design=p.get("design") or {}, locked_fields=p.get("locked_fields") or [])
+        db.add(new_p)
+        db.flush()
+        prop_map[p.get("id", "")] = new_p
+
+    from app.db.models import CompiledPrompt, ShotCharacter, ShotProp
     new_shots = 0
     shot_id_map: dict[str, str] = {}
     for i, s in enumerate(sorted(payload.get("shots", []), key=lambda x: x.get("order_index", 0))):
@@ -242,6 +263,9 @@ def import_bundle(db: Session, payload: dict, include_prompts: bool = False) -> 
         for old_cid in s.get("character_ids", []) or []:
             if old_cid in char_map:
                 db.add(ShotCharacter(shot_id=ns.id, character_id=char_map[old_cid].id))
+        for old_pid in s.get("prop_ids", []) or []:
+            if old_pid in prop_map:
+                db.add(ShotProp(shot_id=ns.id, prop_id=prop_map[old_pid].id))
 
     prompts_restored = 0
     if include_prompts:

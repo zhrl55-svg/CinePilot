@@ -2,7 +2,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
-from app.db.models import Character, Scene, Shot, ShotCharacter, ShotRevision
+from app.db.models import Character, Prop, Scene, Shot, ShotCharacter, ShotProp, ShotRevision
 
 EDITABLE_SHOT_FIELDS = {
     "scene_id", "start_ms", "duration_ms", "shot_size", "camera_angle",
@@ -44,12 +44,35 @@ def set_shot_characters(db: Session, shot: Shot, character_ids: list[str]) -> No
     db.flush()
 
 
+def shot_prop_ids(db: Session, shot_id: str) -> list[str]:
+    return list(db.scalars(select(ShotProp.prop_id).where(ShotProp.shot_id == shot_id)).all())
+
+
+def validate_prop_refs(db: Session, project_id: str, prop_ids: list[str]) -> list[Prop]:
+    props = []
+    for prop_id in dict.fromkeys(prop_ids):
+        prop = db.get(Prop, prop_id)
+        if not prop or prop.project_id != project_id:
+            raise ApiError(400, "CROSS_PROJECT_REFERENCE", details={"field": "prop_ids", "prop_id": prop_id})
+        props.append(prop)
+    return props
+
+
+def set_shot_props(db: Session, shot: Shot, prop_ids: list[str]) -> None:
+    validate_prop_refs(db, shot.project_id, prop_ids)
+    db.query(ShotProp).filter(ShotProp.shot_id == shot.id).delete(synchronize_session=False)
+    for prop_id in dict.fromkeys(prop_ids):
+        db.add(ShotProp(shot_id=shot.id, prop_id=prop_id))
+    db.flush()
+
+
 def shot_to_dict(db: Session, shot: Shot) -> dict:
     return {
         "id": shot.id,
         "project_id": shot.project_id,
         "scene_id": shot.scene_id,
         "character_ids": shot_character_ids(db, shot.id),
+        "prop_ids": shot_prop_ids(db, shot.id),
         "order_index": shot.order_index,
         "start_ms": shot.start_ms,
         "duration_ms": shot.duration_ms,
@@ -100,6 +123,8 @@ def apply_shot_snapshot(db: Session, shot: Shot, snapshot: dict) -> None:
             setattr(shot, key, snapshot[key])
     if "character_ids" in snapshot and isinstance(snapshot["character_ids"], list):
         set_shot_characters(db, shot, snapshot["character_ids"])
+    if "prop_ids" in snapshot and isinstance(snapshot["prop_ids"], list):
+        set_shot_props(db, shot, snapshot["prop_ids"])
     normalize_order_and_timeline(list_project_shots(db, shot.project_id))
 
 

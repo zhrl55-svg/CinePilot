@@ -18,6 +18,7 @@ from app.db.models import (
     ModelCapabilityEvidence,
     ModelVersion,
     Project,
+    Prop,
     Scene,
     ScriptRevision,
     Shot,
@@ -39,6 +40,9 @@ from app.schemas.project import (
     SceneCreate,
     SceneRead,
     SceneUpdate,
+    PropBase,
+    PropRead,
+    PropUpdate,
     ScriptCreate,
     ShotCreate,
     ShotOrderPayload,
@@ -54,6 +58,7 @@ from app.services.bible import (
     run_consistency_check,
     validate_locked_fields,
 )
+from app.services.asset_codes import add_asset_identity, ensure_project_asset_codes, next_asset_code
 from app.services.draft_assets import bind_shot_to_assets, ensure_draft_assets
 from app.services.exporting import build_export_bundle, import_bundle, render_csv, render_markdown
 from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, is_curated_model, model_to_dict
@@ -66,10 +71,13 @@ from app.services.storyboard import (
     normalize_order_and_timeline,
     record_shot_revision,
     set_shot_characters,
+    set_shot_props,
     shot_character_ids,
+    shot_prop_ids,
     shot_to_dict,
     timeline_issues,
     validate_refs,
+    validate_prop_refs,
 )
 from app.settings import redact_secret, settings
 
@@ -177,7 +185,8 @@ def list_shots(project_id: str, db: Session = Depends(get_db)):
 def create_shot(project_id: str, payload: ShotCreate, db: Session = Depends(get_db)):
     p = get_project_or_404(db, project_id)
     chars = validate_refs(db, project_id, payload.scene_id, payload.character_ids)
-    data = payload.model_dump(exclude={"character_ids"})
+    validate_prop_refs(db, project_id, payload.prop_ids)
+    data = payload.model_dump(exclude={"character_ids", "prop_ids"})
     existing = list_project_shots(db, project_id)
     # If inserting at an existing index, shift subsequent shots so order_index stays unique and dense.
     target_order = min(payload.order_index, len(existing))
@@ -188,6 +197,7 @@ def create_shot(project_id: str, payload: ShotCreate, db: Session = Depends(get_
     db.add(shot)
     db.flush()
     set_shot_characters(db, shot, [c.id for c in chars])
+    set_shot_props(db, shot, payload.prop_ids)
     normalize_order_and_timeline(list_project_shots(db, project_id), recalculate_timeline=True)
     record_shot_revision(db, shot, "create")
     p.revision += 1
@@ -242,10 +252,13 @@ def patch_shot(shot_id: str, payload: ShotPatch, db: Session = Depends(get_db)):
     new_scene = clean_changes.get("scene_id", shot.scene_id)
     new_chars = clean_changes.get("character_ids", shot_character_ids(db, shot.id))
     validate_refs(db, shot.project_id, new_scene, new_chars)
+    validate_prop_refs(db, shot.project_id, clean_changes.get("prop_ids", shot_prop_ids(db, shot.id)))
 
     for k, v in clean_changes.items():
         if k == "character_ids":
             set_shot_characters(db, shot, v)
+        elif k == "prop_ids":
+            set_shot_props(db, shot, v)
         else:
             setattr(shot, k, v)
     shot.version += 1
@@ -278,8 +291,14 @@ def restore_shot_revision(shot_id: str, revision_no: int, payload: ShotRestoreRe
     if not rev:
         raise ApiError(404, "REVISION_NOT_FOUND", details={"revision_no": revision_no})
     snap = dict(rev.snapshot or {})
+    former_chars = snap.get("character_ids") or []
+    moved_props = [cid for cid in former_chars if not db.get(Character, cid) and db.get(Prop, cid)]
+    if moved_props:
+        snap["character_ids"] = [cid for cid in former_chars if cid not in moved_props]
+        snap["prop_ids"] = list(dict.fromkeys([*(snap.get("prop_ids") or []), *moved_props]))
     # Validate referenced scene/characters still exist and belong to this project before restoring.
     validate_refs(db, shot.project_id, snap.get("scene_id"), snap.get("character_ids") or [])
+    validate_prop_refs(db, shot.project_id, snap.get("prop_ids") or [])
     apply_shot_snapshot(db, shot, snap)
     shot.version += 1
     record_shot_revision(db, shot, f"restore_from_v{revision_no}")
@@ -311,14 +330,17 @@ def delete_shot(shot_id: str, db: Session = Depends(get_db)):
 @router.get("/projects/{project_id}/characters", response_model=list[CharacterRead])
 def list_characters(project_id: str, db: Session = Depends(get_db)):
     get_project_or_404(db, project_id)
-    return db.scalars(select(Character).where(Character.project_id == project_id).order_by(Character.created_at)).all()
+    return ensure_project_asset_codes(db, project_id, "character")
 
 
 @router.post("/projects/{project_id}/characters", response_model=CharacterRead, status_code=201)
 def create_character(project_id: str, payload: CharacterCreate, db: Session = Depends(get_db)):
     get_project_or_404(db, project_id)
     validate_locked_fields(CHARACTER_FIELD_ROOTS, payload.locked_fields)
-    item = Character(project_id=project_id, **payload.model_dump())
+    existing = ensure_project_asset_codes(db, project_id, "character")
+    data = payload.model_dump()
+    data["appearance"] = add_asset_identity(payload.appearance, "CHAR", next_asset_code(existing, "CHAR", "appearance"), payload.name)
+    item = Character(project_id=project_id, **data)
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -366,19 +388,51 @@ def delete_character(character_id: str, force: bool = Query(default=False), db: 
     return Response(status_code=204)
 
 
+@router.post("/characters/{character_id}/convert-to-prop", response_model=PropRead)
+def convert_character_to_prop(character_id: str, db: Session = Depends(get_db)):
+    """Move a misclassified asset while preserving its ID, images and shot links."""
+    from app.db.models import AssetImage, AssetImageGenerationJob, ShotProp
+
+    character = _get_character(db, character_id)
+    codes = db.scalars(select(Prop.asset_code).where(Prop.project_id == character.project_id)).all()
+    number = max((int(c.split("-")[-1]) for c in codes if c.startswith("PROP-") and c.split("-")[-1].isdigit()), default=0) + 1
+    code = f"PROP-{number:03d}"
+    design = {**(character.appearance or {}), **(character.wardrobe or {})}
+    design.pop("asset_code", None)
+    if design.get("image_prompt_en"):
+        design["image_prompt_en"] = f"Prop ID: {code}\nProp Name: {character.name}\n\n{design['image_prompt_en']}"
+    prop = Prop(id=character.id, project_id=character.project_id, asset_code=code, name=character.name,
+                description=character.description, design=design, locked_fields=[])
+    db.add(prop)
+    db.flush()
+    shot_ids = db.scalars(select(ShotCharacter.shot_id).where(ShotCharacter.character_id == character_id)).all()
+    for shot_id in shot_ids:
+        db.add(ShotProp(shot_id=shot_id, prop_id=prop.id))
+    db.execute(delete(ShotCharacter).where(ShotCharacter.character_id == character_id))
+    for model in (AssetImage, AssetImageGenerationJob):
+        db.execute(model.__table__.update().where(model.asset_type == "character", model.asset_id == character_id).values(asset_type="prop"))
+    db.delete(character)
+    db.commit()
+    db.refresh(prop)
+    return prop
+
+
 # ---------- Scenes ----------
 
 @router.get("/projects/{project_id}/scenes", response_model=list[SceneRead])
 def list_scenes(project_id: str, db: Session = Depends(get_db)):
     get_project_or_404(db, project_id)
-    return db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.created_at)).all()
+    return ensure_project_asset_codes(db, project_id, "scene")
 
 
 @router.post("/projects/{project_id}/scenes", response_model=SceneRead, status_code=201)
 def create_scene(project_id: str, payload: SceneCreate, db: Session = Depends(get_db)):
     get_project_or_404(db, project_id)
     validate_locked_fields(SCENE_FIELD_ROOTS, payload.locked_fields)
-    item = Scene(project_id=project_id, **payload.model_dump())
+    existing = ensure_project_asset_codes(db, project_id, "scene")
+    data = payload.model_dump()
+    data["environment"] = add_asset_identity(payload.environment, "SCENE", next_asset_code(existing, "SCENE", "environment"), payload.name)
+    item = Scene(project_id=project_id, **data)
     db.add(item)
     db.commit()
     db.refresh(item)
@@ -420,6 +474,61 @@ def delete_scene(scene_id: str, force: bool = Query(default=False), db: Session 
     if ref_count > 0 and not force:
         raise ApiError(409, "SCENE_IN_USE", details={"referenced_shots": ref_count, "hint": "解除镜头引用后重试，或传 ?force=true 将镜头场景置空"})
     db.execute(Shot.__table__.update().where(Shot.scene_id == scene_id).values(scene_id=None))
+    db.delete(item)
+    db.commit()
+    return Response(status_code=204)
+
+
+# ---------- Props ----------
+
+@router.get("/projects/{project_id}/props", response_model=list[PropRead])
+def list_props(project_id: str, db: Session = Depends(get_db)):
+    get_project_or_404(db, project_id)
+    return db.scalars(select(Prop).where(Prop.project_id == project_id).order_by(Prop.created_at, Prop.id)).all()
+
+
+@router.post("/projects/{project_id}/props", response_model=PropRead, status_code=201)
+def create_prop(project_id: str, payload: PropBase, db: Session = Depends(get_db)):
+    get_project_or_404(db, project_id)
+    codes = db.scalars(select(Prop.asset_code).where(Prop.project_id == project_id)).all()
+    number = max((int(c.split("-")[-1]) for c in codes if c.startswith("PROP-") and c.split("-")[-1].isdigit()), default=0) + 1
+    code = f"PROP-{number:03d}"
+    design = dict(payload.design)
+    if design.get("image_prompt_en"):
+        design["image_prompt_en"] = f"Prop ID: {code}\nProp Name: {payload.name}\n\n{design['image_prompt_en']}"
+    item = Prop(project_id=project_id, asset_code=code, **payload.model_dump(exclude={"design"}), design=design)
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+def _get_prop(db: Session, prop_id: str) -> Prop:
+    item = db.get(Prop, prop_id)
+    if not item:
+        raise ApiError(404, "PROP_NOT_FOUND")
+    return item
+
+
+@router.patch("/props/{prop_id}", response_model=PropRead)
+def update_prop(prop_id: str, payload: PropUpdate, db: Session = Depends(get_db)):
+    item = _get_prop(db, prop_id)
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        if value is None:
+            raise ApiError(422, "INVALID_CHANGE_FIELD", f"字段 {key} 不能为 null")
+        setattr(item, key, value)
+    db.commit()
+    db.refresh(item)
+    return item
+
+
+@router.delete("/props/{prop_id}", status_code=204)
+def delete_prop(prop_id: str, force: bool = Query(default=False), db: Session = Depends(get_db)):
+    item = _get_prop(db, prop_id)
+    from app.db.models import ShotProp
+    count = db.scalar(select(func.count()).select_from(ShotProp).where(ShotProp.prop_id == prop_id)) or 0
+    if count and not force:
+        raise ApiError(409, "PROP_IN_USE", details={"referenced_shots": count})
     db.delete(item)
     db.commit()
     return Response(status_code=204)
@@ -483,12 +592,20 @@ class TranslatePromptBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=12000)
     direction: str = Field(default="cn2en", pattern="^(cn2en|en2cn)$")
+    purpose: str = Field(default="video", pattern="^(video|image)$")
 
 
 @router.post("/prompts/translate")
 def translate_prompt_route(payload: TranslatePromptBody):
-    """Translate video prompt between Chinese and English (LLM when configured)."""
-    from app.services.prompt_translate import translate_to_chinese, translate_to_english
+    """Translate video or image prompts between Chinese and English."""
+    from app.services.prompt_translate import (
+        translate_image_prompt_to_chinese, translate_image_prompt_to_english,
+        translate_to_chinese, translate_to_english,
+    )
+    if payload.purpose == "image":
+        if payload.direction == "en2cn":
+            return translate_image_prompt_to_chinese(payload.text)
+        return translate_image_prompt_to_english(payload.text)
     if payload.direction == "en2cn":
         return translate_to_chinese(payload.text)
     return translate_to_english(payload.text)
@@ -589,25 +706,32 @@ def job_to_dict(job: AIJob, include_result: bool = True) -> dict:
 def _build_project_bible_context(db: Session, project_id: str) -> str:
     p = get_project_or_404(db, project_id)
     parts: list[str] = [f"画幅比例：{p.aspect_ratio}；项目类型：{p.project_type}"]
-    chars = list(db.scalars(select(Character).where(Character.project_id == project_id).order_by(Character.name)).all())
+    chars = ensure_project_asset_codes(db, project_id, "character")
     if chars:
         c_lines = []
         for c in chars:
             lock_hint = f"（锁定不可更改：{'、'.join(c.locked_fields)}）" if c.locked_fields else ""
-            app_txt = "，".join(f"{k}={v}" for k, v in (c.appearance or {}).items() if v)
+            asset_code = str((c.appearance or {}).get("asset_code") or "")
+            app_txt = "，".join(f"{k}={v}" for k, v in (c.appearance or {}).items() if v and k not in {"asset_code", "image_prompt_en", "image_prompt_zh"})
             ward_txt = "，".join(f"{k}={v}" for k, v in (c.wardrobe or {}).items() if v)
             desc = "；".join(x for x in (c.description, app_txt, ward_txt) if x)
-            c_lines.append(f"- 角色「{c.name}」：{desc}{lock_hint}")
-        parts.append("角色设定（visual_prompt 中需用英文复述对应外貌服装关键词以保持一致）：\n" + "\n".join(c_lines))
-    scenes = list(db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.name)).all())
+            c_lines.append(f"- [{asset_code}] 角色「{c.name}」：{desc}{lock_hint}")
+        parts.append("角色设定（每镜头按资产编号引用角色；动作和状态只写本镜头独有变化）：\n" + "\n".join(c_lines))
+    scenes = ensure_project_asset_codes(db, project_id, "scene")
     if scenes:
         s_lines = []
         for s in scenes:
-            env = "，".join(f"{k}={v}" for k, v in (s.environment or {}).items() if v)
+            asset_code = str((s.environment or {}).get("asset_code") or "")
+            env = "，".join(f"{k}={v}" for k, v in (s.environment or {}).items() if v and k not in {"asset_code", "image_prompt_en", "image_prompt_zh"})
             light = "，".join(f"{k}={v}" for k, v in (s.lighting or {}).items() if v)
             desc = "；".join(x for x in (s.location, s.description, env, light) if x)
-            s_lines.append(f"- 场景（scene_label 优先命名为「{s.name}」）：{desc}")
-        parts.append("场景设定：\n" + "\n".join(s_lines))
+            s_lines.append(f"- [{asset_code}] 场景（scene_label 优先命名为「{s.name}」）：{desc}")
+        parts.append("场景设定（每镜头按资产编号引用场景，并保持空间布局和固定物件连续）：\n" + "\n".join(s_lines))
+    props = db.scalars(select(Prop).where(Prop.project_id == project_id).order_by(Prop.asset_code)).all()
+    if props:
+        parts.append("道具设定（镜头使用 prop_names 关联实际出现的道具，保持固定设计）：\n" + "\n".join(
+            f"- [{p.asset_code}] 道具「{p.name}」：{p.description}" for p in props
+        ))
     return "\n".join(parts)
 
 
@@ -905,11 +1029,11 @@ def backfill_job_assets(job_id: str, db: Session = Depends(get_db)):
         ds = draft_by_action.get((shot.action or "").strip())
         if not ds:
             continue
-        before = (shot.scene_id, tuple(shot_character_ids(db, shot.id)))
+        before = (shot.scene_id, tuple(shot_character_ids(db, shot.id)), tuple(shot_prop_ids(db, shot.id)))
         bind_shot_to_assets(db, shot, ds, assets, only_missing=True)
-        if (shot.scene_id, tuple(shot_character_ids(db, shot.id))) != before:
+        if (shot.scene_id, tuple(shot_character_ids(db, shot.id)), tuple(shot_prop_ids(db, shot.id))) != before:
             bound += 1
-    if bound or any(assets["summary"][k] for k in ("created_characters", "created_scenes")):
+    if bound or any(assets["summary"][k] for k in ("created_characters", "created_scenes", "created_props")):
         get_project_or_404(db, job.project_id).revision += 1
     db.commit()
     return {"bound_shot_count": bound, "assets": assets["summary"]}
@@ -942,6 +1066,8 @@ def generate_script_assets(project_id: str, payload: ScriptAssetsBody, db: Sessi
         existing.append(f"角色「{c.name}」：{(c.description or '')[:120]}")
     for s in db.scalars(select(Scene).where(Scene.project_id == project_id).order_by(Scene.name)).all():
         existing.append(f"场景「{s.name}」：{(s.location or s.description or '')[:120]}")
+    for p in db.scalars(select(Prop).where(Prop.project_id == project_id).order_by(Prop.name)).all():
+        existing.append(f"道具 [{p.asset_code}]「{p.name}」：{(p.description or '')[:120]}")
     try:
         draft = extract_assets_from_script(content, existing_context="\n".join(existing))
     except LLMConfigError as exc:
@@ -950,10 +1076,10 @@ def generate_script_assets(project_id: str, payload: ScriptAssetsBody, db: Sessi
         raise ApiError(502, "ASSET_GENERATION_FAILED", str(exc)[:300]) from exc
     assets = ensure_draft_assets(db, project_id, draft, create=True)
     summary = assets["summary"]
-    if summary["created_characters"] or summary["created_scenes"]:
+    if summary["created_characters"] or summary["created_scenes"] or summary["created_props"]:
         get_project_or_404(db, project_id).revision += 1
     db.commit()
-    return {"ok": True, "assets": summary, "characters": draft["characters"], "scenes": draft["scenes"]}
+    return {"ok": True, "assets": summary, "characters": draft["characters"], "scenes": draft["scenes"], "props": draft.get("props", [])}
 
 
 # ---------- Model Capability Evidence (T402) ----------
