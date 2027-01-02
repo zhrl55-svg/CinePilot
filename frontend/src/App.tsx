@@ -6,6 +6,7 @@ import { ComfyPanel } from './ComfyPanel';
 import { TelaPanel } from './TelaPanel';
 import { MvRenderPanel } from './MvRenderPanel';
 import { ShotVideoVersions, videoKey } from './ShotVideoVersions';
+import { ShotReviewControls } from './ShotReviewControls';
 import type { ShotMedia, ShotVideo } from './ShotVideoVersions';
 import { LlmSettingsPanel } from './LlmSettingsPanel';
 import { AssetsBiblePanel } from './AssetsBiblePanel';
@@ -739,17 +740,11 @@ export function App({
           <div className="row space"><h2>{current ? `镜头预览（顺序 #${current.order_index + 1}）` : '镜头预览'}</h2><span className="hint">{current ? `v${current.version}` : '0 / 0'}</span></div>
           {current && <div className="assetCard" style={{ margin: '10px 0', display: 'grid', gap: 8 }}>
             <strong>镜头审片</strong>
-            <div className="row">
-              <select aria-label="审片状态" value={current.review_status || 'pending'} onChange={async e => {
-                try { await api(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes: { review_status: e.target.value } }) }); await refreshShots(current.project_id); }
-                catch (err) { alertError(err); }
-              }}><option value="pending">待审</option><option value="approved">已通过</option><option value="revision">需修改</option></select>
-              <input aria-label="审片备注" defaultValue={current.review_note || ''} placeholder="审片备注" style={{ flex: 1 }} onBlur={async e => {
-                if (e.target.value === (current.review_note || '')) return;
-                try { await api(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes: { review_note: e.target.value } }) }); await refreshShots(current.project_id); }
-                catch (err) { alertError(err); }
+            <ShotReviewControls key={current.id} shot={current} api={api} onError={alertError}
+              onSaved={updated => {
+                setShots(old => old.map(s => s.id === updated.id && s.version <= updated.version ? updated : s));
+                setNotice('镜头审片信息已保存');
               }} />
-            </div>
           </div>}
           <div className="preview">
             {current && shotMedia[current.id]?.video && <div className="previewTopBar">
