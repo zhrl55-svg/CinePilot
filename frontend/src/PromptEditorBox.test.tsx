@@ -5,7 +5,39 @@ import { PromptEditorBox } from './PromptEditorBox';
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   delete (window as unknown as Record<string, unknown>).Translator;
+});
+
+describe('生成视频提示词加载', () => {
+  const visual = 'The subject slowly raises their head and turns toward the doorway.';
+
+  it('先显示镜头已保存的提示词，再显示引擎编译结果', async () => {
+    let finish!: (value: unknown) => void;
+    const compiled = new Promise(resolve => { finish = resolve; });
+    const api = vi.fn(async (path: string) => path.startsWith('/shots/') ? compiled : { chinese: '中文译文', used_llm: true });
+    render(<PromptEditorBox api={api as never} shotId="s1" actionText="抬头" initialVisual={visual}
+      compileUrl="/shots/s1/compiled-prompt" onPromptChange={() => {}} />);
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe(visual));
+    finish({ prompt: 'integrated_multimodal_description: ' + visual, has_visual_en: true });
+    await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toContain('integrated_multimodal_description:'));
+  });
+
+  it('加载失败时保留已保存文本并提供重试', async () => {
+    const api = vi.fn(async () => { throw new Error('offline'); });
+    render(<PromptEditorBox api={api as never} shotId="s1" actionText="抬头" initialVisual={visual}
+      compileUrl="/shots/s1/compiled-prompt" onPromptChange={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe(visual);
+    expect(screen.getByRole('button', { name: '重新加载' })).toBeTruthy();
+  });
+
+  it('未生成时显示操作提示和镜头描述', async () => {
+    const api = vi.fn(async () => ({ prompt: '', has_visual_en: false }));
+    render(<PromptEditorBox api={api as never} shotId="s1" actionText="抬头" compileUrl="/shots/s1/compiled-prompt" onPromptChange={() => {}} />);
+    await waitFor(() => expect(screen.getByRole('status').textContent).toContain('保存并生成提示词'));
+    expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('');
+  });
 });
 
 describe('PromptEditorBox browser local translation fallback', () => {
@@ -45,7 +77,7 @@ describe('PromptEditorBox draft persistence and save button', () => {
     unmount();
     render(<PromptEditorBox {...props} />);
     await waitFor(() => expect((screen.getByLabelText('生成英文提示词') as HTMLTextAreaElement).value).toBe('Custom edited English prompt'));
-    fireEvent.click(screen.getByRole('button', { name: /保存提示词到镜头/ }));
+    fireEvent.click(screen.getByRole('button', { name: /修改后保存提示词到镜头/ }));
     await waitFor(() => expect(saved.length).toBe(1));
     cleanup();
   });

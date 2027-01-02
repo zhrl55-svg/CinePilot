@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.errors import ApiError
 from app.db.base import get_db
 from app.db.models import ComfyJob, ComfyWorkflowTemplate, Shot
+from app.image_limits import MAX_IMAGE_BYTES
 from app.services.comfyui import (
     STARTER_API_TEMPLATES,
     cancel_job,
@@ -186,7 +187,7 @@ def comfyui_upload_image(payload: UploadImageBody):
     if ext not in (".png", ".jpg", ".jpeg", ".webp"):
         raise ApiError(422, "VALIDATION_ERROR", "仅支持 png / jpg / jpeg / webp 图片文件")
     size = p.stat().st_size
-    if not size or size > 25 * 1024 * 1024:
+    if not size or size > MAX_IMAGE_BYTES:
         raise ApiError(413, "PAYLOAD_TOO_LARGE", "图片为空或超过 25MB 上限")
     try:
         res = upload_image_to_comfy(p.read_bytes(), p.name, base_url=payload.comfyui_base_url)

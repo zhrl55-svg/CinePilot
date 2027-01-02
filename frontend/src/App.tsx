@@ -1,3 +1,4 @@
+import { shotDisplayName } from './shotDisplayName';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createApi } from './api';
 import type { ApiFn } from './api';
@@ -10,7 +11,6 @@ import { PropsPanel } from './PropsPanel';
 import { ScriptWriterPanel, ScriptOptimizeBar } from './ScriptWriterPanel';
 import type { Project, Shot, Character, Scene, Prop, ModelVersion, CompiledItem, Issue, Page, Evidence, JobInfo, ShotRevisionItem, AssetSummary, ShotReferenceImage } from './types';
 import { ShotReferencePanel, REF_DRAG_MIME, getActiveRefDrag } from './ShotReferencePanel';
-import { translateWithBrowser } from './browserTranslate';
 import { SupportServicesPanel } from './SupportServicesPanel';
 import { LocalEnginesSettingsPanel } from './LocalEnginesSettingsPanel';
 
@@ -124,7 +124,9 @@ export function App({
     try { localStorage.setItem('cinepilot_font_scale', fontScale); } catch { /* storage unavailable */ }
   }, [fontScale]);
   const [busy, setBusy] = useState(false);
-  const [needProjFor, setNeedProjFor] = useState<null | 'save' | 'draft' | 'replace' | 'assets'>(null);
+  const [exitRequested, setExitRequested] = useState(false);
+  const [exitChecking, setExitChecking] = useState(false);
+  const [needProjFor, setNeedProjFor] = useState<null | 'save' | 'draft' | 'assets'>(null);
   const [autoAssetsBusy, setAutoAssetsBusy] = useState(false);
 
   const [models, setModels] = useState<ModelVersion[]>([]);
@@ -147,9 +149,9 @@ export function App({
   const [consistencyText, setConsistencyText] = useState('');
 
   // AI storyboard generation state
-  const [targetCount, setTargetCount] = useState(12);
+  const [targetCount, setTargetCount] = useState(0);
   const [draftJob, setDraftJob] = useState<JobInfo | null>(null);
-  const [storyboardBusyMode, setStoryboardBusyMode] = useState<'draft' | 'replace' | null>(null);
+  const [storyboardBusyMode, setStoryboardBusyMode] = useState<'draft' | null>(null);
   const [draftApplying, setDraftApplying] = useState<'append' | 'replace' | null>(null);
   const [jobHistory, setJobHistory] = useState<JobInfo[]>([]);
   const [revisions, setRevisions] = useState<ShotRevisionItem[]>([]);
@@ -279,9 +281,13 @@ export function App({
     } catch (e) { alertError(e); } finally { setBusy(false); }
   };
 
-  const generateStoryboard = async (preserveExisting = true) => {
-    if (!project) { setNeedProjFor(preserveExisting ? 'draft' : 'replace'); setNotice('歌词已保留：请先选择或新建一个项目来存放分镜'); return; }
-    setStoryboardBusyMode(preserveExisting ? 'draft' : 'replace');
+  const generateStoryboard = async () => {
+    if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > 100) {
+      alertFn('请填写目标镜头数，范围为 1～100。');
+      return;
+    }
+    if (!project) { setNeedProjFor('draft'); setNotice('歌词已保留：请先选择或新建一个项目来存放分镜'); return; }
+    setStoryboardBusyMode('draft');
     setBusy(true);
     try {
       // Save latest script first so the planner uses exactly what is in the editor
@@ -292,18 +298,14 @@ export function App({
       const job = await api<JobInfo>(`/projects/${project.id}/storyboard-jobs`, {
         method: 'POST',
         headers: { 'Idempotency-Key': idem },
-        body: JSON.stringify({ target_shot_count: targetCount, preserve_existing: preserveExisting }),
+        body: JSON.stringify({ target_shot_count: targetCount, preserve_existing: true }),
       });
       await refreshJobs(project.id);
       if (job.status === 'failed') {
         setNotice(`生成失败：${job.error?.message || '未知错误'}（原分镜保持不变）`);
-      } else if (preserveExisting) {
+      } else {
         setDraftJob(job);
         setNotice(`已生成 ${job.result?.shots.length || 0} 个分镜草稿（未修改现有分镜，确认后再导入）`);
-      } else {
-        await refreshShots(project.id);
-        setProject(await api<Project>(`/projects/${project.id}`));
-        setNotice('已用新分镜替换项目分镜（历史任务快照已保留）');
       }
     } catch (e) { alertError(e); } finally { setBusy(false); setStoryboardBusyMode(null); }
   };
@@ -314,7 +316,7 @@ export function App({
     setNeedProjFor(null);
     if (kind === 'save') void saveScript();
     else if (kind === 'assets') void generateAssetsFromScript();
-    else void generateStoryboard(kind === 'draft');
+    else void generateStoryboard();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project?.id, needProjFor]);
 
@@ -363,7 +365,7 @@ export function App({
       const start = shots.reduce((n, s) => Math.max(n, s.start_ms + s.duration_ms), 0);
       const row = await api<Shot>(`/projects/${project.id}/shots`, {
         method: 'POST',
-        body: JSON.stringify({ order_index: shots.length, start_ms: start, duration_ms: 5000, shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'static', action }),
+        body: JSON.stringify({ name: `镜头 ${String(shots.length + 1).padStart(3, '0')}`, order_index: shots.length, start_ms: start, duration_ms: 5000, shot_size: 'medium', camera_angle: 'eye_level', camera_motion: 'static', action }),
       });
       await refreshShots(project.id);
       setProject(await api<Project>(`/projects/${project.id}`));
@@ -375,12 +377,24 @@ export function App({
     const current = shots.find(s => s.id === selected);
     if (!current || !project) return;
     setBusy(true);
+    let saved = false;
     try {
       const updated = await api<Shot>(`/shots/${current.id}`, { method: 'PATCH', body: JSON.stringify({ expected_version: current.version, changes }) });
+      saved = true;
       setShots(old => old.map(s => (s.id === updated.id ? updated : s)));
-      setNotice('镜头已保存（版本 v' + updated.version + '）');
+      setNotice('镜头已保存，正在生成视觉提示词…');
+      const generated = await api<Shot & { generation_note: string; visual_prompt_mode: string }>(
+        `/shots/${current.id}/generate-visual-prompt`,
+        { method: 'POST', body: JSON.stringify({ expected_version: updated.version }) },
+      );
+      setShots(old => old.map(s => (s.id === generated.id ? generated : s)));
+      const modes: Record<string, string> = { t2va: '文生视频', ref2va: '参考图', fl2va: '首尾帧' };
+      setNotice(`镜头已保存 · ${modes[generated.visual_prompt_mode] || generated.visual_prompt_mode} · ${generated.generation_note}`);
     } catch (e) {
-      alertError(e);
+      if (saved && (e as Error & { status?: number })?.status === 405) {
+        setNotice('镜头修改已保存。运行中的后端版本过旧，请退出原后端并重新启动 CinePilot 后再生成提示词。');
+      } else if (saved) setNotice('镜头修改已保存，提示词生成失败：' + (e instanceof Error ? e.message : String(e)));
+      else alertError(e);
       await refreshShots(project.id).catch(() => undefined);
     } finally { setBusy(false); }
   };
@@ -498,6 +512,23 @@ export function App({
 
   const current = shots.find(s => s.id === selected);
 
+  const exitBackend = async () => {
+    if (exitChecking) return;
+    setExitChecking(true);
+    try {
+      const state = await api<{ available: boolean }>('/system/shutdown');
+      if (!state.available) { setNotice('当前后端未使用 CinePilot 启动器，请先通过启动脚本重新启动。'); return; }
+      if (!confirmFn('退出 CinePilot 后端？系统会先检查任务，并停止由本后端启动的空闲引擎。')) return;
+      await api('/system/shutdown', { method: 'POST', headers: { 'X-CinePilot-Control': 'shutdown' }, body: JSON.stringify({ confirm: true }) });
+      setExitRequested(true);
+    } catch (e) { alertError(e); } finally { setExitChecking(false); }
+  };
+
+  if (exitRequested) return <main className="panel" style={{ maxWidth: 600, margin: '12vh auto', padding: 24 }}>
+    <h1>CinePilot 正在退出</h1>
+    <p>后端正在完成清理。再次使用时请运行 CinePilot 启动脚本。</p>
+  </main>;
+
   return <div className="app">
     <aside className="sidebar">
       <div className="brand"><span className="brandIcon">▶</span><span>CinePilot<small>AI Director Studio</small></span></div>
@@ -537,6 +568,7 @@ export function App({
             </label>
           </div>
           <button onClick={() => setShowFeedback(true)}>💬 反馈</button>
+          <button type="button" disabled={busy || exitChecking} onClick={() => void exitBackend()}>{exitChecking ? '正在检查退出…' : '退出后端'}</button>
         </div>
       </header>
       <p className="notice" role="status" aria-live="polite">{busy ? '正在处理… ' : ''}{notice}</p>
@@ -584,14 +616,13 @@ export function App({
           refreshBible={refreshBible} refreshShots={refreshShots}
           legacyAssets={legacyAssets} onLegacyMigrated={() => setLegacyAssets(null)}
           onAutoGenerate={generateAssetsFromScript} autoGenerating={autoAssetsBusy}
+          propCount={props.length} propsContent={<PropsPanel api={api} apiBase={apiBase} getAuthToken={getAuthToken} props={props}
+            refresh={refreshBible} refreshShots={refreshShots} busy={busy} onNotice={setNotice} onError={alertError} />}
         />
-        <PropsPanel api={api} apiBase={apiBase} getAuthToken={getAuthToken} projectId={project?.id} props={props}
-          refresh={refreshBible} refreshShots={refreshShots} busy={busy} onNotice={setNotice} onError={alertError} />
-        <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={1} max={100} value={targetCount} onChange={e => setTargetCount(Math.max(1, Math.min(100, Number(e.target.value))))} /></label>
+        <label className="field" style={{ maxWidth: 240 }}>目标镜头数<input type="number" min={0} max={100} step={1} value={targetCount} onFocus={e => e.currentTarget.select()} onChange={e => setTargetCount(Math.max(0, Math.min(100, Math.trunc(Number(e.target.value) || 0))))} /></label>
         <div className="row">
           <button disabled={busy || !script.trim()} onClick={saveScript}>▣ 保存剧本修订</button>
-          <button className="primary" disabled={busy || !script.trim()} aria-busy={storyboardBusyMode === 'draft'} onClick={() => void generateStoryboard(true)}>{storyboardBusyMode === 'draft' ? <><span className="workingSpinner" aria-hidden="true" />正在生成 AI 分镜草稿…</> : '✦ 生成 AI 分镜草稿（保留现有）'}</button>
-          <button disabled={busy || !script.trim()} aria-busy={storyboardBusyMode === 'replace'} onClick={() => void generateStoryboard(false)}>{storyboardBusyMode === 'replace' ? <><span className="workingSpinner" aria-hidden="true" />正在生成并替换分镜…</> : '直接生成并替换分镜'}</button>
+          <button className="primary" disabled={busy || !script.trim()} aria-busy={storyboardBusyMode === 'draft'} onClick={() => void generateStoryboard()}>{storyboardBusyMode === 'draft' ? <><span className="workingSpinner" aria-hidden="true" />正在生成 AI 分镜草稿…</> : '✦ 生成 AI 分镜草稿（保留现有）'}</button>
           <button disabled={!project} onClick={() => setPage('storyboard')}>进入分镜工作台 →</button>
           <ScriptOptimizeBar api={api} script={script} contentType={scriptType}
             onApplyText={(text, type) => { setScript(text); setScriptType(type); }}
@@ -681,7 +712,7 @@ export function App({
             style={refDropShotId === s.id ? { outline: '2px dashed #38a8ff', background: 'rgba(56, 168, 255, 0.18)' } : undefined}
             title="把参考图拖到此处即可移入该镜头">
             <span className="miniThumb" title={refCounts[s.id] ? `${refCounts[s.id]} 张参考图` : '暂无参考图'}>{refCounts[s.id] ? `🖼${refCounts[s.id]}` : '✦'}</span>
-            <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{s.action.slice(0, 17)}</small></span>
+            <span className="shotLabel"><strong>S{String(i + 1).padStart(3, '0')}</strong><small>{shotDisplayName(s, i)}</small></span>
             <small>{s.review_status === 'approved' ? '✓ 已通过' : s.review_status === 'revision' ? '↻ 需修改' : '待审'} · {s.duration_ms / 1000}s</small>
           </button>)}
           <button className="wideButton" disabled={!project || busy} onClick={() => void addShot()}>＋ 添加镜头</button>
@@ -893,6 +924,7 @@ function ShotInspector({ shot, characters, scenes, props, disabled, onSave, aler
   onSave: (changes: Record<string, unknown>) => Promise<void>; alertFn: (msg: string) => void;
   api: ApiFn; setNotice: (msg: string) => void;
 }) {
+  const [name, setName] = useState(shot.name || '');
   const [duration, setDuration] = useState(shot.duration_ms / 1000);
   const [size, setSize] = useState(shot.shot_size);
   const [angle, setAngle] = useState(shot.camera_angle);
@@ -902,52 +934,14 @@ function ShotInspector({ shot, characters, scenes, props, disabled, onSave, aler
   const [charIds, setCharIds] = useState<string[]>(shot.character_ids || []);
   const [propIds, setPropIds] = useState<string[]>(shot.prop_ids || []);
   const [purpose, setPurpose] = useState(shot.narrative_purpose);
-  const [notes, setNotes] = useState(shot.director_notes);
-  const [cnPrompt, setCnPrompt] = useState(shot.action);
-  const [translating, setTranslating] = useState(false);
-  const timerRef = useRef<number | undefined>(undefined);
-  const seqRef = useRef(0);
-
-  useEffect(() => () => window.clearTimeout(timerRef.current), []);
-
-  const syncEnglish = async (text: string) => {
-    if (!text.trim()) return;
-    const seq = ++seqRef.current;
-    setTranslating(true);
-    try {
-      const r = await api<{ english: string; note?: string; used_llm?: boolean }>('/prompts/translate', { method: 'POST', body: JSON.stringify({ text: text.trim() }) });
-      if (seq !== seqRef.current) return;
-      if (r.used_llm !== false && r.english) {
-        setNotes(r.english);
-        setNotice('中文提示词已同步生成英文提示词（' + (r.note || '大模型翻译') + '）');
-      } else {
-        const b = await translateWithBrowser(text.trim(), 'cn2en');
-        if (seq === seqRef.current && b) {
-          setNotes(b);
-          setNotice('中文提示词已同步生成英文提示词（浏览器本地翻译，无需大模型）');
-        } else if (seq === seqRef.current && r.english) {
-          setNotes(r.english);
-          setNotice('中文提示词已同步生成英文提示词（' + (r.note || '本地词组映射') + '）');
-        }
-      }
-    } catch { /* keep manual edits possible */ } finally {
-      if (seq === seqRef.current) setTranslating(false);
-    }
-  };
-
-  const onCnChange = (val: string) => {
-    setCnPrompt(val);
-    setAction(val); // keep 镜头描述 in sync so preview/subtitles reflect it
-    window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => { void syncEnglish(val); }, 900);
-  };
-
   const submit = () => {
     if (!Number.isFinite(duration) || duration <= 0 || duration > 600) { alertFn('镜头时长必须在 0～600 秒之间'); return; }
+    if (!name.trim()) { alertFn('镜头名称不能为空'); return; }
     if (!action.trim()) { alertFn('镜头描述不能为空'); return; }
-    void onSave({ duration_ms: Math.round(duration * 1000), shot_size: size, camera_angle: angle, camera_motion: motion, action: action.trim(), scene_id: sceneId || null, character_ids: charIds, prop_ids: propIds, narrative_purpose: purpose, director_notes: notes });
+    void onSave({ name: name.trim(), duration_ms: Math.round(duration * 1000), shot_size: size, camera_angle: angle, camera_motion: motion, action: action.trim(), scene_id: sceneId || null, character_ids: charIds, prop_ids: propIds, narrative_purpose: purpose, director_notes: '' });
   };
   return <>
+    <label className="field fieldInline">镜头名称<input maxLength={80} value={name} onChange={e => setName(e.target.value)} /></label>
     <label className="field fieldInline">时长（秒）<input type="number" min="0.1" max="600" step="0.1" value={duration} onChange={e => setDuration(Number(e.target.value))} /></label>
     <label className="field fieldInline">场景<select value={sceneId} onChange={e => setSceneId(e.target.value)}><option value="">未指定场景</option>{scenes.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
     <div className="field fieldInline">引用角色（可多选）<div className="row" style={{ flex: '1 1 0', minWidth: 0 }}>{characters.length === 0 && <small className="hint">暂无角色，请先在「AI 导演 / 剧本」页的角色与场景中自动生成或手动添加</small>}{characters.map(c => <label key={c.id} style={{ fontSize: 12, whiteSpace: 'nowrap' }}><input type="checkbox" checked={charIds.includes(c.id)} onChange={e => setCharIds(old => e.target.checked ? [...old, c.id] : old.filter(x => x !== c.id))} /> {c.name}</label>)}</div></div>
@@ -955,17 +949,14 @@ function ShotInspector({ shot, characters, scenes, props, disabled, onSave, aler
     <label className="field fieldInline">景别<select value={size} onChange={e => setSize(e.target.value)}><option value="extreme_wide">大远景</option><option value="wide">远景</option><option value="medium">中景</option><option value="close_up">特写</option><option value="extreme_close_up">大特写</option></select></label>
     <label className="field fieldInline">机位 / 角度<select value={angle} onChange={e => setAngle(e.target.value)}><option value="eye_level">平视</option><option value="low_angle">仰视</option><option value="high_angle">俯视</option><option value="overhead">顶视</option><option value="dutch">倾斜机位</option><option value="over_shoulder">过肩视角</option><option value="pov">第一人称主观视角</option><option value="worm_eye">极低仰拍</option><option value="profile">侧面视角</option><option value="three_quarter">斜侧四分之三视角</option></select></label>
     <label className="field fieldInline">运镜<select value={motion} onChange={e => setMotion(e.target.value)}><option value="static">固定</option><option value="dolly_in">缓慢推进</option><option value="dolly_out">拉远</option><option value="pan">横摇</option><option value="tilt">俯仰摇镜</option><option value="tracking">跟拍</option><option value="handheld">手持</option><option value="arc">环绕运镜</option><option value="crane_up">升降摇臂·上升</option><option value="crane_down">升降摇臂·下降</option><option value="whip_pan">甩镜快摇</option><option value="steadicam">斯坦尼康平滑移动</option></select></label>
-    <label className="field">英文提示词（用于视频生成）
-      <textarea aria-label="英文提示词" rows={4} value={notes} onChange={e => setNotes(e.target.value)} placeholder="Cinematic shot..." />
+    <label className="field">镜头描述（中文）
+      <textarea aria-label="镜头描述" rows={3} value={action} onChange={e => setAction(e.target.value)} />
     </label>
-    <label className="field">中文提示词（修改后自动生成上方英文提示词）
-      <textarea aria-label="中文提示词" rows={3} value={cnPrompt} onChange={e => onCnChange(e.target.value)} />
-    </label>
-    <div className="row" style={{ marginTop: 4, marginBottom: 8 }}>
-      <button type="button" disabled={translating || !cnPrompt.trim()} onClick={() => void syncEnglish(cnPrompt)}>{translating ? '正在生成英文…' : '⇪ 同步生成英文提示词'}</button>
-      <span className="hint">停笔约 1 秒也会自动同步</span>
-    </div>
     <label className="field fieldInline">叙事目的<input value={purpose} onChange={e => setPurpose(e.target.value)} /></label>
-    <button className="primary" disabled={disabled || !action.trim()} onClick={submit}>▣ 保存镜头修改</button>
+    <p className="hint">请先在左侧设置参考图、首帧或尾帧。保存时按当前图片类型生成视觉提示词，无图时按文生视频生成。更换图片后请重新保存并生成。</p>
+    <button className="primary" disabled={disabled || !action.trim()} aria-busy={disabled} onClick={submit}>{disabled ? <><span className="workingSpinner" aria-hidden="true" />正在处理…</> : '保存并生成提示词'}</button>
+    {shot.director_notes?.trim() && <label className="field" style={{ marginTop: 12 }}>已保存的视觉提示词
+      <textarea rows={5} readOnly value={shot.director_notes} />
+    </label>}
   </>;
 }

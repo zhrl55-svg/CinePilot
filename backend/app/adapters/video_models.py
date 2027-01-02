@@ -44,7 +44,7 @@ def _core_visual(shot: dict) -> tuple[str, bool]:
     visual = (shot.get("visual_en") or "").strip().rstrip(".")
     if visual:
         return visual, True
-    vision_visual = (shot.get("vision_visual_en") or "").strip().rstrip(".")
+    vision_visual = "" if shot.get("reference_roles") else (shot.get("vision_visual_en") or "").strip().rstrip(".")
     if vision_visual:
         return vision_visual, True
     return f"Action: {(shot.get('action') or '').strip()}", False
@@ -67,6 +67,8 @@ def _ensure_period(text: str) -> str:
 
 def _vision_sentences(shot: dict, *, include_references: bool = True) -> list[str]:
     """English sentences describing what the shot's analyzed reference / keyframe images show."""
+    if shot.get("reference_roles"):
+        return []
     entries = [
         r for r in (shot.get("reference_vision") or [])
         if isinstance(r, dict) and (r.get("description_en") or r.get("summary"))
@@ -94,25 +96,18 @@ def _media_role_sentences(shot: dict) -> list[str]:
     has_ff = ff is not None or "first_frame" in roles
     has_lf = lf is not None or "last_frame" in roles
     if has_ff:
-        desc = _clip_words((ff or {}).get("description_en") or (ff or {}).get("summary") or "", 55)
         out.append(_ensure_period(
             "Use the provided first-frame image as the exact opening frame of the video"
-            + (f", which shows {desc}" if desc else "")
         ))
     if has_lf:
-        desc = _clip_words((lf or {}).get("description_en") or (lf or {}).get("summary") or "", 55)
         out.append(_ensure_period(
             "Use the provided last-frame image as the exact final frame that the video ends on"
-            + (f", which shows {desc}" if desc else "")
         ))
     ref_entries = [e for e in entries if e.get("role") == "reference"]
     n_refs = len(ref_entries) or sum(1 for r in roles if r == "reference")
     for i in range(1, n_refs + 1):
-        e = ref_entries[i - 1] if i - 1 < len(ref_entries) else {}
-        desc = _clip_words(e.get("description_en") or e.get("summary") or "", 55)
         out.append(_ensure_period(
             f"Use reference image {i} as the visual reference for the subject's appearance, styling, environment and visual style"
-            + (f"; it shows {desc}" if desc else "")
         ))
     return out
 
@@ -123,6 +118,8 @@ def _needs_camera_vocab(visual: str, has_english: bool) -> bool:
 
 
 def _english_extras(shot: dict) -> tuple[str, str]:
+    if shot.get("reference_roles"):
+        return "", ""
     chars = [c for c in (shot.get("characters_en") or []) if c]
     char_part = ("Keep character appearance consistent across shots: " + "; ".join(chars) + ".") if chars else ""
     scene_en = (shot.get("scene_en") or "").strip().rstrip(".")
@@ -305,8 +302,8 @@ class Seedance20Adapter:
         # Seedance 2.0 official guide (Volcengine Ark): subject binding -> per-shot block
         # (shot size / camera move -> subject action, posture and micro-expression -> spatial change -> audio),
         # no hard timestamps, one camera move per shot, ending with quality/style and negative constraints.
-        chars = [c for c in (shot.get("characters_en") or []) if c]
-        scene_en = (shot.get("scene_en") or "").strip().rstrip(".")
+        chars = [] if shot.get("reference_roles") else [c for c in (shot.get("characters_en") or []) if c]
+        scene_en = "" if shot.get("reference_roles") else (shot.get("scene_en") or "").strip().rstrip(".")
         motion = _motion_phrase(shot)
         parts: list[str] = []
         if chars:

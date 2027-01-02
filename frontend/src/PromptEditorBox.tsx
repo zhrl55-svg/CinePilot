@@ -8,10 +8,12 @@ function isJsonWrappedText(s: string): boolean {
   return t.startsWith('{') && t.endsWith('}') && /"type"\s*:\s*"json_object"/.test(t);
 }
 
-export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange, persistKey, onSaveToShot }: {
+export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptChange, persistKey, onSaveToShot, revision, initialVisual }: {
   api: ApiFn; shotId: string; actionText: string; compileUrl: string;
+  initialVisual?: string;
   onPromptChange: (en: string) => void;
   persistKey?: string;
+  revision?: number;
   onSaveToShot?: (en: string, cn: string) => Promise<void> | void;
 }) {
   const [en, setEn] = useState('');
@@ -31,9 +33,14 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   const editing = useRef<'en' | 'cn' | null>(null);
   const isEditingSide = (side: 'en' | 'cn') => (editing.current as string | null) === side;
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'dirty'>('idle');
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
+  const [reloadCount, setReloadCount] = useState(0);
+  const hydratedKey = useRef('');
   // Draft key version: bump so auto-loaded drafts from older prompt templates are not reused as input
   // v3: H3 Ref2VA prompt format aligned with official guide (v2 drafts held the older bloated template)
-  const cacheKey = persistKey || (shotId ? `cinepilot_prompt_draft:${shotId}:${compileUrl}:v3` : '');
+  const cacheKey = persistKey || (shotId ? (revision == null
+    ? `cinepilot_prompt_draft:${shotId}:${compileUrl}:v3`
+    : `cinepilot_prompt_draft:${shotId}:${compileUrl}:v4:${revision}`) : '');
 
   const readCache = (key: string): { en: string; cn: string } | null => {
     if (!key) return null;
@@ -148,10 +155,29 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
     window.clearTimeout(cnTimer.current);
     let alive = true;
     const cached = readCache(cacheKey);
+    hydratedKey.current = '';
+    setLoadState('loading');
+    // Show the saved visual text immediately while the engine-specific prompt loads.
+    const visual = (initialVisual || '').trim();
+    const usableVisual = visual.length >= 40 && visual.split(/\s+/).length >= 8 && !/[\u3400-\u9fff]/.test(visual);
+    const preview = cached?.en || (usableVisual ? visual : '');
+    setEn(preview);
+    setCn(cached?.cn && !isJsonWrappedText(cached.cn) ? cached.cn : '');
+    if (preview) onPromptChange(preview);
     (async () => {
       try {
-        const r = await api<{ prompt: string }>(compileUrl);
-        if (!alive || editing.current) return;
+        const r = await api<{ prompt: string; has_visual_en: boolean }>(compileUrl);
+        if (!alive) return;
+        if (editing.current) { setLoadState('ready'); return; }
+        if (r.has_visual_en === false) {
+          setEn('');
+          setCn('');
+          onPromptChange('');
+          setSaveState('idle');
+          setLoadState('missing');
+          return;
+        }
+        setLoadState('ready');
         if (cached && cached.en) {
           setEn(cached.en);
           lastEnRef.current = cached.en;
@@ -166,33 +192,37 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
           }
           return;
         }
-        const text = r.prompt || actionText;
+        const text = r.prompt || '';
         setEn(text);
         onPromptChange(text);
         setSaveState('idle');
         void enToCn(text);
       } catch {
         if (alive) {
-          const text = cached?.en || actionText;
+          setLoadState('error');
+          const text = cached?.en || (usableVisual ? visual : '');
           setEn(text);
           if (cached?.cn && !isJsonWrappedText(cached.cn)) setCn(cached.cn);
           onPromptChange(text);
           if (!cached?.cn || isJsonWrappedText(cached.cn)) void enToCn(text);
         }
+      } finally {
+        if (alive) hydratedKey.current = cacheKey;
       }
     })();
     return () => { alive = false; };
-  }, [compileUrl, shotId, api]);
+  }, [compileUrl, shotId, api, cacheKey, initialVisual, reloadCount]);
 
   // Persist in-progress draft to localStorage when either side changes
   useEffect(() => {
-    if (!shotId) return;
+    if (!shotId || hydratedKey.current !== cacheKey) return;
     if (en || cn) writeCache(en, cn);
   }, [en, cn, shotId, cacheKey]);
 
   const onEnChange = (v: string) => {
     editing.current = 'en';
     setEn(v);
+    writeCache(v, cn);
     onPromptChange(v);
     setSaveState('dirty');
     window.clearTimeout(enTimer.current);
@@ -202,6 +232,7 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
   const onCnChange = (v: string) => {
     editing.current = 'cn';
     setCn(v);
+    writeCache(en, v);
     setSaveState('dirty');
     window.clearTimeout(cnTimer.current);
     cnTimer.current = window.setTimeout(() => { void cnToEn(v); }, 900);
@@ -242,8 +273,8 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
     window.clearTimeout(cnTimer.current);
     if (cacheKey) { try { localStorage.removeItem(cacheKey); } catch { /* ignore */ } }
     editing.current = null;
-    const r = await api<{ prompt: string }>(compileUrl).catch(() => ({ prompt: actionText }));
-    const text = r.prompt || actionText;
+    const r = await api<{ prompt: string }>(compileUrl).catch(() => ({ prompt: '' }));
+    const text = r.prompt || '';
     setEn(text);
     onPromptChange(text);
     setSaveState('idle');
@@ -281,6 +312,9 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
 
   return (
     <>
+      {loadState === 'loading' && <p className="hint" role="status">正在加载当前镜头的生成提示词…</p>}
+      {loadState === 'missing' && <p className="hint" role="status">此镜头尚未保存英文视觉提示词。请在分镜编辑器中点击「保存并生成提示词」。{actionText && <> 镜头描述：{actionText}</>}</p>}
+      {loadState === 'error' && <p className="hint" role="alert">生成提示词加载失败，当前显示已保存的文本（如有）。 <button type="button" onClick={() => setReloadCount(n => n + 1)}>重新加载</button></p>}
       <label className="field" style={{ marginTop: 8 }}>
         {en.includes('subject_definitions:')
           ? '英文提示词（后端自动编译的镜头英文视觉提示 + 角色/场景卡英文设定，可直接修改）'
@@ -305,7 +339,7 @@ export function PromptEditorBox({ api, shotId, actionText, compileUrl, onPromptC
           <span style={{ color: saveState === 'dirty' ? '#f0a63c' : '#3ed9c5', fontSize: 'calc(12px * var(--font-scale))' }}>
             {saveState === 'dirty' ? '● 有未保存修改（会自动暂存在本机）' : saveState === 'saved' ? '✓ 已保存（切换镜头不丢失）' : saveState === 'saving' ? '保存中…' : ''}
           </span>
-          {onSaveToShot && <button type="button" className="primary" style={{ padding: '4px 12px', fontSize: 'calc(12px * var(--font-scale))' }} disabled={saveState === 'saving'} onClick={() => void handleSaveToShot()}>💾 保存提示词到镜头</button>}
+          {onSaveToShot && <button type="button" className="primary" style={{ padding: '4px 12px', fontSize: 'calc(12px * var(--font-scale))' }} disabled={saveState === 'saving'} onClick={() => void handleSaveToShot()}>💾 修改后保存提示词到镜头</button>}
           <button type="button" style={{ padding: '4px 10px', fontSize: 'calc(12px * var(--font-scale))' }} title="清除本机暂存并重新拉取后端默认编译提示词" onClick={() => void resetToCompiled()}>↺ 恢复默认编译</button>
         </div>
       </div>}

@@ -3,6 +3,7 @@ import json
 import re
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from app.services.shot_names import shot_name_from_action
 
 ALLOWED_SIZES = {"extreme_wide", "wide", "medium", "close_up", "extreme_close_up", "custom"}
 ALLOWED_ANGLES = {"eye_level", "low_angle", "high_angle", "overhead", "dutch", "over_shoulder", "pov", "worm_eye", "profile", "three_quarter", "custom"}
@@ -12,11 +13,11 @@ ALLOWED_MOTIONS = {"static", "pan", "tilt", "dolly_in", "dolly_out", "tracking",
 class PlannedShot(BaseModel):
     model_config = ConfigDict(extra="ignore")
     scene_label: str = ""
+    name: str = Field(default="", max_length=80)
     shot_size: str = "medium"
     camera_angle: str = "eye_level"
     camera_motion: str = "static"
     action: str = Field(min_length=1, max_length=2000)
-    visual_prompt: str = Field(default="", max_length=3000)
     character_names: list[str] = Field(default_factory=list, max_length=12)
     prop_names: list[str] = Field(default_factory=list, max_length=20)
     narrative_purpose: str = ""
@@ -101,18 +102,14 @@ SYSTEM_PROMPT = (
     "5. 视觉资产引用：上下文提供视觉资产编号时，每镜头必须引用对应 CHAR-### / SCENE-###；不要重复抄写角色固定外貌、服装或场景固定布置，只写本镜头独有动作、状态和变化。"
     "编号是对项目视觉资产库的引用；镜头仍需通过 character_names 与 scene_label 字段绑定真实资产。严禁临时换装、改年龄或改变场景固定物件位置。\n"
     "6. 双语文本分离（极其重要）：\n"
-    "   - action（中文字符串）：写给剧组与创作者看的简洁画面说明（20~45字）。对话戏写「谁在什么情绪下说话/反应」，不要直接抄长台词整段；"
-    "   - visual_prompt（英文字符串，写给文生视频模型的纯英文视觉提示，80~150 个英文单词，不含任何中文）："
-    "必须强化以下三类细节——"
-    "① 具体肢体动作与发力过程：写清手、臂、肩、头、腰腿的具体动作轨迹与连续变化（例如 'hands trembling as they slowly reach toward..., shoulders tightening, chest rising sharply...'），严禁只写 'stands' / 'looks' 等笼统词；"
-    "② 微表情与情绪外化：具体写眼神方向与神采、眉毛、眼睑、嘴角与面部肌肉变化（例如 'eyebrows knitted tightly, pupils dilating slightly, lips pursing then parting in a gasp, cheek muscles twitching'），让人物情绪在镜头里可读；"
-    "③ 机位与运镜的视觉效果：明确写出景别、机位高低/角度与镜头运动方向速度（如 'low-angle tracking shot circling slowly around...', 'over-the-shoulder shot with a gentle push-in toward...'），并与 shot_size / camera_angle / camera_motion 字段保持一致。"
-    "同时保持主体外貌服装、环境光线一致；开头写 'Referenced assets: CHAR-001, SCENE-001' 并替换为该镜头实际关联的资产编号。严禁在 visual_prompt 中写入对话台词文字或字幕文字（AI 视频模型看不懂台词），说话镜头写 'lips moving as if speaking, expressive eyes'；\n"
+    "   - name（中文字符串）：为每个镜头写 4~12 字的独立短名称，概括画面内容，不要复制完整描述。\n"
+    "   - action（中文字符串）：写给剧组与创作者看的简洁画面说明（20~45字）。写清本镜头动作、状态与反应，不直接抄长台词。\n"
+    "此阶段只生成分镜草稿，不生成视频视觉提示词。视觉提示词由用户在分镜编辑器保存后生成。\n"
     "   - narrative_purpose：本镜头的剧作/叙事功能（例如「交代空间关系」「过肩镜头呈现甲的质问」「特写揭示乙隐瞒真相的微表情」）。\n"
     "7. 角色与场景设定卡（用于自动建卡与跨镜头一致性）：\n"
     "   - characters：列出剧本中所有有名字或反复出现的人物（MV/意境里的「孤独身影」等也算，给一个简短中文称呼如「草原旅人」）。"
     "已在视觉圣经中给出的角色必须沿用原名，不要改名或重复创建。appearance_en / wardrobe_en 用英文写可直接拼进视频提示词的固定外貌与服装"
-    "（年龄段、性别、发型发色、脸部特征、体型；服装款式颜色材质），每个镜头 visual_prompt 里该角色的外貌服装措辞要与此一致；\n"
+    "（年龄段、性别、发型发色、脸部特征、体型；服装款式颜色材质）；\n"
     "每个角色还必须提供独立的 image_prompt_en，使用字段式英文结构：Character ID、Character Name、Age / Facial Age、Height / Body Proportions、"
     "Face / Features / Skin Tone、Hair、Clothing、Accessories、Overall Presence、Visual Style、Reference Image Composition、Negative Constraints。"
     "要求单一角色全身、服装/发型/配件清楚、正面四分之三、自然站姿、纯色浅灰影棚背景、柔和均匀光；排除其他人物、文字、水印和拼版。"
@@ -122,7 +119,7 @@ SYSTEM_PROMPT = (
     "Spatial Layout、Fixed Objects、Main Palette、Lighting、Time、Camera Viewpoint、Visual Style、Negative Constraints。默认无人物，明确摄影机观察方向，"
     "固定物件只取自剧本，空间结构清晰，不要增加剧本中没有的物件，不要拼接多个场景。场景资产编号由资产库入库时统一分配；shots 的 scene_label 仍引用这里的场景绑定标签；\n"
     "   - props：提取反复出现或影响动作的道具，输出 name、description、image_prompt_en。提示词描述材质、形状、颜色、尺寸比例、固定细节，单件道具、浅灰背景、柔和光线，无文字水印，不添加剧本未出现的部件。"
-    "shots[].prop_names 只填写本镜头实际出现且在 props 中的道具名称。visual_prompt 用 PROP-### 引用固定设计，仅补充镜头中的位置和状态。\n"
+    "shots[].prop_names 只填写本镜头实际出现且在 props 中的道具名称。\n"
     "   - shots[].character_names 只能填写 characters 里出现的名字。\n"
     "【输出格式】\n"
     "只输出一个合法 JSON 对象（不要 Markdown 代码围栏、不要任何解释文字）。结构：\n"
@@ -137,7 +134,7 @@ SYSTEM_PROMPT = (
     '"shots": [{"scene_label": "SC01", "shot_size": "extreme_wide|wide|medium|close_up|extreme_close_up", '
     '"camera_angle": "eye_level|low_angle|high_angle|overhead|dutch|over_shoulder|pov|worm_eye|three_quarter", '
     '"camera_motion": "static|pan|tilt|dolly_in|dolly_out|tracking|handheld|arc|crane_up|crane_down|whip_pan|steadicam", '
-    '"action": "中文镜头画面描述", "visual_prompt": "English cinematic prompt...", '
+    '"name": "镜头短名称", "action": "中文镜头画面描述", '
     '"character_names": ["出场角色姓名（与设定名一致）"], "prop_names": ["出现的道具名"], "narrative_purpose": "剧作意图", "duration_ms": 3500}]}\n'
     "shots 数量尽量贴近目标镜头数（误差不超过 ±2 个）。"
 )
@@ -218,17 +215,13 @@ def generate_storyboard_draft(
                     key = (size_v, angle_v, motion_v)
                 prev_key = key
                 prev_motion = motion_v
-                vp = s.visual_prompt.strip()
-                # Guard against model echoing Chinese inside visual_prompt (which feeds director_notes)
-                if vp and len(re.findall(r"[一-鿿]", vp)) > 8:
-                    vp = ""
                 shots_out.append({
+                    "name": s.name.strip()[:80] or shot_name_from_action(s.action),
                     "scene_label": s.scene_label,
                     "shot_size": size_v,
                     "camera_angle": angle_v,
                     "camera_motion": motion_v,
                     "action": s.action.strip(),
-                    "visual_prompt": vp,
                     "character_names": [str(c).strip() for c in (s.character_names or []) if str(c).strip()][:8],
                     "prop_names": [str(p).strip() for p in s.prop_names if str(p).strip()][:20],
                     "narrative_purpose": s.narrative_purpose,

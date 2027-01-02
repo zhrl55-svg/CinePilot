@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import type { Shot, ShotReferenceImage, RefRole } from './types';
+import { imageSizeError } from './imageLimits';
 
 const ROLE_OPTIONS: { value: RefRole; label: string }[] = [
   { value: 'reference', label: '参考图' },
@@ -102,7 +103,10 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   };
 
   const uploadFiles = async (files: File[]) => {
-    const imgs = files.filter(f => /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name));
+    const supported = files.filter(f => /^image\/(png|jpeg|webp)$/.test(f.type) || /\.(png|jpe?g|webp)$/i.test(f.name));
+    const imgs = supported.filter(f => !imageSizeError(f));
+    const oversized = supported.length - imgs.length;
+    if (oversized && !imgs.length) { onNotice('单张图片不能超过 25 MiB'); return; }
     if (!imgs.length) { onNotice('只支持 PNG / JPG / WEBP 图片'); return; }
     const room = MAX_PER_SHOT - items.length;
     if (room <= 0) { onNotice(`每个镜头最多 ${MAX_PER_SHOT} 张参考图`); return; }
@@ -121,7 +125,7 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
       }
       await load();
       if (ok) {
-        onNotice(`已为该镜头添加 ${ok} 张参考图${imgs.length > room ? `（超出上限，忽略 ${imgs.length - room} 张）` : ''}`);
+        onNotice(`已为该镜头添加 ${ok} 张参考图${imgs.length > room ? `（超出上限，忽略 ${imgs.length - room} 张）` : ''}${oversized ? `，跳过 ${oversized} 张超出 25 MiB 的图片` : ''}`);
         void runAnalyze(false, true);
       }
     } finally { setBusy(false); }
@@ -161,6 +165,8 @@ export function ShotReferencePanel({ api, apiBase = '/api/v1', getAuthToken, sho
   };
 
   const replaceImage = async (id: string, f: File) => {
+    const sizeError = imageSizeError(f);
+    if (sizeError) { onNotice(sizeError); return; }
     if (!/^image\/(png|jpeg|webp)$/.test(f.type) && !/\.(png|jpe?g|webp)$/i.test(f.name)) { onNotice('只支持 PNG / JPG / WEBP 图片'); return; }
     setBusy(true);
     try {

@@ -49,6 +49,7 @@ def _make_shot(client, duration_ms=3000):
     shot = client.post(f"/api/v1/projects/{pid}/shots", json={
         "order_index": 0, "start_ms": 0, "duration_ms": duration_ms,
         "action": "女孩在雨中撑伞旋转", "shot_size": "medium", "camera_angle": "eye_level", "camera_motion": "dolly_in",
+        "director_notes": "A girl spins slowly under an umbrella in the rain.",
     }).json()
     return pid, shot
 
@@ -132,9 +133,11 @@ def test_compiled_prompt_skips_vision_when_shot_analysis_is_running(client, monk
         assert fake.calls == []
     finally:
         lock.release()
-    # Once the in-flight analysis finishes (lock released), the next call describes the image normally
+    # Reading the prompt never starts image analysis, even after the lock is released.
     r2 = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela")
-    assert r2.status_code == 200 and len(fake.calls) == 1
+    assert r2.status_code == 200 and fake.calls == []
+    analyzed = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={})
+    assert analyzed.status_code == 200 and len(fake.calls) == 1
 
 
 def test_analyze_reference_images_fills_cards_and_compiles_prompts(client, monkeypatch):
@@ -184,7 +187,8 @@ def test_analyze_reference_images_fills_cards_and_compiles_prompts(client, monke
     assert not CJK.search(text), text
     assert text.startswith("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description:")
     assert "overall_soundscape:" in text and "non_diegetic_music: N/A" in text
-    assert "red wool coat" in text and "neon" in text
+    assert "red wool coat" not in text and "neon street" not in text
+    assert "spins slowly" in text
     assert "subject_definitions:" not in text
 
 
@@ -232,7 +236,7 @@ def test_replace_reference_image_refreshes_auto_cards_and_prompt(client, monkeyp
         assert "sunny sandy beach" in s.environment["en"]
         assert "bright midday sunlight" in s.lighting["en"]
     prompt = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
-    assert "blue linen shirt" in prompt and "sunny sandy beach" in prompt
+    assert "blue linen shirt" not in prompt and "sunny sandy beach" not in prompt
     assert "red wool coat" not in prompt and "neon" not in prompt.lower()
 
     # Deleting the reference removes its auto-filled card text (no stale description remains)
@@ -265,9 +269,10 @@ def test_manual_english_card_text_is_not_overwritten_by_vision(client, monkeypat
         c = db.get(Character, cid)
         assert c.appearance["en"] == "a custom user-written appearance in a yellow raincoat"
         assert "en_auto" not in c.appearance
-    # Prompt keeps the user's card text and also includes the image description (not overwritten)
+    # The user's card remains canonical when compiling the prompt.
     prompt = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
-    assert "yellow raincoat" in prompt and "red wool coat" in prompt
+    assert "yellow raincoat" not in prompt
+    assert "red wool coat" in r["items"][0]["vision_description"]
 
 
 def test_analyze_without_vision_llm_degrades_gracefully(client):
@@ -282,7 +287,7 @@ def test_analyze_without_vision_llm_degrades_gracefully(client):
     assert one["vision_available"] is False and one["status"] == "unavailable"
 
 
-def test_compiled_prompt_endpoint_auto_describes_refs_once(client, monkeypatch):
+def test_compiled_prompt_endpoint_uses_cached_reference_descriptions(client, monkeypatch):
     import app.main as main_mod
     from app.db.models import Character
     from app.services import image_vision
@@ -294,14 +299,19 @@ def test_compiled_prompt_endpoint_auto_describes_refs_once(client, monkeypatch):
     _upload(client, shot["id"], "hero.png", "reference")
 
     first = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
+    assert fake.calls == []
+    assert not CJK.search(first)
+    analyzed = client.post(f"/api/v1/shots/{shot['id']}/reference-images/analyze", json={})
+    assert analyzed.status_code == 200
+    first = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
     assert len(fake.calls) == 1
     assert not CJK.search(first)
-    assert first.startswith("subject_definitions:\n") and "red wool coat" in first and "neon" in first
-    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in first
+    assert first.startswith("subject_definitions:\n") and "red wool coat" not in first
+    assert "<Picture 1> ([Shot 1] reference image): preserve" in first
 
     # Cached: second request does not call the vision model again
     again = client.get(f"/api/v1/shots/{shot['id']}/compiled-prompt?engine=tela").json()["prompt"]
-    assert len(fake.calls) == 1 and "red wool coat" in again
+    assert len(fake.calls) == 1 and "<Picture 1>" in again
     with main_mod.SessionLocal() as db:
         assert "red wool coat" in (db.get(Character, cid).appearance or {}).get("en", "")
 
@@ -326,7 +336,7 @@ def test_tela_build_request_auto_describes_missing_refs(client, monkeypatch):
         "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
         "integrated_multimodal_description:"
     )
-    assert "red wool coat" in req["prompt"] and "neon" in req["prompt"]
+    assert "red wool coat" not in req["prompt"] and "neon street" not in req["prompt"]
 
 
 def test_ref2va_without_vision_still_labels_reference_pictures(client):
@@ -336,7 +346,7 @@ def test_ref2va_without_vision_still_labels_reference_pictures(client):
     text = r.json()["prompt"]
     assert not CJK.search(text)
     assert text.startswith("subject_definitions:\n") and "<Picture 1>" in text
-    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in text
+    assert "<Picture 1> ([Shot 1] reference image): preserve" in text
 
 
 def test_h3_official_templates_all_variants():
@@ -362,7 +372,7 @@ def test_h3_official_templates_all_variants():
         "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
         "integrated_multimodal_description:"
     )
-    assert "The shot begins exactly on Picture 1" in i2 and "A woman holds a red umbrella" in i2
+    assert "The shot begins exactly on Picture 1" in i2 and "A woman holds a red umbrella" not in i2
 
     # FL2VA: bare Picture 1 / Picture 2 / Shot N, S.SS = duration with two decimals
     fl = build_h3_prompt(**base, mode="fl2va", has_first=True, has_last=True,
@@ -395,26 +405,24 @@ def test_h3_official_templates_all_variants():
     positions = [rf.index(name) for name in order]
     assert positions == sorted(positions), rf
     defs = rf.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
-    assert any(line.startswith("<Subject 1> is the character shown in <Picture 1>:") for line in defs)
-    assert any(line.startswith("<Scene 1> is the setting") for line in defs)
+    assert any(line.startswith("<Subject 1> is the visual content supplied by <Picture 1>") for line in defs)
+    assert "red wool coat" not in rf and "glowing neon signs" not in rf
     assert not any(line.startswith("<Picture 1>:") for line in defs)  # no standalone picture entry for content refs
     assert "[reference generation]" in rf
     retention = rf.split("retention_analysis:\n", 1)[1].split("\n\ndetailed_description:", 1)[0]
-    assert "<Subject 1> (appears in [Shot 1]): fully_preserved - " in retention
-    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in retention
+    assert "<Subject 1> is the visual content supplied by <Picture 1>." in defs
+    assert "<Picture 1> ([Shot 1] reference image): preserve" in retention
     detailed = rf.split("detailed_description:\n", 1)[1].split("\n\noverall_soundscape:", 1)[0]
-    style_before = detailed.split("[Shot 1]", 1)[0]
-    assert 1 <= len([s for s in re.split(r"(?<=[.!?])\s+", style_before.strip()) if s]) <= 2
-    assert "The shot features <Subject 1>." in detailed and "Setting: <Scene 1>." in detailed
+    assert "A woman turns slowly" in detailed and "camera pushes in" in detailed
     assert not CJK.search(rf)
 
     # Reference images without vision captions still get <Picture N> labels cited in definitions/retention
     rf_plain = build_h3_prompt(**base, mode="ref2va", refs_vision=[{"role": "reference"}])
     assert rf_plain.startswith("subject_definitions:\n") and "<Picture 1>" in rf_plain
-    assert "<Picture 1> ([Shot 1] reference image): fully_preserved - " in rf_plain
+    assert "<Picture 1> ([Shot 1] reference image): preserve" in rf_plain
     assert not CJK.search(rf_plain)
 
-    # Subject <-> picture binding follows description overlap even when reference-image order differs from card order
+    # Picture bindings follow input order without repeating asset descriptions.
     refs_misordered = [
         {"role": "reference", "subjects": ["a small grey wolf cub with cream belly and pink inner ears"],
          "description_en": "A small grey wolf cub sits by a campfire."},
@@ -429,13 +437,8 @@ def test_h3_official_templates_all_variants():
         mode="ref2va", refs_vision=refs_misordered,
     )
     defs_order = rf_order.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
-    boy = next(line for line in defs_order if line.startswith("<Subject 1>"))
-    wolf = next(line for line in defs_order if line.startswith("<Subject 2>"))
-    assert "teenage boy" in boy and "<Picture 2>" in boy and "<Picture 1>" not in boy
-    assert "wolf cub" in wolf and "<Picture 1>" in wolf and "<Picture 2>" not in wolf
-    scene = next(line for line in defs_order if line.startswith("<Scene 1>"))
-    assert "<Picture 3>" in scene and "stone cave" in scene
-    assert len([ln for ln in defs_order if ln.startswith("<Subject ")]) == 2  # no duplicated subject definitions
+    assert all(f"<Subject {i}> is the visual content supplied by <Picture {i}>." in defs_order for i in range(1, 4))
+    assert "teenage boy" not in rf_order and "wolf cub" not in rf_order and "stone cave" not in rf_order
 
 
 def test_ref2va_official_structure_with_studio_refs_and_scene_ref():
@@ -483,12 +486,10 @@ def test_ref2va_official_structure_with_studio_refs_and_scene_ref():
          "description_en": cave_desc},
     ]
     visual = (
-        "Medium eye-level shot with a slow dolly-in inside a natural stone cave at night. A small young cave boy with messy "
-        "dark brown hair tied with a white bone hairpin sits cross-legged by a low fire, both hands rubbing his belly. His hands "
-        "suddenly freeze, shoulders stiffen, palms clamp over his stomach, head swivels left and right, eyebrows raised in alarm; "
-        "one finger pokes his belly, brows knit, then both arms hug his knees and his forehead drops onto them. In the right rear, "
-        "a knee-high wolf pup with soft grey fur lifts its head, shakes its ears, licks its lips and rests its chin on its forepaws. "
-        "Warm orange firelight flickers on rough rock walls, rain falls in strands behind."
+        "Both hands rub the belly, then suddenly freeze. The shoulders stiffen, the head turns left and right, "
+        "and the eyebrows rise. One finger pokes the belly before both arms hug the knees. "
+        "The second subject lifts its head, flicks its ears and rests its chin on its forepaws. "
+        "The firelight flickers softly as the camera moves closer."
     )
     scene = (
         "natural stone cave interior, rain falling in strands at the cave mouth in the right rear, a low fire in a ring of stones, "
@@ -510,26 +511,18 @@ def test_ref2va_official_structure_with_studio_refs_and_scene_ref():
     assert "[reference generation]" in text
     assert not CJK.search(text)
     defs = text.split("subject_definitions:\n", 1)[1].split("\n\nsummary:", 1)[0].splitlines()
-    assert sum(1 for line in defs if " is the character shown in " in line) == 2
-    assert any(line.startswith("<Subject 1> is the character shown in <Picture 2>:") and "wolf pup" in line for line in defs)
-    assert any(line.startswith("<Subject 2> is the character shown in <Picture 1>:") and "cave boy" in line for line in defs)
-    assert any(line.startswith("<Subject 3> is the visible content shown in <Picture 1>:") and "wooden club" in line for line in defs)
-    assert any(line.startswith("<Scene 1> is the setting shown in <Picture 3>:") for line in defs)
-    # Campfire / straw belong to the scene reference, not to character definitions
-    assert not any("campfire" in line.lower() and line.startswith("<Subject") for line in defs)
+    assert len(defs) == 3
+    assert all(f"<Picture {i}>" in defs[i - 1] for i in range(1, 4))
     assert "studio" not in text.lower() and "black background" not in text.lower() and "backdrop" not in text.lower()
     retention = text.split("retention_analysis:\n", 1)[1].split("\n\ndetailed_description:", 1)[0]
-    content_line = next(line for line in retention.splitlines() if line.startswith("<Subject 3>"))
-    assert "shape, color, material" in content_line and "face, identity, hair" not in content_line
+    assert all(f"<Picture {i}>" in retention for i in range(1, 4))
     detailed = text.split("detailed_description:\n", 1)[1].split("\n\noverall_soundscape:", 1)[0]
-    style_before = detailed.split("[Shot 1]", 1)[0].strip()
-    assert 1 <= len([s for s in re.split(r"(?<=[.!?])\s+", style_before) if s]) <= 2
-    assert 350 <= len(detailed.split()) <= 500
+    assert "shoulders stiffen" in detailed and "eyebrows rise" in detailed
     assert "Visible subjects:" not in text and "<Picture 1> shows" not in text  # raw vision captions are not dumped
-    assert "<Subject 1>" in detailed and "<Subject 2>" in detailed and "<Scene 1>" in detailed
-    assert "The camera pushes in with small amplitude at slow speed toward the subject." in detailed
+    assert "rough grey fur" not in detailed and "bone hairpin" not in detailed
+    assert "The firelight flickers softly as the camera moves closer." in detailed
     soundscape = text.split("overall_soundscape: ", 1)[1].split("\n", 1)[0]
-    assert "rain" in soundscape.lower() and "fire" in soundscape.lower()
+    assert "foley" in soundscape.lower()
     assert text.rstrip().endswith("non_diegetic_music: N/A")
 
 
@@ -652,15 +645,15 @@ def test_model_adapters_follow_official_guides_with_vision(client, monkeypatch):
     assert not CJK.search(gemini)
     assert "Use the provided first-frame image as the exact opening frame of the video" in gemini
     assert "Use reference image 1 as the visual reference" in gemini
-    assert "<FIRST_FRAME>" not in gemini and "red wool coat" in gemini
+    assert "<FIRST_FRAME>" not in gemini and "red wool coat" not in gemini
 
     seedance = Seedance20Adapter().compile(ctx, caps)["positive_prompt"]
     assert not CJK.search(seedance)
-    assert "Subject binding:" in seedance and "<Subject 1>" in seedance
+    assert "the woman spins slowly" in seedance
     assert "Shot 1: Medium shot, slow dolly-in push." in seedance
-    assert "The first frame shows" in seedance and "Reference image 1 shows" in seedance
+    assert "The first frame shows" not in seedance and "Reference image 1 shows" not in seedance
     assert "Quality and style:" in seedance and "Constraints: no subtitles, no captions, no watermark, no logo" in seedance
-    assert "red wool coat" in seedance and "rain-streaked" not in seedance
+    assert "red wool coat" not in seedance and "rain-streaked" not in seedance
 
     runway = RunwayGen45Adapter().compile(ctx, caps)["positive_prompt"]
     assert runway.startswith("Slow dolly-in push:") and len(runway) <= 1000 and not CJK.search(runway)
@@ -669,7 +662,7 @@ def test_model_adapters_follow_official_guides_with_vision(client, monkeypatch):
     kling = Kling30Adapter().compile(ctx, caps)["positive_prompt"]
     assert not CJK.search(kling)
     assert "Camera movement: slow dolly-in push." in kling and "Style: cinematic, photorealistic" in kling
-    assert kling.index("The first frame shows") < kling.index("Camera movement:")
+    assert "The first frame shows" not in kling and "red wool coat" not in kling
 
     ltx = LtxLocalAdapter("ltx-2.5", "ltx-2.5-local-v1").compile(ctx, caps)
     assert not CJK.search(ltx["positive_prompt"]) and ltx["negative_prompt"]
@@ -679,7 +672,7 @@ def test_model_adapters_follow_official_guides_with_vision(client, monkeypatch):
     assert not CJK.search(h3)
     assert h3.startswith("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal_description:")
     assert "overall_soundscape:" in h3 and "non_diegetic_music: N/A" in h3
-    assert "red wool coat" in h3
+    assert "red wool coat" not in h3 and "the woman spins slowly" in h3
 
     # Reference-only shot -> Ref2VA six-section template
     ctx_ref = dict(ctx, reference_roles=["reference"], reference_vision=[vision_entry], first_frame_en="",

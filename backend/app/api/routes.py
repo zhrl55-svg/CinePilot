@@ -1,5 +1,6 @@
 import hashlib
 import json
+from app.services.shot_names import shot_name_from_action
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Header, Query, Response
@@ -59,6 +60,7 @@ from app.services.bible import (
     validate_locked_fields,
 )
 from app.services.asset_codes import add_asset_identity, ensure_project_asset_codes, next_asset_code
+from app.services.asset_image_injection import sync_adopted_images_to_shot
 from app.services.draft_assets import bind_shot_to_assets, ensure_draft_assets
 from app.services.exporting import build_export_bundle, import_bundle, render_csv, render_markdown
 from app.services.model_registry import check_compatibility, compile_prompt_for, ensure_seed_models, get_model_or_404, is_curated_model, model_to_dict
@@ -187,6 +189,7 @@ def create_shot(project_id: str, payload: ShotCreate, db: Session = Depends(get_
     chars = validate_refs(db, project_id, payload.scene_id, payload.character_ids)
     validate_prop_refs(db, project_id, payload.prop_ids)
     data = payload.model_dump(exclude={"character_ids", "prop_ids"})
+    data["name"] = data["name"].strip() or shot_name_from_action(data["action"])
     existing = list_project_shots(db, project_id)
     # If inserting at an existing index, shift subsequent shots so order_index stays unique and dense.
     target_order = min(payload.order_index, len(existing))
@@ -198,6 +201,7 @@ def create_shot(project_id: str, payload: ShotCreate, db: Session = Depends(get_
     db.flush()
     set_shot_characters(db, shot, [c.id for c in chars])
     set_shot_props(db, shot, payload.prop_ids)
+    sync_adopted_images_to_shot(db, shot)
     normalize_order_and_timeline(list_project_shots(db, project_id), recalculate_timeline=True)
     record_shot_revision(db, shot, "create")
     p.revision += 1
@@ -262,10 +266,44 @@ def patch_shot(shot_id: str, payload: ShotPatch, db: Session = Depends(get_db)):
         else:
             setattr(shot, k, v)
     shot.version += 1
+    if {"scene_id", "character_ids", "prop_ids"}.intersection(clean_changes):
+        sync_adopted_images_to_shot(db, shot)
     record_shot_revision(db, shot, "manual_edit")
     db.commit()
     db.refresh(shot)
     return shot_to_dict(db, shot)
+
+
+class GenerateShotVisualBody(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+@router.post("/shots/{shot_id}/generate-visual-prompt")
+def generate_shot_visual(shot_id: str, payload: GenerateShotVisualBody, db: Session = Depends(get_db)):
+    from app.adapters.llm import LLMError
+    from app.services.image_vision import ensure_refs_described
+    from app.services.shot_visual_prompt import generate_visual_prompt
+
+    shot = db.get(Shot, shot_id)
+    if not shot:
+        raise ApiError(404, "SHOT_NOT_FOUND")
+    if shot.version != payload.expected_version:
+        raise ApiError(409, "SHOT_VERSION_CONFLICT", details={"current_version": shot.version})
+    # Image analysis happens on this explicit action, after the edit has been saved.
+    ensure_refs_described(db, shot, limit=9)
+    try:
+        prompt, mode, note = generate_visual_prompt(db, shot)
+    except (LLMError, ValueError) as exc:
+        raise ApiError(422, "VISUAL_PROMPT_GENERATION_FAILED", str(exc)) from exc
+    db.refresh(shot)
+    if shot.version != payload.expected_version:
+        raise ApiError(409, "SHOT_VERSION_CONFLICT", details={"current_version": shot.version})
+    shot.director_notes = prompt
+    shot.version += 1
+    record_shot_revision(db, shot, "generate_visual_prompt")
+    db.commit()
+    db.refresh(shot)
+    return {**shot_to_dict(db, shot), "visual_prompt_mode": mode, "generation_note": note}
 
 
 @router.get("/shots/{shot_id}/revisions")
@@ -300,6 +338,7 @@ def restore_shot_revision(shot_id: str, revision_no: int, payload: ShotRestoreRe
     validate_refs(db, shot.project_id, snap.get("scene_id"), snap.get("character_ids") or [])
     validate_prop_refs(db, shot.project_id, snap.get("prop_ids") or [])
     apply_shot_snapshot(db, shot, snap)
+    sync_adopted_images_to_shot(db, shot)
     shot.version += 1
     record_shot_revision(db, shot, f"restore_from_v{revision_no}")
     get_project_or_404(db, shot.project_id).revision += 1
@@ -818,15 +857,17 @@ def run_storyboard_job(job_id: str, session_factory=None) -> None:
             for idx, s in enumerate(draft["shots"]):
                 dur = int(s["duration_ms"])
                 new_shot = Shot(
+                    name=str(s.get("name") or shot_name_from_action(s["action"]))[:80],
                     project_id=job.project_id, order_index=idx, start_ms=cursor_ms,
                     duration_ms=dur, shot_size=s["shot_size"], camera_angle=s["camera_angle"],
                     camera_motion=s["camera_motion"], action=s["action"], narrative_purpose=s["narrative_purpose"],
-                    director_notes=str(s.get("visual_prompt") or "")[:2000],
+                    director_notes="",
                 )
                 cursor_ms += dur
                 db.add(new_shot)
                 db.flush()
                 bind_shot_to_assets(db, new_shot, s, assets)
+                sync_adopted_images_to_shot(db, new_shot)
                 record_shot_revision(db, new_shot, "storyboard_generate")
                 applied_count += 1
             proj = get_project_or_404(db, job.project_id)
@@ -991,15 +1032,17 @@ def apply_job_draft(
         order = base_order + offset
         dur = int(s.get("duration_ms", 5000))
         ns = Shot(
+            name=str(s.get("name") or shot_name_from_action(s["action"]))[:80],
             project_id=job.project_id, order_index=order, start_ms=cursor_ms, duration_ms=dur,
             shot_size=s.get("shot_size", "medium"), camera_angle=s.get("camera_angle", "eye_level"),
             camera_motion=s.get("camera_motion", "static"), action=s["action"], narrative_purpose=s.get("narrative_purpose", ""),
-            director_notes=str(s.get("visual_prompt") or "")[:2000],
+            director_notes="",
         )
         cursor_ms += dur
         db.add(ns)
         db.flush()
         bind_shot_to_assets(db, ns, s, assets)
+        sync_adopted_images_to_shot(db, ns)
         record_shot_revision(db, ns, f"job_{job.id[:8]}")
         created.append(shot_to_dict(db, ns))
     get_project_or_404(db, job.project_id).revision += 1
@@ -1032,6 +1075,7 @@ def backfill_job_assets(job_id: str, db: Session = Depends(get_db)):
         before = (shot.scene_id, tuple(shot_character_ids(db, shot.id)), tuple(shot_prop_ids(db, shot.id)))
         bind_shot_to_assets(db, shot, ds, assets, only_missing=True)
         if (shot.scene_id, tuple(shot_character_ids(db, shot.id)), tuple(shot_prop_ids(db, shot.id))) != before:
+            sync_adopted_images_to_shot(db, shot)
             bound += 1
     if bound or any(assets["summary"][k] for k in ("created_characters", "created_scenes", "created_props")):
         get_project_or_404(db, job.project_id).revision += 1

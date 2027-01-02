@@ -12,8 +12,7 @@ from app.services.planner import SYSTEM_PROMPT, generate_storyboard_draft
 def test_system_prompt_has_cinematic_grammar_rules():
     assert "正反打" in SYSTEM_PROMPT or "Shot / Reverse-Shot" in SYSTEM_PROMPT
     assert "180" in SYSTEM_PROMPT
-    assert "visual_prompt" in SYSTEM_PROMPT
-    assert "严禁在 visual_prompt" in SYSTEM_PROMPT
+    assert "不生成视频视觉提示词" in SYSTEM_PROMPT
 
 
 def test_dialogue_script_offline_planner_shot_reverse_shot():
@@ -33,11 +32,7 @@ def test_dialogue_script_offline_planner_shot_reverse_shot():
     assert shots[0]["shot_size"] in ("wide", "extreme_wide")
     actions = " ".join(s["action"] for s in shots)
     assert "林晚" in actions and "陈默" in actions
-    # Dialogue prompts must NOT contain the Chinese dialogue lines verbatim (video models can't speak text)
-    for s in shots:
-        if "台词：" in s["narrative_purpose"]:
-            assert "你迟到了整整一个小时" not in s["visual_prompt"]
-            assert "speaking" in s["visual_prompt"] or "mouth" in s["visual_prompt"]
+    assert all("visual_prompt" not in s for s in shots)
     assert any(c in s["character_names"] for s in shots for c in ("林晚", "陈默"))
 
 
@@ -128,7 +123,7 @@ def test_llm_settings_api_masks_key(client, monkeypatch, tmp_path):
     assert r2.status_code == 200 and r2.json()["api_key_configured"] is True
 
 
-def test_offline_planner_pure_english_visual_prompts_and_adverb_speaker():
+def test_offline_planner_drafts_and_adverb_speaker():
     from app.services.script_storyboard import build_script_storyboard
 
     script = (
@@ -146,8 +141,7 @@ def test_offline_planner_pure_english_visual_prompts_and_adverb_speaker():
     speakers = {n for s in draft["shots"] for n in s["character_names"]}
     assert "陈默低声" not in speakers
     assert "陈默" in speakers and "林晚" in speakers
-    for s in draft["shots"]:
-        assert not any("一" <= ch <= "龥" for ch in s["visual_prompt"]), s["visual_prompt"]
+    assert all("visual_prompt" not in s for s in draft["shots"])
     chase_dialogue = [s for s in draft["shots"] if "你给我站住" in s["action"]]
     assert chase_dialogue, [s["action"] for s in draft["shots"]]
     assert chase_dialogue[0]["character_names"] == ["林晚"]

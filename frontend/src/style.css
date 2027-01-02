@@ -142,6 +142,17 @@ h3, p, li, div, span { line-height: 1.5; }
 .hint { line-height: 1.7; }
 .tag { border-radius: 6px; padding: 5px 9px; background: var(--bg-tag); color: var(--text-tag); font-size: calc(12px * var(--font-scale)); display: inline-block; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.batchShotSelector { display: grid; gap: 8px; margin: 10px 0; }
+.batchShotGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: column; gap: 8px; margin-top: 6px; }
+.batchShotOption { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; min-width: 0; cursor: pointer; }
+.batchShotOption input[type="checkbox"] { width: auto; margin: 3px 0 0; padding: 0; }
+.batchShotText { min-width: 0; overflow-wrap: anywhere; }
+.batchShotText label { cursor: pointer; }
+.batchShotActions { display: inline-flex; gap: 4px; margin-left: 6px; vertical-align: middle; }
+.batchShotActions button { padding: 2px 7px; line-height: 1.4; }
+@media (max-width: 640px) {
+  .batchShotGrid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none !important; grid-auto-flow: row; }
+}
 .space { justify-content: space-between; }
 .primary { background: linear-gradient(120deg, #6743d7, #a14cf0); border-color: #8b5bec; color: white; }
 .primary:hover:not(:disabled) { background: linear-gradient(120deg, #744fe3, #ad5cf5); color: white; }

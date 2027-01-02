@@ -101,6 +101,7 @@ class Shot(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     scene_id: Mapped[str | None] = mapped_column(ForeignKey("scenes.id", ondelete="SET NULL"), nullable=True)
     order_index: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(80), default="", server_default="")
     start_ms: Mapped[int] = mapped_column(Integer, default=0)
     duration_ms: Mapped[int] = mapped_column(Integer, default=5000)
     shot_size: Mapped[str] = mapped_column(String(40), default="medium")

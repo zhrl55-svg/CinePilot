@@ -115,6 +115,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install_cinepilot.ps1
 - 尚未构建界面时回退到开发模式，分别启动后端与 Vite。
 - 每次启动前执行数据库迁移，原有数据库不会被安装准备脚本删除。
 
+### 正常退出本地后端
+
+点击工作台右上角「退出后端」，或双击 [`scripts/stop_cinepilot.bat`](scripts/stop_cinepilot.bat)。退出前会检查生成和更新任务，存在运行中任务时会提示等待。正常退出会停止本后端托管的引擎，外部启动的引擎不受影响。
+
+使用旧版 `uvicorn` 命令启动的实例需要先在原控制台按 `Ctrl+C`，之后通过启动脚本启动即可使用退出功能。开发模式下的 Vite 前端可单独关闭。
+
 只想检查环境、不安装依赖时，可运行：
 
 ```powershell
@@ -132,7 +138,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows PowerShell 使用: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 alembic upgrade head
-uvicorn app.main:app --reload --port 8000
+python -m app.serve --host 127.0.0.1 --port 8000
 ```
 
 **前端（终端 2）**

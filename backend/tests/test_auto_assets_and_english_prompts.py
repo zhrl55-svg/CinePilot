@@ -139,7 +139,13 @@ def test_comfyui_default_prompt_includes_english_cards(client, monkeypatch):
     from app.services.model_registry import english_default_prompt
 
     pid, _ = _setup(client, monkeypatch, preserve=False)
-    shot_id = client.get(f"/api/v1/projects/{pid}/shots").json()[0]["id"]
+    shot = client.get(f"/api/v1/projects/{pid}/shots").json()[0]
+    shot_id = shot["id"]
+    # This test checks compilation of an already prepared visual prompt.
+    saved = client.patch(f"/api/v1/shots/{shot_id}", json={
+        "expected_version": shot["version"], "changes": {"director_notes": FAKE_DRAFT["shots"][0]["visual_prompt"]},
+    })
+    assert saved.status_code == 200
     import app.main as main_mod
     with main_mod.SessionLocal() as db:
         text = english_default_prompt(db, db.get(Shot, shot_id))

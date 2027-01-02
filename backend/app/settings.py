@@ -51,7 +51,7 @@ class Settings(BaseSettings):
     tela_api_key_file: str = ""        # default: auto-detect D:/tela/serve/api.key, else generated under data/
     tela_models_dir: str = ""          # default: TELA_MODELS env or D:/tela/models
     tela_cache_dir: str = ""           # default: TELA_CACHE env or <models_dir>/../cache
-    tela_ram_budget: str = "6gb"       # measured on this machine (RTX 3060 12GB / 32GB host): 4gb can trip "memory admission denied" on small canvases (owned=4.29GB shortfall 5MB); 6gb runs 640x352 @73f stably (~40s); 12gb/8gb can trip decode headroom guard
+    tela_ram_budget: str = "auto"     # Host RAM/commit ceiling; override for shared machines when needed.
     tela_idle_unload_seconds: int = 900
     tela_start_timeout_s: float = 90.0
     tela_auto_start: bool = True       # start serve automatically on submit when offline

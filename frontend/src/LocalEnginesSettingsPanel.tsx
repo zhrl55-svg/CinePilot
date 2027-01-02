@@ -3,7 +3,7 @@ import type { ApiFn } from './api';
 
 type EngineSettings = {
   comfyui_install_dir: string; comfyui_workflows_dir: string; comfyui_image_workflow_path: string; comfyui_base_url: string; comfyui_extra_model_paths: string;
-  tela_install_dir: string; tela_exe_path: string; tela_models_dir: string; tela_base_url: string;
+  tela_install_dir: string; tela_exe_path: string; tela_models_dir: string; tela_base_url: string; tela_ram_budget: string;
 };
 type ScanResult = {
   comfyui?: { found: boolean; install_dir?: string; models: { name: string; category: string; size_gb: number }[]; workflows: { name: string; path: string; candidate_for_image_generation: boolean; video_output: boolean }[]; image_workflow_count: number; message?: string };
@@ -11,7 +11,7 @@ type ScanResult = {
 };
 const EMPTY: EngineSettings = {
   comfyui_install_dir: '', comfyui_workflows_dir: '', comfyui_image_workflow_path: '', comfyui_base_url: 'http://127.0.0.1:8188', comfyui_extra_model_paths: '',
-  tela_install_dir: '', tela_exe_path: '', tela_models_dir: '', tela_base_url: 'http://127.0.0.1:8765',
+  tela_install_dir: '', tela_exe_path: '', tela_models_dir: '', tela_base_url: 'http://127.0.0.1:8765', tela_ram_budget: 'auto',
 };
 
 export function LocalEnginesSettingsPanel({ api, onNotice, onError }: { api: ApiFn; onNotice: (message: string) => void; onError: (error: unknown) => void }) {
@@ -57,6 +57,11 @@ export function LocalEnginesSettingsPanel({ api, onNotice, onError }: { api: Api
         <label className="field">tela.exe 完整路径（可选）<input value={settings.tela_exe_path} onChange={e => set('tela_exe_path', e.target.value)} placeholder="留空则从安装目录自动识别" /></label>
         <label className="field">模型目录（可选）<input value={settings.tela_models_dir} onChange={e => set('tela_models_dir', e.target.value)} placeholder="留空则使用安装目录下的 models" /></label>
         <label className="field">本地服务地址<input value={settings.tela_base_url} onChange={e => set('tela_base_url', e.target.value)} /></label>
+        <label className="field">主机内存预算（RAM）
+          <input list="tela-ram-budgets" value={settings.tela_ram_budget} onChange={e => set('tela_ram_budget', e.target.value)} />
+          <datalist id="tela-ram-budgets">{['auto', '6gb', '8gb', '10gb', '12gb', '16gb'].map(value => <option key={value} value={value} />)}</datalist>
+          <small className="hint">默认 auto 自动规划。关闭编解码器常驻预加载。保存后需停止并重新启动 Tela 服务。</small>
+        </label>
       </section>
     </div>
     <div className="row" style={{ marginTop: 12 }}><button className="primary" type="button" disabled={busy} onClick={() => void saveAndScan()}>{busy ? <><span className="workingSpinner" aria-hidden="true" />正在保存并扫描…</> : '保存目录并扫描模型 / 工作流'}</button></div>

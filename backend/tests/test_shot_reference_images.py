@@ -6,7 +6,7 @@ JPG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
 
 def _shot(client, name="参考图测试"):
     pid = client.post("/api/v1/projects", json={"name": name, "aspect_ratio": "16:9"}).json()["id"]
-    s = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "女孩在雨中撑伞旋转"}).json()
+    s = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "女孩在雨中撑伞旋转", "director_notes": "A girl spins slowly under an umbrella in the rain."}).json()
     return pid, s
 
 

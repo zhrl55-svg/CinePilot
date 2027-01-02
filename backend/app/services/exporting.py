@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Character, CompiledPrompt, ModelVersion, Project, Prop, Scene, ScriptRevision, Shot
 from app.services.storyboard import list_project_shots, shot_character_ids, shot_prop_ids
+from app.services.shot_names import shot_name_from_action
 
 
 def safe_csv_cell(value: Any) -> str:
@@ -44,7 +45,7 @@ def _scene_dict(s: Scene) -> dict:
 
 def _shot_dict(db: Session, s: Shot) -> dict:
     return {
-        "id": s.id, "project_id": s.project_id, "scene_id": s.scene_id,
+        "id": s.id, "name": s.name, "project_id": s.project_id, "scene_id": s.scene_id,
         "character_ids": shot_character_ids(db, s.id), "order_index": s.order_index,
         "prop_ids": shot_prop_ids(db, s.id),
         "start_ms": s.start_ms, "duration_ms": s.duration_ms, "shot_size": s.shot_size,
@@ -250,6 +251,7 @@ def import_bundle(db: Session, payload: dict, include_prompts: bool = False) -> 
         action = (s.get("action") or "（空镜头）").strip() or "（空镜头）"
         mapped_scene = scene_map.get(s.get("scene_id") or "")
         ns = Shot(
+            name=str(s.get("name") or shot_name_from_action(action))[:80],
             project_id=proj.id, scene_id=mapped_scene.id if mapped_scene else None,
             order_index=i, start_ms=max(0, int(s.get("start_ms", 0))), duration_ms=min(dur, 600000),
             shot_size=s.get("shot_size", "medium"), camera_angle=s.get("camera_angle", "eye_level"),

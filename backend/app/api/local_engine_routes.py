@@ -22,6 +22,7 @@ class LocalEngineSettingsBody(BaseModel):
     tela_exe_path: str = Field(default="", max_length=800)
     tela_models_dir: str = Field(default="", max_length=800)
     tela_base_url: str = Field(default="http://127.0.0.1:8765", max_length=300)
+    tela_ram_budget: str = Field(default="auto", pattern=r"^(auto|[1-9][0-9]*(\.[0-9]+)?(gb|gib|mb|mib))$", max_length=24)
 
 
 @router.get("/settings/local-engines")

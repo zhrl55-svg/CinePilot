@@ -122,6 +122,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\check_local_prerequisites.ps1
 For development, you can still run the backend and Vite server separately:
 - Idempotent: re-running reuses already running instances
 
+### Graceful local shutdown
+
+Use the **退出后端** button in the studio or run `scripts/stop_cinepilot.bat` on Windows. The backend checks for active jobs and stops only engines it started. External engines remain running. Instances started with the old Uvicorn command must first be stopped with Ctrl+C in their original console.
+
 ### Option 2: Manual start (Windows / macOS / Linux)
 
 **Backend (Terminal 1)**
@@ -131,7 +135,7 @@ python -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 alembic upgrade head
-uvicorn app.main:app --reload --port 8000
+python -m app.serve --host 127.0.0.1 --port 8000
 ```
 
 **Frontend (Terminal 2)**

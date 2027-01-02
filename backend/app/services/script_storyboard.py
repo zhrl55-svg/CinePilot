@@ -223,7 +223,6 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
 
         # 1. Establishing master shot for each scene (skip only if target extremely tiny)
         first_action_text = next((t for kind, _, t in lines if kind == "action"), lines[0][2] if lines[0][0] == "action" else f"{title}环境全貌")
-        first_vis_en, _ = _action_to_visual(first_action_text)
 
         # Dialogue scene detection: 2+ speakers in this scene
         dlg_speakers_here = []
@@ -237,15 +236,10 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
 
         # Opening establishing shot
         chars_here = dlg_speakers_here if dlg_speakers_here else []
-        role_alias: dict[str, str] = {}
-        for idx_c, sp_name in enumerate(dlg_speakers_here):
-            role_alias[sp_name] = "the lead character" if idx_c == 0 else ("the second character" if idx_c == 1 else f"supporting character {idx_c}")
-        chars_txt = (", ".join(role_alias[c] for c in chars_here) + " present in the frame. ") if chars_here else ""
         scene_shots.append({
             "scene_label": sc_label,
             "shot_size": "wide", "camera_angle": "eye_level", "camera_motion": "dolly_in",
             "action": f"{title}——{first_action_text[:32]}",
-            "visual_prompt": f"Cinematic master establishing wide shot, {_place_to_en(title)}, {chars_txt}{first_vis_en}, soft volumetric lighting, realistic texture, 35mm lens, shallow atmospheric depth",
             "narrative_purpose": f"定场交代空间与人物关系（{title}）",
             "duration_ms": 3500,
             "character_names": chars_here,
@@ -258,35 +252,25 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
                 # Alternate sizes between medium close-up (over-shoulder / medium) and close-up on emphasis
                 size = "medium" if is_first_of_pair else "close_up"
                 angle = "eye_level" if is_first_of_pair else "low_angle"
-                # Visual prompt describes the SPEAKING ACTION, never pastes Chinese dialogue words into the video prompt
-                who_en = role_alias.get(sp, "the character")
-                vis = (
-                    f"Cinematic {('medium close-up over-the-shoulder' if size == 'medium' else 'tight close-up reaction')} shot of {who_en}, "
-                    f"natural lip-sync mouth movement while speaking, expressive subtle eye and brow emotion, "
-                    f"shallow depth of field with blurred {_place_to_en(title)} in the background, warm practical light on face, cinematic 50mm lens"
-                )
                 scene_shots.append({
                     "scene_label": sc_label,
                     "shot_size": size, "camera_angle": angle, "camera_motion": "static",
                     "action": f"{sp}：{text[:34]}{'…' if len(text) > 34 else ''}",
-                    "visual_prompt": vis,
                     "narrative_purpose": f"角色对话正反打：{sp}表达立场（台词：{text[:30]}）",
                     "duration_ms": 3200 if len(text) < 18 else 4500,
                     "character_names": [sp],
                 })
                 last_speaker = sp
             else:
-                vis_action, found_chars = _action_to_visual(text)
+                _, found_chars = _action_to_visual(text)
                 # Assign medium or close-up depending on detail words
                 detail_hint = any(k in text for k in ("手", "眼", "泪", "信", "刀", "表", "照片", "脸"))
                 size = "close_up" if detail_hint else ("medium" if found_chars else "wide")
                 chars_for_shot = list(dict.fromkeys(found_chars + (dlg_speakers_here[:1] if not found_chars and dlg_speakers_here else [])))
-                char_part = f"Featuring {', '.join(role_alias.get(c, 'a character') for c in chars_for_shot)}. " if chars_for_shot else ""
                 scene_shots.append({
                     "scene_label": sc_label,
                     "shot_size": size, "camera_angle": "eye_level", "camera_motion": "tracking" if ("走" in text or "跑" in text) else "dolly_in",
                     "action": text[:40] + ("…" if len(text) > 40 else ""),
-                    "visual_prompt": f"Cinematic {size} shot, {char_part}{vis_action}, set in {_place_to_en(title)}, natural lighting with realistic shadows, 50mm cinematic lens, fine film grain",
                     "narrative_purpose": f"动作与细节推进：{text[:24]}",
                     "duration_ms": 3000 if detail_hint else 3500,
                     "character_names": chars_for_shot,
@@ -298,7 +282,6 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
                 "scene_label": sc_label,
                 "shot_size": "medium", "camera_angle": "eye_level", "camera_motion": "dolly_out",
                 "action": f"{title}：两人陷入短暂的沉默与对视",
-                "visual_prompt": f"Cinematic two-shot medium frame of {role_alias.get(dlg_speakers_here[0], 'the lead character')} and {role_alias.get(dlg_speakers_here[1], 'the second character')} facing each other in {_place_to_en(title)}, heavy silence and emotional tension in body language, gentle slow pull-back camera, atmospheric lighting",
                 "narrative_purpose": "收束本场情绪：留白、对视与潜台词余韵",
                 "duration_ms": 3500,
                 "character_names": dlg_speakers_here[:2],
@@ -332,7 +315,6 @@ def build_script_storyboard(body: str, target_count: int, aspect_ratio: str = "1
             else:
                 cp["shot_size"] = "medium"
             cp["action"] = f"细节特写补充：{base['action'][:28]}"
-            cp["visual_prompt"] = base["visual_prompt"] + ", closer framing emphasizing micro-expression"
             same_scene_idx = [idx for idx, s_item in enumerate(shots) if s_item["scene_label"] == base["scene_label"]]
             insert_pos = (max(same_scene_idx) + 1) if same_scene_idx else len(shots)
             shots.insert(insert_pos, cp)

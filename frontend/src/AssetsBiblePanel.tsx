@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ApiFn } from './api';
 import { translateWithBrowser } from './browserTranslate';
+import { imageSizeError } from './imageLimits';
+import { loadAssetImages } from './assetImages';
 import type { AssetImage, Character, Scene } from './types';
 
 function englishTraits(a: Character | Scene): string[] {
@@ -23,7 +25,7 @@ function detailLines(dict: Record<string, string> | undefined): string[] {
 export function AssetsBiblePanel({
   api, apiBase, getAuthToken, project, characters, scenes, busy, onNotice, onError, confirmFn,
   refreshBible, refreshShots, legacyAssets, onLegacyMigrated,
-  onAutoGenerate, autoGenerating,
+  onAutoGenerate, autoGenerating, propCount, propsContent,
 }: {
   api: ApiFn; apiBase: string; getAuthToken?: () => string; project: { id: string } | null; characters: Character[]; scenes: Scene[]; busy: boolean;
   onNotice: (msg: string) => void; onError: (e: unknown) => void;
@@ -34,8 +36,11 @@ export function AssetsBiblePanel({
   onLegacyMigrated: () => void;
   onAutoGenerate?: () => Promise<void> | void;
   autoGenerating?: boolean;
+  propCount: number;
+  propsContent: React.ReactNode;
 }) {
-  const [assetType, setAssetType] = useState<'characters' | 'scenes'>('characters');
+  const [assetType, setAssetType] = useState<'characters' | 'scenes' | 'props'>('characters');
+  const [manualType, setManualType] = useState<'characters' | 'scenes' | 'props'>('characters');
   const [assetName, setAssetName] = useState('');
   const [assetDescription, setAssetDescription] = useState('');
   const [assetLocked, setAssetLocked] = useState('');
@@ -58,11 +63,10 @@ export function AssetsBiblePanel({
 
   const refreshAssetImages = async () => {
     if (!project) return;
-    const assets = [...characters.map(a => ({ type: 'character', id: a.id })), ...scenes.map(a => ({ type: 'scene', id: a.id }))];
+    const assets = [...characters.map(a => ({ type: 'character' as const, id: a.id })), ...scenes.map(a => ({ type: 'scene' as const, id: a.id }))];
     const next: Record<string, AssetImage[]> = {};
     for (const asset of assets) {
-      const res = await api<{ items: AssetImage[] }>(`/assets/${asset.type}/${asset.id}/images`);
-      next[asset.id] = res.items;
+      next[asset.id] = await loadAssetImages(api, asset.type, asset.id);
     }
     setAssetImages(next);
     const auth = getAuthToken?.();
@@ -200,13 +204,16 @@ export function AssetsBiblePanel({
 
   const importAssetImage = async (a: Character | Scene, file?: File) => {
     if (!project || !file) return;
+    const sizeError = imageSizeError(file);
+    if (sizeError) { onNotice(sizeError); return; }
     const type = 'appearance' in a ? 'character' : 'scene';
     const form = new FormData(); form.append('image', file); form.append('prompt', imagePrompt(a, imagePromptModel, imagePromptDrafts[a.id] || undefined));
     setLocalBusy(true);
     try {
-      await api(`/assets/${type}/${a.id}/images`, { method: 'POST', body: form });
+      const result = await api<{ injected_shots: number; skipped_limit: number }>(`/assets/${type}/${a.id}/images`, { method: 'POST', body: form });
       await refreshAssetImages();
-      onNotice(`已导入「${a.name}」候选图；确认后会自动注入使用该${type === 'character' ? '角色' : '场景'}的分镜`);
+      await refreshShots(project.id);
+      onNotice(`已导入「${a.name}」并自动注入 ${result.injected_shots} 个关联分镜${result.skipped_limit ? `，${result.skipped_limit} 个分镜参考图已满` : ''}`);
     } catch (e) { onError(e); } finally { setLocalBusy(false); }
   };
 
@@ -276,20 +283,26 @@ export function AssetsBiblePanel({
     if (!assetName.trim()) { onNotice('请填写名称'); return; }
     setLocalBusy(true);
     try {
-      if (assetType === 'characters') {
+      if (manualType === 'characters') {
         await api(`/projects/${project.id}/characters`, {
           method: 'POST',
           body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), appearance: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, wardrobe: assetLocked.trim() ? { top: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['wardrobe.top'] : [] }),
         });
-      } else {
+      } else if (manualType === 'scenes') {
         await api(`/projects/${project.id}/scenes`, {
           method: 'POST',
           body: JSON.stringify({ name: assetName.trim(), description: assetDescription.trim(), environment: assetEnglish.trim() ? { en: assetEnglish.trim() } : {}, lighting: assetLocked.trim() ? { style: assetLocked.trim() } : {}, locked_fields: assetLocked.trim() ? ['lighting.style'] : [] }),
         });
+      } else {
+        await api(`/projects/${project.id}/props`, { method: 'POST', body: JSON.stringify({
+          name: assetName.trim(), description: assetDescription.trim(),
+          design: assetEnglish.trim() ? { image_prompt_en: assetEnglish.trim() } : {},
+        }) });
       }
       await refreshBible(project.id);
       setAssetName(''); setAssetDescription(''); setAssetLocked(''); setAssetEnglish('');
-      onNotice(`已手动新增${assetType === 'characters' ? '角色' : '场景'}「${assetName.trim()}」`);
+      setAssetType(manualType);
+      onNotice(`已手动新增${manualType === 'characters' ? '角色' : manualType === 'scenes' ? '场景' : '道具'}「${assetName.trim()}」`);
     } catch (e) { onError(e); } finally { setLocalBusy(false); }
   };
 
@@ -326,13 +339,13 @@ export function AssetsBiblePanel({
     } catch (e) { onError(e); } finally { setLocalBusy(false); }
   };
 
-  const list = assetType === 'characters' ? characters : scenes;
+  const list = assetType === 'characters' ? characters : assetType === 'scenes' ? scenes : [];
   return (
-    <div className="panel insetBox" role="region" aria-label="角色与场景" style={{ marginTop: 12 }}>
+    <div className="panel insetBox" role="region" aria-label="角色、场景与道具" style={{ marginTop: 12 }}>
       <div className="row space" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <h2 style={{ margin: 0 }}>♧ 角色与场景</h2>
+        <h2 style={{ margin: 0 }}>♧ 角色、场景与道具</h2>
       </div>
-      <p className="hint">先根据上方「故事 / 歌词」自动生成角色和场景（同名已有卡会直接复用，不会覆盖你手动填写的内容），也可以手动添加；确认角色与场景后再生成 AI 分镜，分镜会自动引用这里的设定。</p>
+      <p className="hint">根据上方故事或歌词自动生成角色、场景和道具，也可以手动添加。同名卡片会复用，分镜会引用这些设定。</p>
       {legacyAssets && <div className="assetCard" style={{ marginBottom: 10 }}>
         <div className="row space" style={{ flexWrap: 'wrap', gap: 8 }}>
           <span>检测到本项目有 {legacyAssets.length} 条早期保存在浏览器 localStorage 的角色/场景草稿。</span>
@@ -341,18 +354,21 @@ export function AssetsBiblePanel({
       </div>}
       <div className="assetBibleLayout">
         <section>
-          <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-            <button type="button" className={assetType === 'characters' ? 'primary' : ''} onClick={() => setAssetType('characters')}>角色库 ({characters.length})</button>
-            <button type="button" className={assetType === 'scenes' ? 'primary' : ''} onClick={() => setAssetType('scenes')}>场景库 ({scenes.length})</button>
+          <div className="row" style={{ flexWrap: 'nowrap', gap: 8 }}>
+            {([['characters', '角色库', characters.length], ['scenes', '场景库', scenes.length], ['props', '道具库', propCount]] as const).map(([type, label, count]) =>
+              <button key={type} type="button" aria-pressed={assetType === type} className={assetType === type ? 'primary' : ''} onClick={() => { setAssetType(type); setManualType(type); }}>{label} ({count})</button>)}
+          </div>
+          <div className="row" style={{ marginTop: 8 }}>
             {onAutoGenerate && (
               <button type="button" className="primary" disabled={off || !!autoGenerating || !project}
-                title="按上方「故事 / 歌词」用大模型识别角色与场景并建卡（同名已有卡直接复用，不覆盖手动内容）"
+                title="按上方「故事 / 歌词」用大模型识别角色、场景和道具并建卡（同名已有卡直接复用，不覆盖手动内容）"
                 onClick={() => void onAutoGenerate()}>
                 {autoGenerating ? <><span className="workingSpinner" aria-hidden="true" />正在识别角色、场景和道具…</> : '✦ 自动生成角色、场景和道具（按剧本）'}
               </button>
             )}
           </div>
-          {list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}：可点上方「自动生成角色和场景」，或在右侧手动添加。</p>}
+          {assetType === 'props' && propsContent}
+          {assetType !== 'props' && list.length === 0 && <p className="hint">暂无{assetType === 'characters' ? '角色' : '场景'}，可自动生成或在下方手动添加。</p>}
           <div className="assetGrid" style={{ marginTop: 10 }}>
             {list.map(a => <div className="assetCard bibleAssetCard" key={a.id}>
               <div className="assetPromptLayout">
@@ -360,9 +376,9 @@ export function AssetsBiblePanel({
                   <strong>{assetCode(a) ? `${assetCode(a)} · ${a.name}` : a.name}</strong>
                   {(assetImages[a.id] || []).map(image => <div key={image.id} className="assetPromptImageItem">
                     {imageUrls[image.id] && <img src={imageUrls[image.id]} alt={`${a.name}概念图`} />}
-                    <small className="hint" style={{ display: 'block' }}>{image.is_confirmed ? '已确认' : '候选图'} · {image.original_name}</small>
+                    <small className="hint" style={{ display: 'block' }}>{image.source === 'local' ? '本地导入' : image.is_confirmed ? '已确认' : '候选图'} · {image.original_name}</small>
                     <div className="assetImageActions">
-                      {!image.is_confirmed && <button type="button" className="assetActionButton" disabled={off} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
+                      {image.source === 'comfyui' && !image.is_confirmed && <button type="button" className="assetActionButton" disabled={off} onClick={() => void confirmAssetImage(image, a.name)}>确认并注入对应分镜</button>}
                       <button type="button" className="assetActionButton assetImageDeleteButton" disabled={off} onClick={() => void deleteAssetImage(image, a.name)}>删除图片</button>
                     </div>
                   </div>)}
@@ -418,12 +434,13 @@ export function AssetsBiblePanel({
         </section>
       </div>
       <section className="assetManualAdd">
-          <h3 style={{ marginTop: 0 }}>＋ 手动添加{assetType === 'characters' ? '角色' : '场景'}</h3>
+          <h3 style={{ marginTop: 0 }}>＋ 手动添加角色、场景、道具</h3>
+          <label className="field">资产类型<select value={manualType} onChange={e => setManualType(e.target.value as typeof manualType)}><option value="characters">角色</option><option value="scenes">场景</option><option value="props">道具</option></select></label>
           <p className="hint">锁定字段会进入一致性检查：镜头文本与锁定设定冲突时给出警告；修改角色锁定属性需显式确认。被镜头引用的卡删除时会提示确认。</p>
           <label className="field">名称<input value={assetName} onChange={e => setAssetName(e.target.value)} /></label>
           <label className="field">外貌 / 服装 / 环境描述<textarea value={assetDescription} onChange={e => setAssetDescription(e.target.value)} /></label>
-          <label className="field">{assetType === 'characters' ? '英文外观与服装（可选，会注入各模型英文视频提示词）' : '英文环境与光线（可选，会注入各模型英文视频提示词）'}<textarea value={assetEnglish} onChange={e => setAssetEnglish(e.target.value)} placeholder={assetType === 'characters' ? 'a young woman with a short black bob, wearing a charcoal trench coat' : 'a quiet coffee shop at night, warm tungsten lamps, rain on the windows'} /></label>
-          <label className="field">{assetType === 'characters' ? '锁定服装（如 white shirt，可留空）' : '锁定光线风格（如 moonlit / night，可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} placeholder={assetType === 'characters' ? 'white shirt' : 'moonlit'} /></label>
+          <label className="field">{manualType === 'characters' ? '英文外观与服装（可选）' : manualType === 'scenes' ? '英文环境与光线（可选）' : '英文道具视觉提示词（可选）'}<textarea value={assetEnglish} onChange={e => setAssetEnglish(e.target.value)} /></label>
+          {manualType !== 'props' && <label className="field">{manualType === 'characters' ? '锁定服装（可留空）' : '锁定光线风格（可留空）'}<input value={assetLocked} onChange={e => setAssetLocked(e.target.value)} /></label>}
           <button type="button" className="primary" disabled={off} onClick={() => void saveAsset()}>保存设定</button>
       </section>
     </div>

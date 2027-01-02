@@ -1,6 +1,7 @@
 """Local-first security middleware: optional Bearer auth, body size cap, sliding-window rate limiting (T504)."""
 import threading
 import time
+import re
 from collections import defaultdict, deque
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -8,7 +9,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.api.errors import error_payload
+from app.image_limits import IMAGE_MULTIPART_OVERHEAD_BYTES, MAX_IMAGE_BYTES
 from app.settings import settings
+
+_RAW_IMAGE_UPLOAD = re.compile(r"/api/v1/(?:shots/[^/]+/reference-images|reference-images/[^/]+/replace)")
+_ASSET_IMAGE_UPLOAD = re.compile(r"/api/v1/assets/(?:character|scene|prop)/[^/]+/images")
 
 
 class SlidingWindowRateLimiter:
@@ -66,10 +71,12 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 )
 
         cl = request.headers.get("Content-Length")
-        # Shot reference image uploads carry raw image bytes (validated again to <= 25MB in the route).
+        # Image routes validate the file itself against the shared 25 MiB limit.
         limit = settings.max_body_bytes
-        if request.method == "POST" and path.endswith("/reference-images"):
-            limit = max(limit, 25 * 1024 * 1024 + 1024)
+        if request.method == "POST" and _RAW_IMAGE_UPLOAD.fullmatch(path):
+            limit = MAX_IMAGE_BYTES
+        elif request.method == "POST" and _ASSET_IMAGE_UPLOAD.fullmatch(path):
+            limit = MAX_IMAGE_BYTES + IMAGE_MULTIPART_OVERHEAD_BYTES
         if cl and cl.isdigit() and int(cl) > limit:
             return JSONResponse(
                 status_code=413,

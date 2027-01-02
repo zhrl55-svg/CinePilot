@@ -220,14 +220,15 @@ def template_to_dict(t: ComfyWorkflowTemplate) -> dict:
 
 
 def job_to_dict(j: ComfyJob) -> dict:
+    from app.services.job_timing import utc_timestamp
     return {
         "id": j.id, "project_id": j.project_id, "shot_id": j.shot_id, "template_id": j.template_id,
         "prompt_id": j.prompt_id, "status": j.status, "compiled_prompt_text": j.compiled_prompt_text,
         "error_message": j.error_message, "result_files": j.result_files or [],
         "submitted_workflow": j.submitted_workflow or {},
-        "created_at": j.created_at.isoformat() if j.created_at else None,
-        "started_at": j.started_at.isoformat() if j.started_at else None,
-        "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+        "created_at": utc_timestamp(j.created_at),
+        "started_at": utc_timestamp(j.started_at),
+        "finished_at": utc_timestamp(j.finished_at),
     }
 
 
@@ -464,8 +465,11 @@ def finalize_workflow_for_submission(workflow: dict[str, dict], family: str, map
 def prepare_submission(db: Session, t: ComfyWorkflowTemplate, shot: Shot, overrides: dict[str, Any]) -> tuple[dict, str]:
     family = t.model_family
     overrides = dict(overrides or {})
-    from app.services.model_registry import english_default_prompt
-    default_pos = english_default_prompt(db, shot)
+    from app.services.model_registry import english_default_prompt, english_visual_of
+    if not str(overrides.get("prompt") or "").strip() and not english_visual_of(shot):
+        raise ApiError(422, "SHOT_VISUAL_PROMPT_REQUIRED", "请先在分镜编辑器保存并生成提示词")
+    image_conditioned = bool(overrides.get("input_image") or pick_auto_input_image(db, t, shot, overrides))
+    default_pos = english_default_prompt(db, shot, image_conditioned=image_conditioned)
     positive = overrides.get("prompt") or default_pos
     negative = overrides.get("negative_prompt")
     width = overrides.get("width")

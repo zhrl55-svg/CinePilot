@@ -11,7 +11,7 @@ import pytest
 from app.services.mv_storyboard import build_mv_storyboard
 
 
-def test_mv_storyboard_ignores_analysis_headings_and_generates_english_prompts():
+def test_mv_storyboard_ignores_analysis_headings_and_defers_visual_prompts():
     prompt = (
         "《呼伦贝尔大草原》的歌词意境，可以概括为：\n"
         "一、歌词的四层意境\n"
@@ -34,8 +34,7 @@ def test_mv_storyboard_ignores_analysis_headings_and_generates_english_prompts()
     assert "清晨" in shots[0]["action"] or "蓝天" in shots[0]["action"] or "白云" in shots[0]["action"]
     for s in shots:
         assert not s["action"].startswith(("一、", "1.", "2."))
-        assert len(s["visual_prompt"]) > 60
-        assert s["visual_prompt"] and all(ord(ch) < 128 or ch in " ·—、，。赞美辽阔苍茫悠远宁静温柔思念深情母亲故乡故土眷恋怀" for ch in s["visual_prompt"][:120])
+        assert "visual_prompt" not in s
         assert s["shot_size"] in ("wide", "medium", "close_up", "extreme_wide")
 
 

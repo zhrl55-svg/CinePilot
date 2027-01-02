@@ -13,6 +13,7 @@ from app.api.errors import register_error_handlers
 from app.api.extra_routes import router as extra_router
 from app.api.llm_routes import router as llm_router
 from app.api.local_engine_routes import router as local_engine_router
+from app.api.lifecycle_routes import router as lifecycle_router
 from app.api.mv_routes import router as mv_router
 from app.api.routes import router
 from app.api.security import SecurityMiddleware
@@ -23,6 +24,7 @@ from app.db.base import SessionLocal
 from app.services.comfyui import ensure_local_model_seeds
 from app.services.model_registry import ensure_seed_models
 from app.services.local_engine_settings import load_local_engine_settings
+from app.services.lifecycle import shutdown_managed_services, shutdown_state
 from app.services.tela import ensure_tela_model_seeds
 from app.settings import settings
 
@@ -39,6 +41,7 @@ async def lifespan(app: FastAPI):  # noqa: ARG001
         # Database not yet migrated (alembic upgrade head still pending): skip seed without blocking startup.
         pass
     yield
+    shutdown_managed_services()
 
 
 app = FastAPI(title="CinePilot API", version="0.3.0", lifespan=lifespan)
@@ -59,8 +62,16 @@ app.include_router(tela_router)
 app.include_router(mv_router)
 app.include_router(llm_router)
 app.include_router(local_engine_router)
+app.include_router(lifecycle_router)
 app.include_router(support_router)
 app.include_router(shot_ref_router)
+
+
+@app.middleware("http")
+async def reject_writes_during_shutdown(request, call_next):
+    if shutdown_state()["requested"] and request.method not in ("GET", "HEAD", "OPTIONS"):
+        return JSONResponse({"error": {"code": "SHUTTING_DOWN", "message": "后端正在退出"}}, status_code=503)
+    return await call_next(request)
 
 # A built frontend can be served by the local API process for a single-origin
 # desktop-style install. Development still uses Vite on port 5173.

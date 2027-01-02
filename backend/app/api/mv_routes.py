@@ -173,24 +173,36 @@ def shot_media_route(project_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/shots/{shot_id}/compiled-prompt")
-def shot_compiled_prompt(shot_id: str, engine: str = "tela", template: bool = True, db: Session = Depends(get_db)):
+def shot_compiled_prompt(shot_id: str, engine: str = "tela", template: bool = True,
+                         template_id: str | None = None, has_input_image: bool = False,
+                         generation_mode: str = "auto", db: Session = Depends(get_db)):
     """Return backend-compiled prompt for a shot (English visual + character/scene English traits). No GPU calls."""
     from app.db.models import Shot
     shot = db.get(Shot, shot_id)
     if not shot:
         raise ApiError(404, "SHOT_NOT_FOUND")
-    # Analyze reference / keyframe images lacking a vision caption (cached per file; no-op when no vision LLM configured)
-    try:
-        from app.services.image_vision import ensure_refs_described
-        ensure_refs_described(db, shot, limit=5)
-    except Exception:
-        pass
     from app.services.model_registry import english_default_prompt, english_visual_of
-    plain_en = english_default_prompt(db, shot)
+    if not english_visual_of(shot):
+        return {"prompt": "", "plain_english": "", "cn": (shot.action or "").strip(), "has_visual_en": False}
+    # Reading a prompt uses cached image descriptions only. Image analysis is
+    # performed by the explicit analysis / visual-prompt generation actions.
+    conditioned = None
+    if engine == "tela" and generation_mode in ("t2va", "fl2va", "ref2va"):
+        conditioned = generation_mode != "t2va"
+    if engine == "comfy" and template_id:
+        from app.db.models import ComfyWorkflowTemplate
+        from app.services.comfyui import pick_auto_input_image
+        workflow = db.get(ComfyWorkflowTemplate, template_id)
+        if workflow:
+            conditioned = has_input_image or bool(pick_auto_input_image(db, workflow, shot, {}))
+    plain_en = english_default_prompt(db, shot, image_conditioned=conditioned)
     cn = (shot.action or "").strip()
     if engine == "tela":
         from app.services.tela import compile_h3_prompt
-        text = compile_h3_prompt(shot, shot.project, list(shot.characters or []), shot.scene, {"use_h3_template": template}, db=db)
+        overrides = {"use_h3_template": template}
+        if generation_mode in ("t2va", "fl2va", "ref2va"):
+            overrides["_mode"] = generation_mode
+        text = compile_h3_prompt(shot, shot.project, list(shot.characters or []), shot.scene, overrides, db=db)
     else:
         text = plain_en
     return {"prompt": text, "plain_english": plain_en, "cn": cn, "has_visual_en": bool(english_visual_of(shot))}

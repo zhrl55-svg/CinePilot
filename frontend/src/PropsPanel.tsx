@@ -1,14 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import type { ApiFn } from './api';
 import type { AssetImage, Prop } from './types';
+import { imageSizeError } from './imageLimits';
+import { loadAssetImages } from './assetImages';
 
-export function PropsPanel({ api, apiBase, getAuthToken, projectId, props, refresh, refreshShots, busy, onNotice, onError }: {
-  api: ApiFn; apiBase: string; getAuthToken?: () => string; projectId?: string; props: Prop[];
+export function PropsPanel({ api, apiBase, getAuthToken, props, refresh, refreshShots, busy, onNotice, onError }: {
+  api: ApiFn; apiBase: string; getAuthToken?: () => string; props: Prop[];
   refresh: (id: string) => Promise<unknown>; refreshShots: (id: string) => Promise<unknown>; busy: boolean;
   onNotice: (s: string) => void; onError: (e: unknown) => void;
 }) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
   const [images, setImages] = useState<Record<string, AssetImage[]>>({});
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -18,7 +18,7 @@ export function PropsPanel({ api, apiBase, getAuthToken, projectId, props, refre
     let active = true;
     const objectUrls: string[] = [];
     void (async () => {
-      const entries = await Promise.all(props.map(async p => [p.id, (await api<{ items: AssetImage[] }>(`/assets/prop/${p.id}/images`)).items] as const));
+      const entries = await Promise.all(props.map(async p => [p.id, await loadAssetImages(api, 'prop', p.id)] as const));
       const previews = await Promise.all(entries.flatMap(([, list]) => list).map(async image => {
         const token = getAuthToken?.();
         const path = image.file_url.startsWith(`${apiBase}/`) ? image.file_url.slice(apiBase.length) : image.file_url;
@@ -44,8 +44,12 @@ export function PropsPanel({ api, apiBase, getAuthToken, projectId, props, refre
     await refresh(p.project_id); onNotice('道具提示词已保存');
   });
   const upload = (p: Prop, file?: File) => { if (!file) return; void run(async () => {
+    const sizeError = imageSizeError(file);
+    if (sizeError) { onNotice(sizeError); return; }
     const body = new FormData(); body.append('image', file); body.append('prompt', prompt(p));
-    await api(`/assets/prop/${p.id}/images`, { method: 'POST', body }); setRevision(n => n + 1); onNotice('道具图片已导入');
+    const result = await api<{ injected_shots: number; skipped_limit: number }>(`/assets/prop/${p.id}/images`, { method: 'POST', body });
+    setRevision(n => n + 1); await refreshShots(p.project_id);
+    onNotice(`道具图片已导入并自动注入 ${result.injected_shots} 个分镜${result.skipped_limit ? `，${result.skipped_limit} 个分镜参考图已满` : ''}`);
   }); };
   const generate = (p: Prop) => run(async () => {
     const body = new FormData(); body.append('prompt', prompt(p)); body.append('confirm_local_gpu', 'true');
@@ -59,16 +63,16 @@ export function PropsPanel({ api, apiBase, getAuthToken, projectId, props, refre
     if (status.status !== 'succeeded') throw new Error('道具生图仍在运行，请稍后刷新');
     setRevision(n => n + 1); onNotice('道具参考图已生成');
   });
-  return <section className="panel" style={{ marginTop: 12 }}>
-    <h2>道具库（{props.length}）</h2>
+  return <div style={{ marginTop: 10 }}>
+    {!props.length && <p className="hint">暂无道具，可自动生成或在下方手动添加。</p>}
     {props.map(p => <div className="assetCard bibleAssetCard" key={p.id} style={{ marginBottom: 12 }}>
       <strong>{p.asset_code} · {p.name}</strong>
       <div className="assetPromptLayout">
         <div className="assetPromptImageColumn">{(images[p.id] || []).map(im => <div key={im.id} className="assetPromptImageItem">
           {urls[im.id] && <img src={urls[im.id]} alt={`${p.name}参考图`} />}
-          <small>{im.is_confirmed ? '已确认' : '候选图'}</small>
+          <small>{im.source === 'local' ? '本地导入' : im.is_confirmed ? '已确认' : '候选图'}</small>
           <div className="assetImageActions">
-            {!im.is_confirmed && <button className="assetActionButton" disabled={busy || working} onClick={() => void run(async () => {
+            {im.source === 'comfyui' && !im.is_confirmed && <button className="assetActionButton" disabled={busy || working} onClick={() => void run(async () => {
               await api(`/asset-images/${im.id}/confirm`, { method: 'POST' }); setRevision(n => n + 1); await refreshShots(p.project_id); onNotice('道具图已注入关联镜头');
             })}>确认并注入对应分镜</button>}
             <button className="assetActionButton assetImageDeleteButton" disabled={busy || working} onClick={() => void run(async () => { await api(`/asset-images/${im.id}`, { method: 'DELETE' }); setRevision(n => n + 1); })}>删除图片</button>
@@ -83,12 +87,5 @@ export function PropsPanel({ api, apiBase, getAuthToken, projectId, props, refre
         <button className="assetActionButton" disabled={busy || working} onClick={() => void run(async () => { await api(`/props/${p.id}`, { method: 'DELETE' }); await refresh(p.project_id); onNotice('道具已删除'); })}>删除道具</button>
       </div>
     </div>)}
-    <h3>手动添加道具</h3>
-    <label className="field">名称<input value={name} onChange={e => setName(e.target.value)} /></label>
-    <label className="field">外观说明<textarea value={description} onChange={e => setDescription(e.target.value)} /></label>
-    <button className="primary" disabled={!projectId || !name.trim() || busy || working} onClick={() => void run(async () => {
-      await api(`/projects/${projectId}/props`, { method: 'POST', body: JSON.stringify({ name: name.trim(), description: description.trim() }) });
-      await refresh(projectId!); setName(''); setDescription(''); onNotice('道具已添加');
-    })}>添加道具</button>
-  </section>;
+  </div>;
 }

@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from app.adapters.comfyui import apply_slot_values, auto_mapping, detect_cloud_risk, detect_slots, normalize_workflow
 from app.api.errors import ApiError
 from app.db.base import get_db
-from app.db.models import AssetImage, AssetImageGenerationJob, Character, Prop, Scene, Shot, ShotCharacter, ShotProp, ShotReferenceImage
+from app.db.models import AssetImage, AssetImageGenerationJob, Character, Prop, Scene, Shot, ShotCharacter, ShotProp
 from app.services.comfyui import friendly_comfy_error, get_client, has_output_node
-from app.services.shot_refs import MAX_REF_BYTES, MAX_REFS_PER_SHOT, add_shot_ref, sniff_image_mime
+from app.services.asset_image_injection import inject_image_into_shot
+from app.services.shot_refs import MAX_REF_BYTES, sniff_image_mime
 from app.settings import settings
 
 router = APIRouter(prefix="/api/v1")
@@ -74,7 +75,7 @@ def _image_workflow(prompt: str, width: int, height: int, seed: int, object_info
 def _job_dict(job: AssetImageGenerationJob, image: AssetImage | None = None) -> dict:
     return {
         "id": job.id, "project_id": job.project_id, "asset_type": job.asset_type, "asset_id": job.asset_id,
-        "status": job.status, "error_message": job.error_message, "result_image": _image_dict(image) if image else None,
+        "status": job.status, "error_message": job.error_message, "result_image": _image_dict(image, "comfyui") if image else None,
         "width": job.width, "height": job.height, "seed": job.seed,
     }
 
@@ -155,11 +156,11 @@ def _asset_or_404(db: Session, asset_type: str, asset_id: str):
     return asset
 
 
-def _image_dict(item: AssetImage) -> dict:
+def _image_dict(item: AssetImage, source: str = "local") -> dict:
     return {
         "id": item.id, "project_id": item.project_id, "asset_type": item.asset_type,
         "asset_id": item.asset_id, "original_name": item.original_name, "mime_type": item.mime_type,
-        "size_bytes": item.size_bytes, "prompt": item.prompt, "is_confirmed": bool(item.is_confirmed),
+        "size_bytes": item.size_bytes, "prompt": item.prompt, "is_confirmed": bool(item.is_confirmed), "source": source,
         "file_url": f"/api/v1/asset-images/{item.id}/file", "created_at": item.created_at.isoformat() if item.created_at else None,
     }
 
@@ -172,7 +173,10 @@ def list_asset_images(asset_type: str, asset_id: str, db: Session = Depends(get_
     rows = db.scalars(select(AssetImage).where(
         AssetImage.project_id == asset.project_id, AssetImage.asset_type == asset_type, AssetImage.asset_id == asset_id,
     ).order_by(AssetImage.created_at.desc())).all()
-    return {"items": [_image_dict(row) for row in rows]}
+    generated_ids = set(db.scalars(select(AssetImageGenerationJob.result_image_id).where(
+        AssetImageGenerationJob.result_image_id.in_([row.id for row in rows]),
+    )).all()) if rows else set()
+    return {"items": [_image_dict(row, "comfyui" if row.id in generated_ids else "local") for row in rows]}
 
 
 @router.post("/assets/{asset_type}/{asset_id}/images", status_code=201)
@@ -203,8 +207,10 @@ async def upload_asset_image(
         stored_path=str(path.resolve()), mime_type=mime, size_bytes=len(data), prompt=prompt[:12000],
     )
     db.add(item)
+    db.flush()
+    result = _inject_asset_image(db, item)
     db.commit()
-    return _image_dict(item)
+    return {**_image_dict(item), **result}
 
 
 @router.post("/assets/{asset_type}/{asset_id}/images/generate", status_code=202)
@@ -292,11 +298,8 @@ def asset_image_file(image_id: str, db: Session = Depends(get_db)):
     return FileResponse(path, media_type=item.mime_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
-@router.post("/asset-images/{image_id}/confirm")
-def confirm_asset_image(image_id: str, db: Session = Depends(get_db)):
-    item = db.get(AssetImage, image_id)
-    if not item:
-        raise ApiError(404, "ASSET_IMAGE_NOT_FOUND")
+def _inject_asset_image(db: Session, item: AssetImage) -> dict:
+    """Adopt an asset image for each matching shot, respecting existing references."""
     asset = _asset_or_404(db, item.asset_type, item.asset_id)
     if asset.project_id != item.project_id:
         raise ApiError(409, "ASSET_IMAGE_PROJECT_MISMATCH")
@@ -320,24 +323,31 @@ def confirm_asset_image(image_id: str, db: Session = Depends(get_db)):
     injected = 0
     already_present = 0
     skipped_limit = 0
-    note = f"角色/场景资产图：{asset.name} · asset_image_id={item.id}"
+    data = image_path.read_bytes() if shots else b""
     for shot in shots:
-        refs = list(db.scalars(select(ShotReferenceImage).where(ShotReferenceImage.shot_id == shot.id)).all())
-        if any(f"asset_image_id={item.id}" in (ref.note or "") for ref in refs):
-            already_present += 1
-            continue
-        if len(refs) >= MAX_REFS_PER_SHOT:
-            skipped_limit += 1
-            continue
-        add_shot_ref(db, shot, image_path.read_bytes(), item.original_name, "reference", note)
-        injected += 1
+        status = inject_image_into_shot(db, item, shot, asset.name, data)
+        injected += status == "injected_shots"
+        already_present += status == "already_present"
+        skipped_limit += status == "skipped_limit"
 
     item.is_confirmed = 1
-    db.commit()
     return {
-        "image": _image_dict(item), "matched_shots": len(shots), "injected_shots": injected,
+        "matched_shots": len(shots), "injected_shots": injected,
         "already_present": already_present, "skipped_limit": skipped_limit,
     }
+
+
+@router.post("/asset-images/{image_id}/confirm")
+def confirm_asset_image(image_id: str, db: Session = Depends(get_db)):
+    item = db.get(AssetImage, image_id)
+    if not item:
+        raise ApiError(404, "ASSET_IMAGE_NOT_FOUND")
+    result = _inject_asset_image(db, item)
+    generated = db.scalar(select(AssetImageGenerationJob.id).where(
+        AssetImageGenerationJob.result_image_id == item.id,
+    ).limit(1))
+    db.commit()
+    return {"image": _image_dict(item, "comfyui" if generated else "local"), **result}
 
 
 @router.delete("/asset-images/{image_id}", status_code=204)

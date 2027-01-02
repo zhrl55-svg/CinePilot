@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.api.errors import ApiError
 from app.db.models import Shot, ShotReferenceImage
+from app.image_limits import MAX_IMAGE_BYTES
 
-MAX_REF_BYTES = 25 * 1024 * 1024
+MAX_REF_BYTES = MAX_IMAGE_BYTES
 MAX_REFS_PER_SHOT = 9
 ROLES = ("reference", "first_frame", "last_frame")
 ROLE_LABELS = {"reference": "参考图", "first_frame": "首帧", "last_frame": "尾帧"}

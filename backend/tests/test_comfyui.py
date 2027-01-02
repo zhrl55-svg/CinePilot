@@ -185,7 +185,7 @@ def test_full_comfy_workflow_via_mock_server(client, mock_comfy_server, tmp_path
 
     # 4. Create project + shot
     pid = client.post("/api/v1/projects", json={"name": "Comfy 测试 MV", "aspect_ratio": "16:9"}).json()["id"]
-    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 5000, "action": "女主站在雨后的霓虹街头抬头望天"}).json()
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 5000, "action": "女主站在雨后的霓虹街头抬头望天", "director_notes": "A woman looks up at the sky on a rain-soaked neon street."}).json()
 
     # Submission WITHOUT confirm_local_gpu must be rejected (never auto-runs GPU!)
     r_no = client.post("/api/v1/comfyui/jobs", json={"template_id": tid, "shot_id": shot["id"]})
@@ -313,7 +313,7 @@ def test_preflight_and_input_image_upload(client, mock_comfy_server, tmp_path, m
 
     # Use a fake shot in DB to run preview? Create a project + shot via API
     proj = client.post("/api/v1/projects", json={"name": "首帧测试", "aspect_ratio": "16:9"}).json()
-    shot = client.post(f"/api/v1/projects/{proj['id']}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 2000, "action": "首帧测试"}).json()
+    shot = client.post(f"/api/v1/projects/{proj['id']}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 2000, "action": "首帧测试", "director_notes": "The subject moves gently from the supplied first frame."}).json()
     prev_res = client.post("/api/v1/comfyui/preview", json={
         "template_id": imp2["id"], "shot_id": shot["id"],
         "overrides": {"input_image": image_ref, "width": 512, "height": 288, "length": 22},
@@ -386,7 +386,7 @@ def test_ltx25_preset_install_and_frame_grid_sync(client, mock_comfy_server):
     assert t["slot_mapping"]["audio_frames"] == {"node_id": "14", "field": "frames_number"}
 
     pid = client.post("/api/v1/projects", json={"name": "LTX25", "aspect_ratio": "16:9"}).json()["id"]
-    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "paper lantern"}).json()
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "paper lantern", "director_notes": "paper lantern sways gently in the evening breeze."}).json()
 
     # Unconfirmed submit must fail (400)
     un = client.post("/api/v1/comfyui/jobs", json={"template_id": t["id"], "shot_id": shot["id"], "comfyui_base_url": base_url})
@@ -420,7 +420,7 @@ def test_skeleton_workflow_auto_completes_outputs_and_preset_install_idempotent(
     })
     tid = imp.json()["template"]["id"]
     pid = client.post("/api/v1/projects", json={"name": "骨架补齐", "aspect_ratio": "16:9"}).json()["id"]
-    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "cat"}).json()
+    shot = client.post(f"/api/v1/projects/{pid}/shots", json={"order_index": 0, "start_ms": 0, "duration_ms": 3000, "action": "cat", "director_notes": "A cat walks slowly across the room in soft light."}).json()
     r = client.post("/api/v1/comfyui/jobs", json={
         "template_id": tid, "shot_id": shot["id"], "confirm_local_gpu": True, "comfyui_base_url": base_url,
     })

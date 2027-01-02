@@ -6,7 +6,7 @@ from app.db.models import Character, Prop, Scene, Shot, ShotCharacter, ShotProp,
 
 EDITABLE_SHOT_FIELDS = {
     "scene_id", "start_ms", "duration_ms", "shot_size", "camera_angle",
-    "camera_motion", "action", "narrative_purpose", "director_notes",
+    "camera_motion", "name", "action", "narrative_purpose", "director_notes",
 }
 
 
@@ -69,6 +69,7 @@ def set_shot_props(db: Session, shot: Shot, prop_ids: list[str]) -> None:
 def shot_to_dict(db: Session, shot: Shot) -> dict:
     return {
         "id": shot.id,
+        "name": shot.name,
         "project_id": shot.project_id,
         "scene_id": shot.scene_id,
         "character_ids": shot_character_ids(db, shot.id),

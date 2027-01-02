@@ -43,6 +43,7 @@ class ShotCreate(BaseModel):
     character_ids: list[str] = Field(default_factory=list)
     prop_ids: list[str] = Field(default_factory=list)
     order_index: int = Field(ge=0)
+    name: str = Field(default="", max_length=80)
     start_ms: int = Field(ge=0)
     duration_ms: int = Field(gt=0, le=600000)
     shot_size: str = "medium"
@@ -61,6 +62,7 @@ class ShotRead(BaseModel):
     character_ids: list[str] = Field(default_factory=list)
     prop_ids: list[str] = Field(default_factory=list)
     order_index: int
+    name: str = ""
     start_ms: int
     duration_ms: int
     shot_size: str
@@ -78,6 +80,7 @@ class ShotRead(BaseModel):
 
 class ShotChanges(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    name: str | None = Field(default=None, max_length=80)
     scene_id: str | None = None
     character_ids: list[str] | None = None
     prop_ids: list[str] | None = None

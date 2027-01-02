@@ -39,6 +39,8 @@ netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
 if not errorlevel 1 (
     powershell -NoProfile -Command "try { $h = Invoke-RestMethod -Uri 'http://127.0.0.1:8000/api/v1/health' -TimeoutSec 2; $p = Invoke-WebRequest -UseBasicParsing -Uri 'http://127.0.0.1:8000/' -TimeoutSec 2; if ($h.service -eq 'cinepilot-api' -and $p.Content -match '/assets/') { exit 0 } } catch {}; exit 1" >nul 2>&1
     if not errorlevel 1 (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\check_cinepilot_backend.ps1" >nul 2>&1
+        if errorlevel 1 goto stale_backend
         echo [1/2] CinePilot local service is already running - reusing it.
         goto local_release_ready
     )
@@ -57,7 +59,7 @@ if errorlevel 1 (
 popd >nul
 
 echo       Launching CinePilot local service - http://127.0.0.1:8000 ...
-start "CinePilot Local" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+start "CinePilot Local" /D "%BACKEND_DIR%" cmd /c ""%PY%" -m app.serve --host 127.0.0.1 --port 8000"
 
 :local_release_ready
 echo [2/2] Waiting for CinePilot to become ready...
@@ -78,7 +80,7 @@ goto local_release_wait
 echo       Opening http://127.0.0.1:8000 ...
 start "" "http://127.0.0.1:8000"
 echo.
-echo  CinePilot is running locally. Close the CinePilot Local window to stop it.
+echo  CinePilot is running locally. Use stop_cinepilot.bat or the UI to stop it safely.
 echo  Local generation still requires your own ComfyUI or tela installation.
 echo.
 popd >nul
@@ -91,6 +93,8 @@ echo       No built UI found; starting the development servers.
 REM ---------- 1. Backend uvicorn (:8000) ----------
 netstat -ano | findstr /R /C:":8000 .*LISTENING" >nul
 if not errorlevel 1 (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\check_cinepilot_backend.ps1" >nul 2>&1
+    if errorlevel 1 goto stale_backend
     echo [1/3] Port 8000 is already listening - reusing existing backend.
     goto backend_done
 )
@@ -101,7 +105,7 @@ pushd "%BACKEND_DIR%" >nul
 popd >nul
 
 echo       Launching FastAPI backend in a separate window - http://127.0.0.1:8000 ...
-start "CinePilot Backend 8000" /D "%BACKEND_DIR%" cmd /k ""%PY%" -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+start "CinePilot Backend 8000" /D "%BACKEND_DIR%" cmd /c ""%PY%" -m app.serve --host 127.0.0.1 --port 8000"
 
 :backend_done
 
@@ -149,9 +153,16 @@ goto wait_loop
 echo       Opening browser at http://127.0.0.1:5173 ...
 start "" "http://127.0.0.1:5173"
 echo.
-echo  Done! Close the CinePilot Backend and CinePilot Frontend windows to stop.
+echo  Done! Use stop_cinepilot.bat to stop the backend; close the frontend window separately.
 echo  For video generation, start ComfyUI LTX-2.5 or tela H3 inside the UI page.
 echo.
 popd >nul
 endlocal
 exit /b 0
+
+:stale_backend
+echo [ERROR] Port 8000 is occupied by an older or incompatible backend.
+echo Stop the original CinePilot backend in its console with Ctrl+C, then run this launcher again.
+popd >nul
+pause
+exit /b 1

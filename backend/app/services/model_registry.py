@@ -567,10 +567,15 @@ def english_shot_context(db: Session, shot: Shot) -> dict[str, Any]:
     }
 
 
-def english_default_prompt(db: Session, shot: Shot) -> str:
+def english_default_prompt(db: Session, shot: Shot, *, image_conditioned: bool | None = None) -> str:
     """Plain English prompt for local generation when the user did not type one (never leaks Chinese action)."""
     ctx = english_shot_context(db, shot)
-    img_sents = vision_prompt_sentences(ctx, brief=True)
+    if image_conditioned is None:
+        from app.services.shot_refs import generation_refs
+        image_conditioned = bool(generation_refs(db, shot)["all"])
+    if image_conditioned and ctx["visual_en"]:
+        return ctx["visual_en"].rstrip(".") + "."
+    img_sents = [] if image_conditioned else vision_prompt_sentences(ctx, brief=True)
     if not ctx["visual_en"]:
         act = (shot.action or "").strip()
         from app.adapters.video_models import is_english
@@ -580,9 +585,9 @@ def english_default_prompt(db: Session, shot: Shot) -> str:
             from app.services.prompt_translate import translate_offline
             base = translate_offline(act)
         extra = []
-        if ctx["characters_en"]:
+        if ctx["characters_en"] and not image_conditioned:
             extra.append("Characters: " + "; ".join(ctx["characters_en"]))
-        if ctx["scene_en"]:
+        if ctx["scene_en"] and not image_conditioned:
             extra.append("Setting: " + ctx["scene_en"])
         extra.extend(img_sents)
         return (base.rstrip(".") + (", " + ", ".join(extra) if extra else "") + ".").strip()
@@ -642,6 +647,11 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
     motion_txt = MOTION_LABELS.get(shot.camera_motion, shot.camera_motion)
 
     english_visual = ectx["visual_en"]
+    if shot_refs:
+        characters_en = []
+        scene_en = ""
+        scene_part = ""
+        char_desc = []
 
     if english_visual:
         parts = [f"{size_txt}, {angle_txt}, {motion_txt}.", english_visual.rstrip(".") + "."]
@@ -669,7 +679,7 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
             if sent not in positive_prompt:
                 positive_prompt += " " + sent
 
-    if props:
+    if props and not shot_refs:
         prop_parts = [f"{p.asset_code} ({p.name}): " + ", ".join(_english_values(p.design or {}) or [str((p.design or {}).get('image_prompt_en') or p.description or p.name)]) for p in props]
         positive_prompt += " Props: " + "; ".join(prop_parts) + ". Keep prop design consistent with reference images."
     issues = []
@@ -698,9 +708,10 @@ def compile_prompt_for(db: Session, shot: Shot, model: ModelVersion, include_com
             "visual_en": english_visual, "characters_en": characters_en, "scene_en": scene_en,
             "asset_warnings": asset_warnings,
             "reference_roles": [r.role for r in shot_refs],
-            "reference_vision": ectx["reference_vision"],
-            "first_frame_en": ectx["first_frame_en"], "last_frame_en": ectx["last_frame_en"],
-            "vision_visual_en": ectx["vision_visual_en"],
+            "reference_vision": [] if shot_refs else ectx["reference_vision"],
+            "first_frame_en": "" if shot_refs else ectx["first_frame_en"],
+            "last_frame_en": "" if shot_refs else ectx["last_frame_en"],
+            "vision_visual_en": "" if shot_refs else ectx["vision_visual_en"],
         }
         caps_payload = {"capabilities": model.capabilities or {}, "constraints": model.constraints or {}, "_compat_issues": issues}
         compiled = adapter.compile(shot_ctx, caps_payload)

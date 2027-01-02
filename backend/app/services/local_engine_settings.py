@@ -12,7 +12,7 @@ from app.settings import settings
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "local_engines.json"
 PERSISTED_KEYS = (
     "comfyui_install_dir", "comfyui_workflows_dir", "comfyui_image_workflow_path", "comfyui_base_url", "comfyui_extra_model_paths",
-    "tela_install_dir", "tela_exe_path", "tela_models_dir", "tela_base_url",
+    "tela_install_dir", "tela_exe_path", "tela_models_dir", "tela_base_url", "tela_ram_budget",
 )
 
 

@@ -130,7 +130,7 @@ def _make_shot(client, duration_ms=3000, action="女主站在雨后的霓虹街�
     shot = client.post(f"/api/v1/projects/{pid}/shots", json={
         "order_index": 0, "start_ms": 0, "duration_ms": duration_ms, "action": action,
         "shot_size": "medium", "camera_angle": "eye_level", "camera_motion": "slow push in",
-        "director_notes": "Neon reflections on wet asphalt",
+        "director_notes": "A cinematic medium shot of a woman looking up at the neon-lit street at night.",
     }).json()
     return pid, shot
 

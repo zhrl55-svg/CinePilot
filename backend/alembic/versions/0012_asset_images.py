@@ -9,6 +9,8 @@ depends_on = None
 
 
 def upgrade():
+    if "asset_images" in sa.inspect(op.get_bind()).get_table_names():
+        return
     op.create_table(
         "asset_images",
         sa.Column("id", sa.String(36), primary_key=True),

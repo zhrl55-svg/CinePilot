@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app.adapters.tela import TelaClient, TelaError
 from app.api.errors import ApiError
 from app.db.models import Character, ModelCapabilityEvidence, ModelVersion, Project, Scene, Shot, TelaJob
+from app.image_limits import MAX_IMAGE_BYTES
 from app.settings import redact_secret, settings, tela_api_key_value
 
 # Verified on RTX 3060 12GB (sm_86) with tela 0.5.26 + MiniMax-H3 INT4 + AnyFlow2 4-step LoRA (2026-12-21/30).
@@ -154,9 +155,14 @@ def find_tela_exe() -> Path | None:
 
 
 def resolve_models_dir() -> Path:
-    default_from_install = str(Path(settings.tela_install_dir).expanduser() / "models") if settings.tela_install_dir else ""
-    raw = settings.tela_models_dir or os.environ.get("TELA_MODELS") or default_from_install or "D:/tela/models"
-    return Path(raw).expanduser()
+    configured = settings.tela_models_dir or os.environ.get("TELA_MODELS")
+    if configured:
+        return Path(configured).expanduser()
+    candidates = []
+    if settings.tela_install_dir:
+        candidates.append(Path(settings.tela_install_dir).expanduser() / "models")
+    candidates.append(Path("D:/tela/models"))
+    return next((path for path in candidates if path.is_dir()), candidates[0])
 
 
 def resolve_cache_dir() -> Path:
@@ -217,6 +223,7 @@ def build_launch_plan(base_url: str | None = None, extra_args: list[str] | None 
         "--idle-unload-seconds", str(int(settings.tela_idle_unload_seconds)),
         "--max-body-mb", "512",
         "--ram-budget", settings.tela_ram_budget,
+        "--no-preload-codecs",
         "--start-free",
         "--preset", T2V_PRESET,
         "--checkpoint", T2V_MODEL,
@@ -232,7 +239,20 @@ def build_launch_plan(base_url: str | None = None, extra_args: list[str] | None 
         import shlex
         cmd += shlex.split(settings.tela_serve_extra_args, posix=False)
     if extra_args:
-        cmd += list(extra_args)
+        # Keep the RAM budget unambiguous when callers supply an override.
+        args = list(extra_args)
+        for index, arg in enumerate(args):
+            if arg == "--ram-budget" and index + 1 < len(args):
+                budget_index = cmd.index("--ram-budget")
+                cmd[budget_index + 1] = args[index + 1]
+                del args[index:index + 2]
+                break
+            if arg.startswith("--ram-budget="):
+                budget_index = cmd.index("--ram-budget")
+                cmd[budget_index + 1] = arg.split("=", 1)[1]
+                del args[index]
+                break
+        cmd += [arg for arg in args if arg != "--no-preload-codecs"]
 
     env = dict(os.environ)
     env["TELA_MODELS"] = str(models_dir)
@@ -585,7 +605,7 @@ def _normalize_ref(path_raw: str) -> str:
         raise ApiError(422, "TELA_REF_NOT_FOUND", f"参考图不存在：{raw}")
     if p.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
         raise ApiError(422, "TELA_REF_UNSUPPORTED", f"参考图仅支持 png/jpg/jpeg/webp：{raw}")
-    if p.stat().st_size > 25 * 1024 * 1024:
+    if p.stat().st_size > MAX_IMAGE_BYTES:
         raise ApiError(413, "PAYLOAD_TOO_LARGE", f"参考图超过 25MB：{raw}")
     return p.resolve().as_posix() + (suffix or REF_SIZE_SUFFIX)
 
@@ -677,7 +697,7 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
         return explicit.strip()
 
     from app.services.h3_prompt import build_h3_prompt
-    from app.services.model_registry import _english_values, english_shot_context, english_visual_of, vision_prompt_sentences
+    from app.services.model_registry import _english_values, english_shot_context, english_visual_of
 
     characters_en: list[str] = []
     scene_en = ""
@@ -694,10 +714,10 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
         refs_vision = list(ectx.get("reference_vision") or [])
         first_frame_en = ectx.get("first_frame_en") or ""
         last_frame_en = ectx.get("last_frame_en") or ""
-        if not visual_en:
-            visual_en = (ectx.get("visual_en") or ectx.get("vision_visual_en") or "").strip()
         from app.services.shot_refs import generation_refs
         shot_refs_roles = [r.role for r in generation_refs(db, shot)["all"]]
+        if not visual_en:
+            visual_en = (ectx.get("visual_en") or ("" if shot_refs_roles else ectx.get("vision_visual_en")) or "").strip()
     else:
         for c in (characters or [])[:4]:
             en = ", ".join(_english_values(c.appearance or {}, c.wardrobe or {}))
@@ -711,16 +731,17 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
         shot_refs_roles = list(overrides.get("reference_roles") or [r.get("role") for r in refs_vision if r.get("role")])
         first_frame_en = next((e.get("description_en") or "" for e in refs_vision if e.get("role") == "first_frame"), "")
         last_frame_en = next((e.get("description_en") or "" for e in refs_vision if e.get("role") == "last_frame"), "")
-        if not visual_en and refs_vision:
-            visual_en = first_frame_en or last_frame_en or refs_vision[0].get("description_en") or ""
 
     if overrides.get("use_h3_template") is False:
         parts = [visual_en] if visual_en else ["Cinematic shot, photorealistic, natural lighting, shallow depth of field."]
-        for en in characters_en[:4]:
-            parts.append("Keep character appearance consistent: " + en + ".")
-        if scene_en:
-            parts.append("Setting: " + scene_en + ".")
-        parts.extend(vision_prompt_sentences({"reference_vision": refs_vision}))
+        conditioned = overrides.get("_mode") != "t2va" and bool(shot_refs_roles or overrides.get("_mode") in ("ref2va", "fl2va"))
+        if conditioned:
+            parts.append("Preserve the visual identity and setting supplied by the input images.")
+        else:
+            for en in characters_en[:4]:
+                parts.append("Keep character appearance consistent: " + en + ".")
+            if scene_en:
+                parts.append("Setting: " + scene_en + ".")
         return "\n".join(parts)
 
     mode = overrides.get("_mode")
@@ -757,7 +778,7 @@ def compile_h3_prompt(shot: Shot, project: Project | None, characters: list[Char
             ordered = ordered[:3]
             if ordered:
                 by_id = {e.get("id"): e for e in refs_vision if e.get("id")}
-                refs_vision = [by_id.get(r.id) or dict(placeholder, id=r.id) for r in ordered]
+                refs_vision = [dict(by_id.get(r.id) or dict(placeholder, id=r.id), role="reference") for r in ordered]
         else:
             try:
                 target_ref_count = min(3, int(overrides.get("_ref_count") or 0))
@@ -824,11 +845,11 @@ def build_request(db: Session, shot: Shot, overrides: dict[str, Any] | None = No
     else:
         mode = raw_mode
 
-    # Ensure we have an English visual description before compiling (LLM-translates and persists once if missing)
+    # Visual prompts are generated explicitly in the storyboard editor.
     if not (overrides.get("prompt") and str(overrides.get("prompt")).strip()):
         from app.services.model_registry import english_visual_of
         if not english_visual_of(shot):
-            ensure_shot_visual_en(db, shot)
+            raise ApiError(422, "SHOT_VISUAL_PROMPT_REQUIRED", "请先在分镜编辑器保存并生成提示词")
     warnings: list[str] = []
     first_frame = ""
     last_frame = ""
@@ -999,15 +1020,16 @@ def preflight(db: Session, shot: Shot, overrides: dict[str, Any] | None = None, 
 
 
 def job_to_dict(j: TelaJob) -> dict:
+    from app.services.job_timing import utc_timestamp
     return {
         "id": j.id, "project_id": j.project_id, "shot_id": j.shot_id, "mode": j.mode,
         "remote_video_id": j.remote_video_id, "status": j.status, "progress": j.progress or 0,
         "compiled_prompt_text": j.compiled_prompt_text, "request_payload": j.request_payload or {},
         "result_files": j.result_files or [], "error_message": j.error_message,
         "output_dir": j.output_dir,
-        "created_at": j.created_at.isoformat() if j.created_at else None,
-        "started_at": j.started_at.isoformat() if j.started_at else None,
-        "finished_at": j.finished_at.isoformat() if j.finished_at else None,
+        "created_at": utc_timestamp(j.created_at),
+        "started_at": utc_timestamp(j.started_at),
+        "finished_at": utc_timestamp(j.finished_at),
     }
 
 
@@ -1198,7 +1220,7 @@ TELA_MODEL_SEED = {
         ("reference_images", TELA_EVIDENCE_URL, "tela Ref2VA INT4 + AnyFlow2 Ref2VA LoRA：本机实测参考图生视频 736x1312 73 帧 2m10s，参考图以 refs 传入（:0.92mp 缩放）"),
         ("native_audio", TELA_EVIDENCE_URL, "MiniMax-H3 原生音画同步，tela HTTP 参数 audio=generate 生成 32kHz 立体声 AAC 音轨；audio=none 静音"),
         ("frame_grid_and_min_frames", TELA_EVIDENCE_URL, "H3 帧数 17k+5 @24fps；本机实测 frames=5、22 在 mp4 封装阶段报 ffmpeg broken pipe，73 帧稳定，因此本地限制 >=73 帧"),
-        ("host_memory_budget", TELA_EVIDENCE_URL, "tela serve 在本机 32GB 内存 + 8.7GB 页面文件下必须 --ram-budget 6gb（12gb/8gb 解码阶段报 host RAM headroom 不足），并配合 --start-free 懒加载与闲置 15 分钟卸载"),
+        ("host_memory_budget", TELA_EVIDENCE_URL, "本机曾使用 6gb 运行轻量任务，参考图编码也可能触发预算限制。当前默认 auto，并关闭编解码器常驻预加载；可在本地引擎设置中调整预算，重启 tela 后生效。"),
         ("async_http_api", TELA_EVIDENCE_URL, "tela serve 提供 OpenAI 风格异步视频接口：POST /v1/videos -> GET /v1/videos/{id} -> GET /v1/videos/{id}/content；/v1/* 需 Bearer API key"),
     ],
 }

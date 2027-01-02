@@ -27,7 +27,7 @@ from app.services.tela import (
     stop_background,
     submit_job,
 )
-from app.services.tela_updates import check_tela_update, queue_tela_update, read_tela_update_job, run_tela_update
+from app.services.tela_updates import check_tela_update, latest_tela_update_job, queue_tela_update, read_tela_update_job, run_tela_update
 
 router = APIRouter(prefix="/api/v1")
 
@@ -90,8 +90,14 @@ def start_tela_update(payload: TelaUpdateRequest, background_tasks: BackgroundTa
     return {"job": job}
 
 
+@router.get("/tela/update")
+def latest_tela_update_status():
+    return {"job": latest_tela_update_job()}
+
+
 @router.get("/tela/update/{job_id}")
 def tela_update_status(job_id: str):
+    latest_tela_update_job()
     return {"job": read_tela_update_job(job_id)}
 
 

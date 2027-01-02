@@ -255,16 +255,12 @@ def build_mv_storyboard(body: str, target_count: int) -> dict[str, Any] | None:
         # Keep caption concise for subtitle overlay (strip chapter prefixes if any)
         caption = _clean_caption(src_text)
 
-        # Compose visual_prompt: archetype base + original Chinese visual context translated intent
-        visual_prompt = f"{arch['visual']}. Mood: {arch['mood']}"
-
         shots.append({
             "scene_label": scene_label,
             "shot_size": size,
             "camera_angle": arch["angle"],
             "camera_motion": motion,
             "action": caption,
-            "visual_prompt": visual_prompt,
             "character_names": [MV_FIGURE_NAME] if arch["key"] == "lone_traveler" else [],
             "narrative_purpose": f"意境层次：{arch['mood']}（{src_text[:24]}）",
             "duration_ms": int(arch["duration_ms"]),

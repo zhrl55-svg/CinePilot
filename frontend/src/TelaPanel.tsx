@@ -5,6 +5,9 @@ import { useGpuConfirm } from './gpuConfirm';
 import { GpuStatusBar } from './GpuStatusBar';
 import { PromptEditorBox } from './PromptEditorBox';
 import { useShotGenerationQueue } from './useShotGenerationQueue';
+import { BatchShotSelector } from './BatchShotSelector';
+import { shotDisplayName } from './shotDisplayName';
+import { VideoJobTiming } from './VideoJobTiming';
 
 type TelaStatus = {
   online: boolean; ready?: boolean; base_url: string; source?: 'cinepilot_managed' | 'external' | 'offline';
@@ -18,19 +21,22 @@ type TelaStatus = {
 type TelaJob = {
   id: string; project_id: string; shot_id: string; mode: string; remote_video_id: string | null;
   status: string; progress: number; compiled_prompt_text: string; error_message: string | null;
-  created_at: string; request_payload?: Record<string, unknown>;
+  created_at: string; started_at?: string | null; finished_at?: string | null; request_payload?: Record<string, unknown>;
   result_files: { filename: string; local_path?: string; media_type: string; kind: string; download_url?: string; error?: string }[];
 };
-type TelaUpdateCheck = { installed: boolean; version: string; latest_version?: string; update_available?: boolean; check_ok: boolean; error?: string; release_url?: string };
+type TelaUpdateCheck = { installed: boolean; version: string; executable?: string; install_dir?: string; latest_version?: string; update_available?: boolean; check_ok: boolean; error?: string; release_url?: string };
+type TelaUpdateJob = { id: string; status: string; progress?: number; message?: string; downloaded_bytes?: number; total_bytes?: number };
+const TELA_UPDATE_JOB_KEY = 'cinepilot_tela_update_job';
+function updateProgressLabel(job: TelaUpdateJob): string {
+  if (job.status === 'queued') return '等待更新';
+  if (job.progress === 15 && job.downloaded_bytes == null) return '正在下载或校验';
+  return job.progress == null ? '正在更新' : `后台更新中 ${job.progress}%`;
+}
 
 const STATUS_TEXT: Record<string, string> = {
   queued: '排队中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已取消',
 };
-function moveBatchOrder(ids: string[], id: string, delta: number): string[] {
-  const from = ids.indexOf(id), to = from + delta;
-  if (from < 0 || to < 0 || to >= ids.length) return ids;
-  const next = [...ids]; [next[from], next[to]] = [next[to], next[from]]; return next;
-}
+
 
 function SizeHint({ value }: { value: string }) {
   const m = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/.exec(value || '');
@@ -143,7 +149,8 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
   const [outputDir, setOutputDir] = useState(() => { try { return localStorage.getItem('cinepilot_tela_output_dir') || ''; } catch { return ''; } });
   const [defaultOutDir, setDefaultOutDir] = useState('');
   const [updateCheck, setUpdateCheck] = useState<TelaUpdateCheck | null>(null);
-  const [updateJob, setUpdateJob] = useState<{ id: string; status: string; progress?: number; message?: string } | null>(null);
+  const [updateJob, setUpdateJob] = useState<TelaUpdateJob | null>(null);
+  const [updatePollError, setUpdatePollError] = useState('');
   useEffect(() => {
     api<{ settings: { tela_base_url?: string; tela_models_dir?: string } }>('/settings/local-engines')
       .then(r => {
@@ -170,6 +177,62 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     const timer = setInterval(() => { void checkTelaUpdate(); }, 6 * 60 * 60 * 1000);
     return () => clearInterval(timer);
   }, [checkTelaUpdate]);
+  useEffect(() => {
+    let active = true;
+    const restore = async () => {
+      let result: { job: TelaUpdateJob };
+      try { result = await api('/tela/update'); }
+      catch {
+        let id = '';
+        try { id = localStorage.getItem(TELA_UPDATE_JOB_KEY) || ''; } catch { /* 忽略存储限制 */ }
+        if (!id) return;
+        try { result = await api(`/tela/update/${encodeURIComponent(id)}`); } catch { return; }
+      }
+      if (active && result.job.id) setUpdateJob(result.job);
+    };
+    void restore();
+    return () => { active = false; };
+  }, [api]);
+  useEffect(() => {
+    if (!updateJob || !['running', 'queued'].includes(updateJob.status)) return;
+    let active = true;
+    let timer: number | undefined;
+    let controller: AbortController | undefined;
+    const id = updateJob.id;
+    const poll = async () => {
+      let finished = false;
+      controller = new AbortController();
+      const timeout = window.setTimeout(() => controller?.abort(), 12000);
+      try {
+        const result = await api<{ job: TelaUpdateJob }>(`/tela/update/${id}`, { signal: controller.signal });
+        if (!active) return;
+        setUpdatePollError('');
+        setUpdateJob(result.job);
+        if (['succeeded', 'failed'].includes(result.job.status)) {
+          finished = true;
+          try { localStorage.removeItem(TELA_UPDATE_JOB_KEY); } catch { /* 忽略存储限制 */ }
+          onNotice(result.job.message || 'tela 更新已结束');
+          await checkTelaUpdate();
+          return;
+        }
+      } catch (e) {
+        if (!active) return;
+        if ((e as { status?: number }).status === 404) {
+          finished = true;
+          setUpdateJob(null);
+          setUpdatePollError('更新任务已无法查询，请刷新页面检查 Tela 版本。');
+          try { localStorage.removeItem(TELA_UPDATE_JOB_KEY); } catch { /* 忽略存储限制 */ }
+          return;
+        }
+        setUpdatePollError('暂时无法获取更新进度，正在重试。');
+      } finally {
+        window.clearTimeout(timeout);
+        if (active && !finished) timer = window.setTimeout(() => void poll(), 2000);
+      }
+    };
+    void poll();
+    return () => { active = false; controller?.abort(); window.clearTimeout(timer); };
+  }, [api, updateJob?.id, updateJob?.status, checkTelaUpdate, onNotice]);
 
   const latestBaseUrl = useRef(baseUrl);
   useEffect(() => { latestBaseUrl.current = baseUrl; }, [baseUrl]);
@@ -192,26 +255,12 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
   const updateTela = async () => {
     if (!updateCheck?.update_available || !updateCheck.latest_version) return;
-    if (!confirmFn(`发现 tela 新版 ${updateCheck.latest_version}（当前 ${updateCheck.version}）。CinePilot 会下载官方 Windows 包并验证 SHA-256，停止由 CinePilot 启动的 tela 服务，后台替换程序文件后重新启动服务；模型目录会保留。现在更新吗？`)) return;
+    if (!confirmFn(`发现 tela 新版 ${updateCheck.latest_version}（当前 ${updateCheck.version}）。\n原安装目录：${updateCheck.install_dir || updateCheck.executable || '更新前自动检测'}\n将下载并校验官方包，在原目录替换程序文件，保留模型目录。现在更新吗？`)) return;
     try {
-      const started = await api<{ job: { id: string; status: string; message?: string } }>('/tela/update', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+      const started = await api<{ job: TelaUpdateJob }>('/tela/update', { method: 'POST', body: JSON.stringify({ confirm: true }) });
+      setUpdatePollError('');
+      try { localStorage.setItem(TELA_UPDATE_JOB_KEY, started.job.id); } catch { /* 忽略存储限制 */ }
       setUpdateJob(started.job);
-      for (let i = 0; i < 600; i++) {
-        await new Promise(resolve => window.setTimeout(resolve, 2000));
-        const latest = await api<{ job: { id: string; status: string; progress?: number; message?: string } }>(`/tela/update/${started.job.id}`);
-        setUpdateJob(latest.job);
-        if (latest.job.status === 'succeeded') {
-          onNotice(latest.job.message || 'tela 更新完成');
-          await checkTelaUpdate(); await refreshAll();
-          return;
-        }
-        if (latest.job.status === 'failed') {
-          onNotice(latest.job.message || 'tela 更新失败');
-          await checkTelaUpdate();
-          return;
-        }
-      }
-      onNotice('tela 更新仍在后台进行；可稍后刷新更新状态。');
     } catch (e) { onNotice('tela 更新失败：' + (e instanceof Error ? e.message : String(e))); }
   };
 
@@ -243,7 +292,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
     if (!s) return '';
     const notes = (s.director_notes || '').trim();
     if (notes.length >= 40 && notes.split(/\s+/).length >= 8 && /^[A-Za-z]/.test(notes)) return notes;
-    return s.action || '';
+    return '';
   };
   useEffect(() => {
     if (!promptDirty) setPromptText(shotDefaultPrompt(currentShot));
@@ -379,11 +428,15 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
 
     {updateCheck?.update_available && <section className="panel" style={{ margin: '0 0 12px', borderColor: 'var(--accent, #7c6cff)' }}>
       <div className="row space" style={{ flexWrap: 'wrap', gap: 10 }}>
-        <div><strong>发现 tela 新版本 {updateCheck.latest_version}</strong><div className="hint">当前版本 {updateCheck.version}。更新仅在你确认后开始，下载官方包并校验签名清单中的 SHA-256。</div></div>
-        <div className="row"><a href={updateCheck.release_url || 'https://github.com/sfumato-ai/tela/releases'} target="_blank" rel="noreferrer">查看官方发布</a><button className="primary" disabled={updateJob?.status === 'running' || updateJob?.status === 'queued'} onClick={() => void updateTela()}>{updateJob?.status === 'running' || updateJob?.status === 'queued' ? `后台更新中 ${updateJob.progress || 0}%` : '确认并后台更新 tela'}</button></div>
+        <div><strong>发现 tela 新版本 {updateCheck.latest_version}</strong><div className="hint">当前版本 {updateCheck.version}。更新仅在你确认后开始，下载官方包并校验官方清单中的 SHA-256。</div>
+          {updateCheck.install_dir && <div className="hint">原安装目录：{updateCheck.install_dir}</div>}</div>
+        <div className="row"><a href={updateCheck.release_url || 'https://github.com/sfumato-ai/tela/releases'} target="_blank" rel="noreferrer">查看官方发布</a><button className="primary" disabled={updateJob?.status === 'running' || updateJob?.status === 'queued'} onClick={() => void updateTela()}>{updateJob && ['running', 'queued'].includes(updateJob.status) ? updateProgressLabel(updateJob) : '确认并后台更新 tela'}</button></div>
       </div>
-      {updateJob?.message && <p className="hint" style={{ marginBottom: 0 }}>{updateJob.message}</p>}
     </section>}
+    {updateJob?.message && <p className="hint" role="status" style={{ color: updateJob.status === 'failed' ? '#d64545' : undefined }}>
+      {['running', 'queued'].includes(updateJob.status) ? `${updateProgressLabel(updateJob)} · ` : ''}{updateJob.message}
+    </p>}
+    {updatePollError && <p className="hint" role="status">{updatePollError}</p>}
     {updateCheck && !updateCheck.check_ok && <p className="hint" style={{ color: '#d64545' }}>tela 版本检查暂不可用：{updateCheck.error}</p>}
 
     <section className="panel stepSection step-purple" style={{ marginBottom: 14 }}>
@@ -399,8 +452,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           </select>
         </div>
         <details className="assetCard" style={{ margin: '8px 0' }}><summary>多镜头生成队列 · 已选 {batchShotIds.length}</summary><p className="hint">队列从上到下提交；可用 ↑ ↓ 调整顺序。每个镜头使用自己的提示词和参考图。</p>
-          {batchShotIds.length > 0 && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(batchShotIds.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 6, margin: '8px 0' }}>{batchShotIds.map((id, index) => { const s = shots.find(x => x.id === id); if (!s) return null; const shotIndex = shots.findIndex(x => x.id === id); return <div key={id} className="assetCard row space"><span><strong>{index + 1}.</strong> S{String(shotIndex + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</span><span><button type="button" aria-label={`S${shotIndex + 1}上移`} disabled={index === 0} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, -1))}>↑</button> <button type="button" aria-label={`S${shotIndex + 1}下移`} disabled={index === batchShotIds.length - 1} onClick={() => setBatchShotIds(ids => moveBatchOrder(ids, id, 1))}>↓</button> <button type="button" onClick={() => setBatchShotIds(ids => ids.filter(x => x !== id))}>移除</button></span></div>; })}</div>}
-          <strong className="hint">添加镜头</strong><div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gridTemplateRows: `repeat(${Math.ceil(shots.length / 2)}, auto)`, gridAutoFlow: 'column', gap: 5, marginTop: 6 }}>{shots.map((s, i) => <label key={s.id} className="row"><input type="checkbox" checked={batchShotIds.includes(s.id)} onChange={e => setBatchShotIds(e.target.checked ? [...batchShotIds, s.id] : batchShotIds.filter(id => id !== s.id))} />S{String(i + 1).padStart(3, '0')} · {s.action.slice(0, 48)}</label>)}</div>
+          <BatchShotSelector shots={shots} ids={batchShotIds} setIds={setBatchShotIds} />
           <button type="button" className="primary" disabled={!batchShotIds.length || busy || shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running')} onClick={() => void submitBatch()}>按当前顺序启动队列</button>
           {shotQueue.queue.entries.length > 0 && <div style={{ marginTop: 10 }}><div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {shotQueue.queue.entries.some(x => x.status === 'pending' || x.status === 'running') && (shotQueue.queue.paused ? <button type="button" onClick={shotQueue.resume}>▶ 继续队列</button> : <button type="button" onClick={shotQueue.pause}>⏸ 暂停（当前镜头完成后）</button>)}
@@ -416,7 +468,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           <span className="telaRowLabel">目标镜头</span>
           <select aria-label="目标镜头" value={selectedShotId} onChange={e => { setSelectedShotId(e.target.value); setPromptDirty(false); }}
             style={{ fontSize: 'calc(12.5px * var(--font-scale))', lineHeight: 1.4, padding: '5px 8px', height: 'auto' }}>
-            {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{s.action.slice(0, 28)}（{s.duration_ms / 1000}s）</option>)}
+            {shots.map((s, i) => <option key={s.id} value={s.id}>S{String(i + 1).padStart(3, '0')}：{shotDisplayName(s, i)}（{s.duration_ms / 1000}s）</option>)}
           </select>
           <label className="hint" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginLeft: 'auto', whiteSpace: 'nowrap', marginBottom: 0 }}>
             <input type="checkbox" checked={useTemplate} onChange={e => setUseTemplate(e.target.checked)} />
@@ -428,8 +480,10 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           key={`${selectedShotId}-${useTemplate}`}
           api={api}
           shotId={selectedShotId}
+          revision={currentShot?.version}
+          initialVisual={currentShot?.director_notes}
           actionText={currentShot?.action || ''}
-          compileUrl={`/shots/${selectedShotId}/compiled-prompt?engine=tela&template=${useTemplate}`}
+          compileUrl={`/shots/${selectedShotId}/compiled-prompt?engine=tela&template=${useTemplate}&generation_mode=${mode}`}
           onPromptChange={p => setPromptText(p)}
           onSaveToShot={async (en, cn) => {
             try { await savePromptToShot(en, cn); } catch (e) { onNotice('保存提示词失败：' + (e instanceof Error ? e.message : String(e))); throw e; }
@@ -511,7 +565,7 @@ export function TelaPanel({ api, project, shots, confirmFn, onNotice }: {
           <span className="tag">{STATUS_TEXT[j.status] || j.status}{['queued', 'running'].includes(j.status) ? ` ${j.progress}%` : ''}</span>
         </div>
         <div className="hint" style={{ marginTop: 3 }}>{paramsSummary(j)}</div>
-        <div className="hint" style={{ fontSize: 11, opacity: 0.8 }}>{j.created_at ? new Date(j.created_at).toLocaleString() : ''} · 任务 {j.id.slice(0, 8)}{j.remote_video_id ? ' · 远端 ' + j.remote_video_id.slice(0, 14) : ''}</div>
+        <div className="hint" style={{ fontSize: 11, opacity: 0.8 }}><VideoJobTiming job={j} /> · 任务 {j.id.slice(0, 8)}{j.remote_video_id ? ' · 远端 ' + j.remote_video_id.slice(0, 14) : ''}</div>
         <details style={{ marginTop: 4 }}>
           <summary className="hint" style={{ cursor: 'pointer', fontSize: 12 }}>查看提交的完整提示词</summary>
           <pre className="output" style={{ maxHeight: 160, fontSize: 12, whiteSpace: 'pre-wrap' }}>{j.compiled_prompt_text}</pre>
